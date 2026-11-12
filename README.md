@@ -105,6 +105,11 @@ python -m inferhub_pricer.webapp --host 0.0.0.0  # 监听非本机地址 -> 自�
 - **运行日志**：SSE 实时推送，一行一个决策
 - 右上角切换 **白天 / 黑夜 / 跟随系统**；首屏有内联脚本防闪白
 
+**界面实时性**：状态不用轮询 —— SSE 除了推日志，还推状态版本号 `rev`；任务开始/结束、
+参数保存、改价下发、新快照就绪都会立刻推到前端（实测 3~30ms），前端收到就重新拉
+`/api/status` + `/api/snapshot`。顶栏倒计时用 `nextRunAt` 本地每秒走秒；另有 30s 兜底轮询
+和「窗口重新聚焦时刷新」，防漏事件。
+
 接口：`/api/status`、`/api/job`、`/api/schema`、`/api/config`(GET/PUT)、`/api/verify`、
 `/api/market?force=1`、`/api/snapshot`、`/api/run`、`/api/run-sync`、`/api/ask`、`/api/auto`、
 `/api/logs?since=`、`/api/events`(SSE)、`/api/health`
@@ -249,7 +254,7 @@ docker run -d --name ih-pricer -p 8787:8787 \
 ## 八、测试
 
 ```bash
-python -m unittest discover -s tests -t .      # 144 个测试
+python -m unittest discover -s tests -t .      # 148 个测试
 python -m inferhub_pricer.cli --selftest       # 决策分支离线自检
 ```
 
@@ -297,7 +302,7 @@ git tag v2.0.0 && git push origin v2.0.0
 │   ├── cli.py                # 命令行
 │   └── __about__.py          # 版本号（单一真源）
 ├── web/                      # React + Vite + Tailwind 前端
-├── tests/                    # 144 个测试 + fake_platform.py（闭环仿真）
+├── tests/                    # 148 个测试 + fake_platform.py（闭环仿真）
 ├── docs/                     # 平台 API 规范（openapi）
 ├── .github/workflows/        # CI / Release
 ├── Dockerfile

@@ -297,8 +297,9 @@ class Console:
         self._job_lock = threading.Lock()
         self.cfg = self._load_cfg()
         self.records: deque = deque(maxlen=3000)
-        self.seq = 0
-        self._rlock = threading.Lock()
+        self.seq = 0                     # 日志序号
+        self.rev = 0                     # 状态版本号（变了就推给前端）
+        self._cond = threading.Condition()   # 保护 records/seq/rev，同时唤醒 SSE
         self.log = Log(str(DATA_DIR / (self.cfg.get("log_file") or "pricing.log.jsonl")),
                           verbose=False, sink=self._push)
         self.state = read_json(str(DATA_DIR / (self.cfg.get("state_file") or "state.json")), {}) or {}
@@ -354,6 +355,7 @@ class Console:
             self.log.info("已填入真实 API key，退出 DEMO 模式")
         self._write_cfg()
         self._wake.set()
+        self.bump()
         return {"applied": result.applied, "rejected": result.rejected, "config": self.public_cfg()}
 
     def _write_cfg(self) -> None:
@@ -371,17 +373,34 @@ class Console:
         except Exception as e:  # noqa: BLE001
             self.log.warn(f"保存 state 失败: {e}")
 
-    # ---------- 日志环形缓冲 ----------
+    # ---------- 日志环形缓冲 + 事件推送 ----------
     def _push(self, rec: dict) -> None:
-        with self._rlock:
+        """Log 的 sink：每条日志都进环形缓冲，并立刻叫醒所有 SSE 连接。"""
+        with self._cond:
             self.seq += 1
             rec = dict(rec)
             rec["seq"] = self.seq
             self.records.append(rec)
+            self._cond.notify_all()
+
+    def bump(self) -> None:
+        """状态变了（任务开始/结束、配置改动、改价下发）：版本号 +1 并推送。"""
+        with self._cond:
+            self.rev += 1
+            self._cond.notify_all()
 
     def logs(self, since: int = 0) -> dict:
-        with self._rlock:
-            return {"seq": self.seq, "lines": [r for r in self.records if r.get("seq", 0) > since]}
+        with self._cond:
+            return {"seq": self.seq, "rev": self.rev,
+                    "lines": [r for r in self.records if r.get("seq", 0) > since]}
+
+    def events(self, since_seq: int = 0, since_rev: int = 0, timeout: float = 15.0) -> dict:
+        """给 SSE 用：没有新东西就挂在这里等（有事件立刻醒），超时返回以便发心跳。"""
+        with self._cond:
+            if self.seq <= since_seq and self.rev <= since_rev:
+                self._cond.wait(timeout)
+            return {"seq": self.seq, "rev": self.rev,
+                    "lines": [r for r in self.records if r.get("seq", 0) > since_seq]}
 
     # ---------- hub / key ----------
     def get_hub(self):
@@ -460,6 +479,7 @@ class Console:
             self.last = payload
             if live:
                 self.save_state()
+            self.bump()                  # 新快照已就绪：立刻推给前端
             return payload
 
     def start_run(self, live_requested: bool = False, force_dry: bool = False) -> dict:
@@ -470,6 +490,7 @@ class Console:
                 return {"started": False, "job": self.job}
             self.job = {"state": "running", "startedAt": time.time(), "finishedAt": None,
                         "live": bool(live_requested), "error": None}
+        self.bump()                      # 「运行中」立刻可见
 
         def worker() -> None:
             try:
@@ -484,6 +505,7 @@ class Console:
                 self.log.err(f"运行失败: {e}")
             finally:
                 self._last_attempt = time.time()
+                self.bump()              # 「跑完了」立刻可见
 
         threading.Thread(target=worker, name="run-once", daemon=True).start()
         return {"started": True, "job": self.job}
@@ -508,6 +530,7 @@ class Console:
                     "pct_off": pct, "ts": time.time(), "reason": "manual", "slug": slug, "uuid": uuid}
                 self.save_state()
         self.log.info(f"手动改价 {slug}/{uuid} -> pctOff {pct}" + ("（dry-run 未下发）" if dry else " 已下发"))
+        self.bump()
         return {"ok": True, "applied": not dry, "pctOff": pct, "dry_run": dry}
 
     # ---------- 后台自动 ----------
@@ -528,11 +551,16 @@ class Console:
     def status(self) -> dict:
         last = self.last or {}
         interval = max(60, int(self.cfg.get("interval_seconds") or 300))
+        auto = bool(self.cfg.get("auto_run")) and bool(self.cfg.get("api_key"))
         next_in = None
-        if self.cfg.get("auto_run") and self.cfg.get("api_key"):
-            next_in = max(0, int(interval - (time.time() - self._last_attempt))) if self._last_attempt else 0
+        next_at = None
+        if auto:
+            due = (self._last_attempt or time.time()) + interval
+            next_at = due
+            next_in = max(0, int(due - time.time()))
         return {
             "ok": True, "version": VERSION, "demo": self.demo,
+            "rev": self.rev,
             "configPath": str(self.config_path.resolve()),
             "dataDir": str(DATA_DIR.resolve()),
             "hasKey": bool(self.cfg.get("api_key")) or self.demo,
@@ -541,7 +569,9 @@ class Console:
             "autoRun": bool(self.cfg.get("auto_run")),
             "intervalSeconds": interval,
             "nextRunIn": next_in,
+            "nextRunAt": next_at,
             "running": self.job.get("state") == "running",
+            "job": self.job.get("state"),
             "lastMode": last.get("mode"),
             "lastTs": last.get("ts"),
             "lastSummary": last.get("summary"),
@@ -650,7 +680,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/logs":
                 return self._json(CONSOLE.logs(int((q.get("since") or ["0"])[0])))
             if path == "/api/events":
-                return self._sse(int((q.get("since") or ["0"])[0]))
+                return self._sse(int((q.get("since") or ["0"])[0]),
+                                 int((q.get("rev") or ["0"])[0]))
             if path == "/api/health":
                 return self._json({"ok": True, "version": VERSION})
             return self._err(404, f"未知接口 {path}")
@@ -694,27 +725,28 @@ class Handler(BaseHTTPRequestHandler):
         return self._guard(lambda: self._json(CONSOLE.update_cfg(self._body())))
 
     # ---------- SSE ----------
-    def _sse(self, since: int):
+    def _sse(self, since: int, rev: int = 0):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "keep-alive")
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
-        last = since
+        last_seq, last_rev = since, rev
         try:
-            self.wfile.write(b": connected\n\n")
+            self.wfile.write(b"retry: 1500\n\n")
             self.wfile.flush()
             while True:
-                data = CONSOLE.logs(last)
-                if data["lines"]:
-                    last = data["seq"]
-                    chunk = "data: " + json.dumps({"lines": data["lines"]}, ensure_ascii=False) + "\n\n"
-                    self.wfile.write(chunk.encode("utf-8"))
+                data = CONSOLE.events(last_seq, last_rev, timeout=15.0)
+                if data["lines"] or data["rev"] != last_rev:
+                    last_seq, last_rev = data["seq"], data["rev"]
+                    chunk = "data: " + json.dumps(
+                        {"seq": last_seq, "rev": last_rev, "lines": data["lines"]},
+                        ensure_ascii=False)
+                    self.wfile.write((chunk + "\n\n").encode("utf-8"))
                 else:
-                    self.wfile.write(b": ping\n\n")
+                    self.wfile.write(b": ping\n\n")     # 心跳，顺便探活
                 self.wfile.flush()
-                time.sleep(0.7)
         except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, OSError):
             return
 

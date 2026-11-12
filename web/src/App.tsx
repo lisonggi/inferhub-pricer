@@ -46,6 +46,8 @@ export default function App() {
   const [confirmLive, setConfirmLive] = useState(false)
   const [theme, setTheme] = useState<Theme>(() => getTheme())
   const sseRef = useRef<EventSource | null>(null)
+  const seqRef = useRef(0)
+  const revRef = useRef(0)
 
   // ---- 主题 ----
   useEffect(() => {
@@ -70,6 +72,13 @@ export default function App() {
     } catch {
       /* 后端可能还没起来 */
     }
+  }, [])
+
+  /** 状态 + 快照一起刷新（SSE 收到状态事件时用） */
+  const refreshLive = useCallback(async () => {
+    const [st, sn] = await Promise.allSettled([api.status(), api.snapshot()])
+    if (st.status === "fulfilled") setStatus(st.value)
+    if (sn.status === "fulfilled") setSnap(sn.value)
   }, [])
 
   const loadAll = useCallback(async () => {
@@ -98,13 +107,30 @@ export default function App() {
 
   useEffect(() => {
     void loadAll()
-    const t = setInterval(() => void refreshStatus(), 5000)
-    return () => clearInterval(t)
-  }, [loadAll, refreshStatus])
+    // 状态靠 SSE 推送；这里只兜底：漏事件、页面被浏览器挂起后恢复、SSE 断线期间
+    const t = setInterval(() => void refreshLive(), 30000)
+    const onWake = () => {
+      if (document.visibilityState === "visible") void refreshLive()
+    }
+    window.addEventListener("focus", onWake)
+    document.addEventListener("visibilitychange", onWake)
+    return () => {
+      clearInterval(t)
+      window.removeEventListener("focus", onWake)
+      document.removeEventListener("visibilitychange", onWake)
+    }
+  }, [loadAll, refreshLive])
 
   useEffect(() => {
     void loadMarket(false)
   }, [loadMarket])
+
+  // 停在「全市场行情」页时定时问一次（后端 stale-while-revalidate，自己决定要不要真刷新）
+  useEffect(() => {
+    if (view !== "market") return
+    const t = setInterval(() => void loadMarket(false), 30000)
+    return () => clearInterval(t)
+  }, [view, loadMarket])
 
   // 后端在后台刷新行情时自动再来问一次
   useEffect(() => {
@@ -115,24 +141,57 @@ export default function App() {
     return () => clearTimeout(t)
   }, [market, loadMarket])
 
-  // SSE 实时日志
+  // SSE：日志 + 状态事件（rev 变了就立刻刷新状态与快照）
   useEffect(() => {
-    const es = new EventSource(withToken("/api/events?since=0"))
-    sseRef.current = es
-    es.onmessage = (ev) => {
-      try {
-        const data = JSON.parse(ev.data) as { lines: LogLine[] }
-        setLogs((prev) => {
-          const seen = new Set(prev.map((l) => l.seq))
-          const add = data.lines.filter((l) => !seen.has(l.seq))
-          return [...prev, ...add].slice(-600)
-        })
-      } catch {
-        /* ignore */
+    let es: EventSource | null = null
+    let timer: number | undefined
+    let closed = false
+
+    const connect = () => {
+      const es2 = new EventSource(
+        withToken(`/api/events?since=${seqRef.current}&rev=${revRef.current}`)
+      )
+      es = es2
+      sseRef.current = es2
+      es2.onmessage = (ev) => {
+        let data: { seq?: number; rev?: number; lines?: LogLine[] }
+        try {
+          data = JSON.parse(ev.data)
+        } catch {
+          return
+        }
+        if (typeof data.seq === "number") {
+          seqRef.current = Math.max(seqRef.current, data.seq)
+        }
+        if (data.lines?.length) {
+          setLogs((prev) => {
+            const seen = new Set(prev.map((l) => l.seq))
+            const add = data.lines!.filter((l) => !seen.has(l.seq))
+            return add.length ? [...prev, ...add].slice(-600) : prev
+          })
+        }
+        if (typeof data.rev === "number" && data.rev !== revRef.current) {
+          revRef.current = data.rev
+          void refreshLive()
+        }
+      }
+      // 不用浏览器自带重连（它会把 since/rev 丢掉）：自己带游标重连
+      es2.onerror = () => {
+        es2.close()
+        if (es === es2) es = null
+        if (closed) return
+        timer = window.setTimeout(connect, 1500)
       }
     }
-    return () => es.close()
-  }, [])
+
+    connect()
+    return () => {
+      closed = true
+      if (timer) window.clearTimeout(timer)
+      es?.close()
+      sseRef.current = null
+    }
+  }, [refreshLive])
 
   const runCycle = useCallback(
     async (opts: { live?: boolean } = {}) => {

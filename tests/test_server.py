@@ -358,9 +358,61 @@ class TestStaticAndSSE(ServerTestBase):
         req = urllib.request.Request(self.base + "/api/events?since=0")
         with urllib.request.urlopen(req, timeout=15) as r:
             self.assertIn("text/event-stream", r.headers.get("Content-Type", ""))
-            self.assertTrue(r.read(80))
+            self.assertTrue(r.readline())          # 至少先收到 retry: 或 data:
         time.sleep(0.2)
         self.assertTrue(self.get("/api/status")["ok"])
+
+    def test_sse_pushes_state_change(self):
+        """配置一改，SSE 要立刻推 rev（不能等前端轮询）。"""
+        rev = self.get("/api/status")["rev"]
+        got: dict = {}
+
+        def reader():
+            req = urllib.request.Request(self.base + f"/api/events?since=0&rev={rev}")
+            try:
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    for raw in r:
+                        line = raw.decode("utf-8", "replace").strip()
+                        if line.startswith("data:"):
+                            data = json.loads(line[5:])
+                            got["data"] = data
+                            if data.get("rev", 0) > rev:      # 等到"变化"那一条
+                                return
+            except Exception as e:  # noqa: BLE001
+                got["error"] = repr(e)
+
+        th = threading.Thread(target=reader, daemon=True)
+        th.start()
+        time.sleep(0.4)
+        self.put("/api/config", {"undercut_pct": 0.9})
+        th.join(10)
+        self.assertNotIn("error", got, got.get("error"))
+        self.assertIn("data", got, "SSE 没有推送状态变化")
+        self.assertGreater(got["data"]["rev"], rev)
+        self.put("/api/config", {"undercut_pct": 0.1})
+
+    def test_events_wake_on_state_change(self):
+        """事件总线：没有新事件就等着，bump 之后立刻醒（不是固定 sleep 轮询）。"""
+        c = self.console
+        state = c.logs(0)
+        t0 = time.time()
+        threading.Timer(0.2, c.bump).start()
+        out = c.events(state["seq"], state["rev"], timeout=5)
+        self.assertGreater(out["rev"], state["rev"])
+        self.assertLess(time.time() - t0, 3)
+
+    def test_rev_bumps_after_a_run(self):
+        self.put("/api/config", {"dry_run": True})
+        before = self.get("/api/status")["rev"]
+        self.post("/api/run", {})
+        self.wait_job()
+        self.assertGreater(self.get("/api/status")["rev"], before)
+        self.put("/api/config", {"dry_run": True})
+
+    def test_status_exposes_countdown_anchor(self):
+        st = self.get("/api/status")
+        for k in ("rev", "nextRunAt", "nextRunIn", "job"):
+            self.assertIn(k, st)
 
     def test_logs_endpoint(self):
         self.put("/api/config", {"dry_run": True})

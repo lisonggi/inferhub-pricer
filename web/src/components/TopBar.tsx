@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react"
 import {
   Activity, CircleDot, FlaskConical, KeyRound, Loader2, Pause, Play, RefreshCw, ShieldAlert,
 } from "lucide-react"
@@ -26,6 +27,20 @@ export function TopBar({
   status, busy, theme, onThemeChange, onRun, onRefresh, onToggleAuto, onToggleMode,
 }: Props) {
   const live = status ? !status.dryRun : false
+
+  // 本地每秒倒数：不靠轮询，状态一推过来就平滑走秒
+  const [, setTick] = useState(0)
+  useEffect(() => {
+    if (!status?.autoRun || !status.nextRunAt) return
+    const t = window.setInterval(() => setTick((n) => n + 1), 1000)
+    return () => window.clearInterval(t)
+  }, [status?.autoRun, status?.nextRunAt])
+
+  const remain =
+    status?.autoRun && status.nextRunAt
+      ? Math.max(0, Math.round(status.nextRunAt - Date.now() / 1000))
+      : null
+
   return (
     <header className="sticky top-0 z-30 border-b bg-background/85 backdrop-blur supports-[backdrop-filter]:bg-background/70">
       <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-3 px-4 py-2.5">
@@ -57,7 +72,11 @@ export function TopBar({
           <Switch checked={!!status?.autoRun} onCheckedChange={onToggleAuto} aria-label="自动运行" />
           {status?.autoRun ? (
             <span className="tabular text-[11px] text-muted-foreground">
-              {status.nextRunIn !== null ? `${status.nextRunIn}s 后` : "等待中"}
+              {remain !== null
+                ? status.running
+                  ? "正在跑…"
+                  : `${remain > 60 ? `${Math.floor(remain / 60)}m${remain % 60}s` : `${remain}s`} 后`
+                : "等待中"}
             </span>
           ) : (
             <span className="text-[11px] text-muted-foreground">已暂停</span>

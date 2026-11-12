@@ -4,13 +4,19 @@ export interface Status {
   ok: boolean
   version: string
   demo?: boolean
+  rev?: number
+  configPath?: string
+  dataDir?: string
   hasKey: boolean
   keyMasked: string
   dryRun: boolean
   autoRun: boolean
   intervalSeconds: number
   nextRunIn: number | null
+  /** 下一轮的计划时间（绝对秒级时间戳）：前端自己倒数，不用等轮询 */
+  nextRunAt?: number | null
   running?: boolean
+  job?: "idle" | "running" | "done" | "error"
   failStreak?: number
   lastMode: Mode | null
   lastTs: number | null
