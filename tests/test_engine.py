@@ -91,19 +91,40 @@ class TestCycle(unittest.TestCase):
         self.assertEqual(len(report.verify["mismatch"]), 1)
 
     def test_my_supply_shown_and_not_counted_as_rival(self):
-        """我自己的账号必须在"对手供给"里被剔除，单独显示为"我的供给"。"""
+        """我自己的账号必须在"对手供给"里被剔除，单独显示为"我的有效供给"。"""
         rows = [row(pct=80.0, enabledProviderCount=7, totalProviderCount=20)]
-        hub = FakeHub(market={}, cards=[card([[2.0, 30], [3.0, 5]])], pool=pool(),
+        hub = FakeHub(market={}, cards=[card([[2.0, 30], [3.0, 5]])], pool=pool(routable=7),
                       asks=asks(rows=rows))
         report = ih.Engine(hub, cfg(), {}, LOG).run(live=False)
         r = report.rows[0]
         self.assertAlmostEqual(r.my_price, 2.0, places=6)      # 我就在最低价那一档
-        self.assertEqual(r.my_units, 7)                        # 我的供给
+        self.assertEqual(r.my_units, 7)                        # 我的有效供给
+        self.assertEqual(r.my_model_enabled, 7)                # 该模型上我挂着的账号
+        self.assertEqual(r.routable, 7)
         self.assertEqual(r.my_units_total, 20)
-        self.assertEqual(r.floor_units, 23)                    # 30 - 我自己的 7
+        self.assertEqual(r.rival_units, 23)                    # 30 - 我自己的 7
         self.assertEqual(r.supply, 28)                         # 35 - 7
         self.assertEqual(r.row()["myUnits"], 7)
-        self.assertEqual(r.row()["floorUnits"], 23)
+        self.assertEqual(r.row()["rivalUnits"], 23)
+        self.assertAlmostEqual(r.row()["rivalOver"], 23 / 7, places=2)
+
+    def test_effective_supply_is_per_model(self):
+        """有效供给按模型算：该模型上我挂着、且没被套餐挡住的账号数。
+
+        同一个账号可能 cbcn/glm-5.3 有额度、cbcn/xxx 就被套餐挡住 —— 所以不能拿
+        upstream 的账号总数当供给（这里是 20 个，但本模型只有 5 个能卖）。
+        """
+        rows = [row(pct=80.0, enabledProviderCount=7, planBlockedProviderCount=2,
+                    totalProviderCount=20)]
+        hub = FakeHub(market={}, cards=[card([[2.0, 30], [3.0, 5]])], pool=pool(routable=3),
+                      asks=asks(rows=rows))
+        report = ih.Engine(hub, cfg(), {}, LOG).run(live=False)
+        r = report.rows[0]
+        self.assertEqual(r.my_model_enabled, 5)                # 7 - 2 被套餐挡住
+        self.assertEqual(r.my_units, 5)                        # 有效供给 = 本模型能卖的
+        self.assertEqual(r.my_units_total, 20)                 # upstream 账号总数（仅展示）
+        self.assertEqual(r.routable, 3)                        # 仅展示，不参与比值
+        self.assertEqual(r.rival_units, 25)                    # 30 - 我挂着的 5
 
     def test_only_me_means_no_competition(self):
         """整档都是我自己的账号 -> 没有对手 -> 不动（不能自己跟自己竞价）。"""
@@ -112,8 +133,9 @@ class TestCycle(unittest.TestCase):
         report = ih.Engine(hub, cfg(), {}, LOG).run(live=False)
         r = report.rows[0]
         self.assertIsNone(r.floor)
-        self.assertIsNone(r.floor_units)
-        self.assertEqual(r.my_units, 7)
+        self.assertEqual(r.rival_units, 0)
+        self.assertEqual(r.my_units, 7)                        # 有效供给 = 本模型挂着的 7 个
+        self.assertEqual(r.my_model_enabled, 7)
         self.assertEqual(r.action, "hold")
         self.assertEqual(r.reason, ih.Reason.HOLD_NO_COMPETITION.value)
 
@@ -269,15 +291,29 @@ class TestConvergence(unittest.TestCase):
                          f"收敛后仍在改价: {plat.write_log[-5:]}")
 
     def test_low_supply_matches_and_stops(self):
+        """对手 1 家、我 1 家 -> 数量差不多 -> 同价，不抢。"""
         plat = SimPlatform([
             dict(slug="cc", upid="opus", official_in=5.0, official_out=25.0, my_pct=60.0,
-                 comps_in=[(0.20, 2)], last_rate=0.5)])
+                 comps_in=[(0.20, 1)], last_rate=0.5)])
         state: dict = {}
         c = self._cfg()
         for _ in range(12):
             plat.step(c, state)
         m = plat.models[0]
         self.assertAlmostEqual(ask_of(m["official_in"], m["my_pct"]), 0.20, places=6)
+        self.assertEqual([w for w in plat.write_log if w[0] >= plat.round - 3], [])
+
+    def test_rival_much_more_undercuts_then_stops(self):
+        """对手 60 家、我 1 家 -> 对手明显更多 -> 让一格抢单，然后停手。"""
+        plat = SimPlatform([
+            dict(slug="cc", upid="opus", official_in=5.0, official_out=25.0, my_pct=60.0,
+                 comps_in=[(0.20, 60)], last_rate=0.5)])
+        state: dict = {}
+        c = self._cfg()
+        for _ in range(12):
+            plat.step(c, state)
+        m = plat.models[0]
+        self.assertLess(ask_of(m["official_in"], m["my_pct"]), 0.20)
         self.assertEqual([w for w in plat.write_log if w[0] >= plat.round - 3], [])
 
     def test_raises_when_cheapest_and_stops(self):
@@ -329,7 +365,7 @@ class TestConvergence(unittest.TestCase):
                           min_price_pct_of_official=rnd.choice([0.0, 1.0]),
                           max_step_pp=rnd.choice([1.0, 5.0, 50.0]),
                           undercut_pct=rnd.choice([0.5, 1.0, 3.0]),
-                          supply_metric=rnd.choice(["floor", "total", "both"]))
+                          rival_over_pct=rnd.choice([0.0, 50.0, 300.0]))
             state: dict = {}
             for _ in range(60):
                 plat.step(c, state)

@@ -59,7 +59,7 @@ def pick_basis(row: dict, basis: str) -> Tuple[Optional[float], Optional[float],
 
 def build_context(row: dict, card_model: Optional[dict], market_row: Optional[dict],
                   model_key: str, p: dict, quota_remaining: Optional[float],
-                  manage_unlisted: bool) -> Optional[Context]:
+                  manage_unlisted: bool, routable: Optional[int] = None) -> Optional[Context]:
     basis = str(p.get("price_basis") or "input")
     official, my_ask_price, _side = pick_basis(row, basis)
     if official is None or official <= 0:
@@ -72,11 +72,20 @@ def build_context(row: dict, card_model: Optional[dict], market_row: Optional[di
     # blended 价 = in 价 × (0.8 + 0.2 × 官方 out/in)。用 in 档位 × 系数即可，数学等价。
     factor = {"input": 1.0, "output": ratio}.get(basis, 0.8 + 0.2 * ratio)
 
-    mine = int(row.get("enabledProviderCount") or 1) if row.get("enabled") else 0
+    # ---- 我的「有效供给」：必须是这个模型上我真能卖的账号数 ----
+    # 平台是按「账号 × 模型」授权额度的：同一个账号 cbcn/glm-5.3 有额度，
+    # cbcn/deepseek-v4.1-flash 可能就是没额度的。所以不能拿 upstream 的账号总数当供给。
+    enabled = _i(row.get("enabledProviderCount")) if row.get("enabled") else 0
+    blocked = _i(row.get("planBlockedProviderCount")) or 0
+    mine = max(0, int(enabled or 0) - int(blocked))       # 这个模型上我挂着、且没被套餐挡住的账号
+    # 注意：upstream 的 routable（当前有额度的账号数）不参与比值，只做展示与"没货就跳过"。
+    # 被抽干时我本来就卖得掉，用 routable 缩小"我的供给"反而会让它变成"该降价"，那是亏的。
+
     my_ask_in = _f(row.get("askInputPerMtok"))
     if my_ask_in is None and my_pct is not None and o_in:
         my_ask_in = price_of(o_in, my_pct)
 
+    # 从竞品阶梯里剔除我：按「这个模型上我挂着的账号数」剔（pricePointsIn 数的就是挂单账号）
     ladder = build_ladder(card_model, my_ask_in, mine, side="in")
     comp_prices = ladder.scaled(factor).prices
 
@@ -109,7 +118,8 @@ def build_context(row: dict, card_model: Optional[dict], market_row: Optional[di
         my_pct_off=my_pct,
         my_price=my_price,
         comp_prices=comp_prices,
-        floor_units=ladder.floor_units if ladder else None,
+        rival_units=ladder.floor_units if ladder else None,
+        my_units=mine,
         supply_units=ladder.supply_units if ladder else None,
         market_min=market_min,
         max_ask_price=max_ask,
@@ -134,13 +144,15 @@ class ModelResult:
     my_pct_off: Optional[float] = None
     my_price: Optional[float] = None
     floor: Optional[float] = None
-    floor_units: Optional[int] = None
+    rival_units: Optional[int] = None       # 最低价档的「对手」家数（已剔除我）
+    my_units: Optional[int] = None          # 我这个模型的有效供给（能卖的账号数）
     second: Optional[float] = None
     depth: int = 0
-    supply: Optional[int] = None
-    my_units: Optional[int] = None          # 我在这个模型上有几个账号在卖
-    my_units_total: Optional[int] = None    # 我在这个 upstream 下共有几个账号
-    crowded: bool = False
+    supply: Optional[int] = None            # 该模型全部档位的对手总数
+    my_model_enabled: Optional[int] = None  # 该模型上我启用的账号数（未按额度折算）
+    my_units_total: Optional[int] = None    # 该 upstream 下我的账号总数
+    routable: Optional[int] = None          # 该 upstream 当前可接单的账号数
+    rival_heavy: bool = False               # 对手是否明显比我多（决定让价 / 同价）
     market_min: Optional[float] = None
     last_rate: Optional[float] = None
     avg_price_in: Optional[float] = None
@@ -152,6 +164,13 @@ class ModelResult:
     written: bool = False
     write_error: str = ""
 
+    @property
+    def rival_over(self) -> Optional[float]:
+        """对手供给 ÷ 我的有效供给（倍数）。"""
+        if self.rival_units is None or not self.my_units:
+            return None
+        return round(self.rival_units / self.my_units, 2)
+
     def row(self) -> dict:
         """给 Web 前端的驼峰行。价格一律额外给出"折扣百分比"（前端只展示折扣）。"""
         def as_pct(price):
@@ -162,11 +181,12 @@ class ModelResult:
             "model": self.model, "slug": self.slug, "uuid": self.uuid,
             "official": self.official, "myPctOff": self.my_pct_off, "myPrice": self.my_price,
             "floor": self.floor, "floorPctOff": as_pct(self.floor),
-            "floorUnits": self.floor_units, "second": self.second,
+            "rivalUnits": self.rival_units, "second": self.second,
             "secondPctOff": as_pct(self.second),
             "depth": self.depth, "supply": self.supply,
-            "myUnits": self.my_units, "myUnitsTotal": self.my_units_total,
-            "crowded": self.crowded,
+            "myUnits": self.my_units, "myModelEnabled": self.my_model_enabled,
+            "myUnitsTotal": self.my_units_total, "routable": self.routable,
+            "rivalOver": self.rival_over, "rivalHeavy": self.rival_heavy,
             "marketMin": self.market_min, "marketMinPctOff": as_pct(self.market_min),
             "lastRate": self.last_rate, "lastRatePctOff": as_pct(self.last_rate),
             "avgPriceIn": self.avg_price_in,
@@ -295,6 +315,7 @@ class Engine:
                 self.log.info(f"[{slug}] 该 upstream 下没有我的账号，跳过")
                 continue
             quota = meta.get("quota")
+            routable = meta.get("routable")
             self.log.info(f"[{slug}] 账号 {tab.get('providerCount', '?')} 个, "
                           f"模型 {len(rows)} 行, 剩余额度 {fmt(quota, 1)}%"
                           if quota is not None else
@@ -302,7 +323,7 @@ class Engine:
 
             for row in rows:
                 result = self._handle_row(row, slug, prefix, by_uuid, by_upid, market, quota,
-                                          report, written, cooldown, max_writes, live)
+                                          routable, report, written, cooldown, max_writes, live)
                 if result is not None:
                     report.rows.append(result)
 
@@ -317,7 +338,7 @@ class Engine:
 
     # -- 单个模型 -----------------------------------------------------------
     def _handle_row(self, row: dict, slug: str, prefix: str, by_uuid: dict, by_upid: dict,
-                    market: dict, quota, report: CycleReport, written: dict,
+                    market: dict, quota, routable, report: CycleReport, written: dict,
                     cooldown: float, max_writes: int, live: bool) -> Optional[ModelResult]:
         upid, uuid = row.get("upstreamModelId"), row.get("upstreamCatalogModelId")
         if not upid or not uuid:
@@ -332,19 +353,21 @@ class Engine:
         override = (self.cfg.get("model_overrides") or {}).get(model_key) or {}
         p = resolve(self.cfg, model_key, override)
         card = by_uuid.get(uuid) or by_upid.get(upid)
-        ctx = build_context(row, card, market.get(model_key), model_key, p, quota, manage_unlisted)
+        ctx = build_context(row, card, market.get(model_key), model_key, p, quota,
+                            manage_unlisted, routable)
         if ctx is None:
             return None
 
         report.examined += 1
         d = decide(ctx, p)
         market_row = market.get(model_key)
-        result = _to_result(d, market_row, row, slug, uuid, upid)
+        result = _to_result(d, market_row, row, slug, uuid, upid, routable)
         self.log.decision({
             "model": model_key, "action": d.action, "reason": d.reason.value, "note": d.note,
             "official": ctx.official, "my_pct_off": d.my_pct_off, "my_price": d.my_price,
-            "floor": d.floor, "floor_units": d.floor_units, "supply": d.supply,
-            "my_units": result.my_units, "crowded": d.crowded, "second": d.second,
+            "floor": d.floor, "rival_units": d.rival_units, "my_units": d.my_units,
+            "rival_over": result.rival_over, "rival_heavy": d.rival_heavy, "supply": d.supply,
+            "my_model_enabled": result.my_model_enabled, "second": d.second,
             "market_min": ctx.market_min, "last_rate": result.last_rate,
             "target_pct_off": d.target_pct_off, "target_price": d.target_price,
             "dry_run": not live,
@@ -374,7 +397,7 @@ class Engine:
 
         line = (f"  {model_key}: pctOff {fmt(d.my_pct_off, 1)} -> {fmt(target, 1)}"
                 f"  (价 {fmt(d.my_price)} -> {fmt(d.target_price)},"
-                f" 最低价 {fmt(d.floor)}, 最低价卖家 {d.floor_units}, {d.reason})")
+                f" 最低价 {fmt(d.floor)}, 对手 {d.rival_units} / 我 {d.my_units}, {d.reason})")
         if not live:
             self.log.info(line + "   [dry-run]", sse=False)
             return result
@@ -454,16 +477,21 @@ class Engine:
 
 
 def _to_result(d: Decision, market_row: Optional[dict], asks_row: Optional[dict], slug: str,
-               uuid: str, upid: str) -> ModelResult:
+               uuid: str, upid: str, routable: Optional[int] = None) -> ModelResult:
     asks_row = asks_row or {}
-    mine = _i(asks_row.get("enabledProviderCount")) if asks_row.get("enabled") else 0
+    enabled = _i(asks_row.get("enabledProviderCount")) if asks_row.get("enabled") else 0
+    blocked = _i(asks_row.get("planBlockedProviderCount")) or 0
+    model_enabled = max(0, int(enabled or 0) - int(blocked))
     return ModelResult(
         model=d.model, slug=slug, uuid=uuid, upstream_model=upid,
         action=d.action, reason=d.reason.value if isinstance(d.reason, Reason) else str(d.reason),
         official=d.official, my_pct_off=d.my_pct_off, my_price=d.my_price,
-        floor=d.floor, floor_units=d.floor_units, second=d.second, depth=d.depth,
-        supply=d.supply, my_units=mine, my_units_total=_i(asks_row.get("totalProviderCount")),
-        crowded=d.crowded, market_min=d.market_min,
+        floor=d.floor, rival_units=d.rival_units, my_units=d.my_units,
+        second=d.second, depth=d.depth, supply=d.supply,
+        my_model_enabled=model_enabled,
+        my_units_total=_i(asks_row.get("totalProviderCount")),
+        routable=_i(routable),
+        rival_heavy=d.rival_heavy, market_min=d.market_min,
         last_rate=_f((market_row or {}).get("lastRate")),
         avg_price_in=_f((market_row or {}).get("avgPriceIn")),
         target_pct_off=d.target_pct_off, target_price=d.target_price, delta_pp=d.delta_pp,

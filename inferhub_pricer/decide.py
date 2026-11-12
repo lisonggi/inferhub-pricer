@@ -4,13 +4,18 @@
 不做任何 IO，不依赖时间，便于自检 / 回测 / 闭环仿真。
 所有输出都落在平台 0.1pp 的网格上。
 
-规则（按优先级）：
+核心规则只有一条 —— **按「对手 vs 我」的供给占比决定让不让价**：
+
+    对手供给(最低价档的家数，已剔除我) ÷ 我的有效供给(该模型上我能卖的账号数)
+        ≤ 1 + rival_over_pct%   -> 数量差不多，跟对手同价（一分不让）
+        >  1 + rival_over_pct%   -> 对手明显更多，才让最小一格
+
+然后套上利润最大化的护栏：
+
     0. 没有竞品                -> 默认不动（平台的"默认折扣"是 100%，等于白送）
     1. 最低价低得离谱          -> 不跟（恶意砸价 / 僵尸挂单），只告警
     2. 我还没上架              -> 跳过（或按配置上架跟价）
-    3. 我已明显最便宜          -> 涨价到"刚好还最便宜"
-       我并列最低              -> 货少跟价 / 货多再让一点
-       我比最低价贵            -> 货少跟价 / 货多让价抢单
+    3. 我已明显最便宜          -> 涨到"刚好还最便宜"（利润最大化）
     4. 各种护栏：额度不足不让价、单轮限幅、0.1 步进、防抖死区
 """
 from __future__ import annotations
@@ -28,14 +33,13 @@ class Reason(str, Enum):
     NO_COMPETITION_ENTER = "no_competition_enter"            # 无竞品且我还没挂 -> 按指定折扣上架
     HOLD_NO_COMPETITION = "hold_no_competition"              # 无竞品且没指定目标 -> 保持不动
     ALREADY_CHEAPEST_RAISE = "already_cheapest_raise"        # 我已最便宜 -> 涨到刚好还最便宜
-    MATCH_FLOOR_LOW_SUPPLY = "match_floor_low_supply"        # 我比最低价贵、货少 -> 跟价
-    MATCH_FLOOR_TIE_LOW_SUPPLY = "match_floor_tie_low_supply"  # 并列最低、货少 -> 跟价（等于不动）
-    UNDERCUT_FLOOR_DEEP_SUPPLY = "undercut_floor_deep_supply"  # 我比最低价贵、货多 -> 让价
-    UNDERCUT_TIE_DEEP_SUPPLY = "undercut_tie_deep_supply"    # 并列最低、货多 -> 再让一点甩开
-    ENTER_MARKET_MATCH_FLOOR = "enter_market_match_floor"    # 未上架但配置允许 -> 跟价上架
+    MATCH_RIVAL_BALANCED = "match_rival_balanced"             # 对手数量跟我差不多 -> 同价
+    UNDERCUT_RIVAL_HEAVY = "undercut_rival_heavy"            # 对手数量明显比我多 -> 让一格
+    ENTER_MARKET_MATCH_FLOOR = "enter_market_match_floor"     # 未上架但配置允许 -> 跟价上架
     # 保持不动
     HOLD_SUSPICIOUS_FLOOR = "hold_suspicious_floor"          # 最低价离谱低 -> 不跟
     HOLD_LOW_QUOTA_NO_UNDERCUT = "hold_low_quota_no_undercut"  # 快没额度了 -> 不让价
+    HOLD_NO_MODEL_CAPACITY = "hold_no_model_capacity"        # 我这个模型没有能卖的账号 -> 不让价
     HOLD_WITHIN_DEADBAND = "hold_within_deadband"            # 价差太小 -> 不动（防抖）
     HOLD_AT_THRESHOLD = "hold_at_threshold"                  # 自己的折扣上限挡住了 -> 不能再便宜
     HOLD_COOLDOWN = "hold_cooldown"                          # 单模型冷却中（有目标价待下发）
@@ -54,8 +58,8 @@ SET = "set"
 HOLD = "hold"
 SKIP = "skip"
 
-UNDERCUT_REASONS = frozenset({Reason.UNDERCUT_FLOOR_DEEP_SUPPLY, Reason.UNDERCUT_TIE_DEEP_SUPPLY})
-MATCH_REASONS = frozenset({Reason.MATCH_FLOOR_LOW_SUPPLY, Reason.MATCH_FLOOR_TIE_LOW_SUPPLY})
+UNDERCUT_REASONS = frozenset({Reason.UNDERCUT_RIVAL_HEAVY})
+MATCH_REASONS = frozenset({Reason.MATCH_RIVAL_BALANCED})
 
 
 @dataclass(frozen=True)
@@ -65,9 +69,10 @@ class Context:
     official: float                              # 决策依据的官方价（$/Mtok）
     my_pct_off: Optional[float] = None           # 当前 pctOff（None = 我没上架）
     my_price: Optional[float] = None             # 当前挂单价
-    comp_prices: Tuple[float, ...] = ()          # 竞品挂单价（升序、已剔除我、含权重外的一切）
-    floor_units: Optional[int] = None            # 最低价上还有几个卖家（已剔除我）
-    supply_units: Optional[int] = None           # 这个模型一共有几个卖家（已剔除我）
+    comp_prices: Tuple[float, ...] = ()          # 竞品挂单价（升序、已剔除我）
+    rival_units: Optional[int] = None            # 最低价档上还有几个「对手」（已剔除我）
+    my_units: Optional[int] = None               # 我这个模型的有效供给（能卖的账号数）
+    supply_units: Optional[int] = None           # 这个模型一共有几个对手卖家（已剔除我）
     market_min: Optional[float] = None           # /api/market 的最低价（可含我，用于交叉校验）
     max_ask_price: Optional[float] = None        # 平台允许的最高挂单价
     default_pct_off: Optional[float] = None      # 平台默认折扣（实测 100 = 白送，别拿来当目标）
@@ -84,11 +89,12 @@ class Decision:
     my_pct_off: Optional[float] = None
     my_price: Optional[float] = None
     floor: Optional[float] = None
-    floor_units: Optional[int] = None
+    rival_units: Optional[int] = None     # 最低价档的对手家数（已剔除我）
+    my_units: Optional[int] = None        # 我这个模型的有效供给
     second: Optional[float] = None
     depth: int = 0
     supply: Optional[int] = None
-    crowded: bool = False
+    rival_heavy: bool = False             # 对手数量是否明显比我多（决定让价 or 同价）
     market_min: Optional[float] = None
     target_pct_off: Optional[float] = None
     target_price: Optional[float] = None
@@ -135,8 +141,10 @@ def decide(ctx: Context, p: dict) -> Decision:
         if not any(close_price(mmin, c) for c in comps):
             comps = sorted(comps + [round(float(mmin), 12)])
 
+    my_units_val = None if ctx.my_units is None else max(0, int(ctx.my_units))
     base = Decision(model=ctx.model, official=official, my_pct_off=my_pct, my_price=my_price,
-                    market_min=mmin, floor=comps[0] if comps else None)
+                    market_min=mmin, floor=comps[0] if comps else None,
+                    rival_units=0, my_units=my_units_val)
 
     # ---- 情况 0：没有任何竞品 -------------------------------------------
     # 平台给的 defaultDiscountPct 实测是 100（等于白送），拿它当目标是在烧钱。
@@ -166,10 +174,15 @@ def decide(ctx: Context, p: dict) -> Decision:
     higher = [x for x in comps if x > same_tier]
     second = higher[0] if higher else None
 
-    supply = int(ctx.supply_units or len(comps))
-    floor_units = int(ctx.floor_units or 1)
+    supply = int(ctx.supply_units if ctx.supply_units is not None else len(comps))
+    rival_units = int(ctx.rival_units if ctx.rival_units is not None else len(tied))
+    my_units = None if ctx.my_units is None else max(0, int(ctx.my_units))
+    over_pct = float(p.get("rival_over_pct") or 0.0)
+    # 我的有效供给未知时保守处理：不让价（同价最省钱），不拿"未知"去赌
+    heavy = False if my_units is None else rival_heavier(rival_units, my_units, over_pct)
     base = replace(base, floor=floor, second=second, depth=len(tied), supply=supply,
-                   floor_units=floor_units, crowded=_crowded(p, floor_units, supply, len(tied)))
+                   rival_units=rival_units, my_units=my_units, rival_heavy=heavy)
+    supply_note = _supply_note(rival_units, my_units, over_pct, heavy)
 
     # ---- 情况 1：最低价低得离谱（恶意砸价 / 亏本甩卖 / 僵尸挂单）----------
     sus = official * float(p["suspicious_price_pct_of_official"]) / 100.0
@@ -193,26 +206,21 @@ def decide(ctx: Context, p: dict) -> Decision:
                        target_pct_off=suggest, target_price=price_of(official, suggest))
 
     # ---- 情况 3：定价 ----------------------------------------------------
-    # 利润最大化原则：让价只用**最小一格**，其余一律往"更贵但仍最便宜"收。
-    uc = max(float(p["undercut_pct"]), float(p["min_undercut_pct"])) / 100.0
+    # 利润最大化原则：数量差不多就同价（一分不让），对手明显更多才让最小一格。
+    uc = float(p["undercut_pct"]) / 100.0
     gap = band_abs                        # 涨价时必须离开同价带的距离
     if my_price < floor - band_abs:
-        # 我严格最便宜 -> 涨到"仍然严格最便宜"的**最高**价：
-        #   gap = 必须离开同价带（否则下一轮会被判成并列，又要让价 -> 来回抖）；
-        #   keep_cheapest_edge_pct 默认 0 = 一分钱都不多让。
-        gap = max(band_abs, floor * float(p["keep_cheapest_edge_pct"]) / 100.0)
+        # 我严格最便宜 -> 涨到"仍然严格最便宜"的**最高**价（一分钱都不多让）
         target_price = floor - gap - tick
         reason = Reason.ALREADY_CHEAPEST_RAISE
-    elif my_price <= floor + band_abs:
-        if base.crowded:
-            target_price, reason = floor * (1.0 - uc), Reason.UNDERCUT_TIE_DEEP_SUPPLY
-        else:
-            target_price, reason = floor, Reason.MATCH_FLOOR_TIE_LOW_SUPPLY
+    elif heavy:
+        if my_units <= 0:
+            # 让价是为了抢单；我一个能卖的账号都没有，抢来也接不住
+            return replace(base, action=HOLD, reason=Reason.HOLD_NO_MODEL_CAPACITY,
+                           note=_join(supply_note, "这个模型我没有能卖的账号，让价没意义"))
+        target_price, reason = floor * (1.0 - uc), Reason.UNDERCUT_RIVAL_HEAVY
     else:
-        if base.crowded:
-            target_price, reason = floor * (1.0 - uc), Reason.UNDERCUT_FLOOR_DEEP_SUPPLY
-        else:
-            target_price, reason = floor, Reason.MATCH_FLOOR_LOW_SUPPLY
+        target_price, reason = floor, Reason.MATCH_RIVAL_BALANCED
 
     # ---- 我方额度保护：快没货了就别再让价 --------------------------------
     q = ctx.quota_remaining
@@ -221,7 +229,6 @@ def decide(ctx: Context, p: dict) -> Decision:
         return replace(base, action=HOLD, reason=Reason.HOLD_LOW_QUOTA_NO_UNDERCUT,
                        note=f"剩余额度 {fmt(q, 1)}% < {fmt(float(p['low_quota_pct']), 1)}%，"
                             f"拒绝从 {fmt(my_price)} 让价到 {fmt(target_price)}")
-
     # ---- 夹到硬边界 ------------------------------------------------------
     target_price = min(max(target_price, hard_min_price), max_price_cap)
     target = finalize_pct(pct_of(official, target_price), lo_pct, hi_pct, up=reason in UNDERCUT_REASONS)
@@ -271,7 +278,35 @@ def decide(ctx: Context, p: dict) -> Decision:
         capped = True
 
     return _finish(base, p, target, reason, capped=capped, lo_pct=lo_pct, hi_pct=hi_pct,
-                   cap_note=cap_note)
+                   cap_note=_join(supply_note, cap_note))
+
+
+def rival_heavier(rival_units: int, my_units: int, over_pct: float) -> bool:
+    """对手是不是「明显」比我多 —— 多出 over_pct% 以上才算，否则算数量差不多。
+
+    数量差不多就没必要让价：跟他同价就行（让价纯属白送利润）。
+    例（阈值 50%）：对手 50 / 我 50 → 1.00× ≤ 1.50× → 同价；
+                    对手 50 / 我 40 → 1.25× ≤ 1.50× → 同价；
+                    对手 100 / 我 40 → 2.50× > 1.50× → 让价。
+    """
+    if rival_units <= 0:
+        return False
+    if my_units <= 0:
+        return True                       # 我一条能卖的都没有，谈不上"差不多"
+    return float(rival_units) > float(my_units) * (1.0 + max(0.0, float(over_pct)) / 100.0)
+
+
+def _supply_note(rival_units: int, my_units: Optional[int], over_pct: float, heavy: bool) -> str:
+    """一句话说清楚这次为什么让价 / 为什么同价。"""
+    threshold = 1.0 + max(0.0, float(over_pct)) / 100.0
+    if my_units is None:
+        return f"对手 {rival_units} 家 / 我的有效供给未知，保守同价"
+    if my_units > 0:
+        ratio = rival_units / my_units
+        head = f"对手 {rival_units} 家 / 我 {my_units} 家 = {ratio:.2f}×（阈值 {threshold:.2f}×）"
+    else:
+        head = f"对手 {rival_units} 家 / 我 0 家"
+    return head + ("，对手明显更多 → 让一格" if heavy else "，数量差不多 → 同价")
 
 
 def _just_cheaper(pct: Optional[float]) -> float:
@@ -282,19 +317,6 @@ def _just_cheaper(pct: Optional[float]) -> float:
     if pct is None:
         return 0.0
     return snap_up(pct + 1e-6)
-
-
-def _crowded(p: dict, floor_units: int, supply: int, depth: int) -> bool:
-    """「他货多不多」的四种口径。"""
-    mode = str(p.get("supply_metric") or "floor").lower()
-    crowd_floor = floor_units > int(p.get("match_floor_units_max", 3))
-    if mode == "tier":
-        return depth > int(p.get("match_depth_max", 1))
-    if mode == "total":
-        return supply > int(p.get("match_supply_max", 2))
-    if mode == "both":
-        return crowd_floor and supply > int(p.get("match_supply_max", 2))
-    return crowd_floor
 
 
 def _finish(base: Decision, p: dict, target: float, reason: Reason, capped: bool,

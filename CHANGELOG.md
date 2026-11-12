@@ -2,6 +2,40 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.1.0] - 2026-11-12
+
+### 参数简化：6 个核心参数，一个「占比」旋钮决定让不让价
+
+以前判断"要不要让价"用的是绝对数量阈值（`supply_metric` + `match_floor_units_max`
++ `match_supply_max` + `match_depth_max` 四个参数互相组合），既难懂又容易判错。
+现在只有一个：
+
+```
+对手供给 ÷ 我的有效供给  ≤ 1 + rival_over_pct%   -> 数量差不多 → 同价（一分不让）
+对手供给 ÷ 我的有效供给  >  1 + rival_over_pct%   -> 对手明显更多 → 让最小一格
+```
+
+- **删掉 6 个参数**：`supply_metric`、`match_floor_units_max`、`match_supply_max`、
+  `match_depth_max`、`min_undercut_pct`、`keep_cheapest_edge_pct`
+- **新增** `rival_over_pct`（默认 50%）：对手 50 家 / 我 50 家 → 同价；我 40 家 → 1.25× → 同价；
+  对手 100 家 / 我 40 家 → 2.5× → 让价
+- 前端参数面板从 5 个 Tab 收成**核心 / 高级**两组，核心只有 6 个
+- 旧配置里的过时键会被自动忽略，启动日志会列出来
+
+### 供给口径：按模型算，不再拿账号总数冒充
+
+用户反馈的真实情况：平台是按「账号 × 模型」授权额度的——同一个账号
+`cbcn/glm-5.3` 有额度，`cbcn/deepseek-v4.1-flash` 可能就没额度。
+
+- **我的有效供给** = `enabledProviderCount − planBlockedProviderCount`
+  —— 只算这个模型上我挂着、没被套餐挡住的账号（upstream 的账号总数 175 之类不再参与）
+- **剔除自己**按「该模型上我挂着的账号数」剔（`pricePointsIn` 数的就是挂单账号），
+  所以不会把自己的号算成对手
+- upstream 的 `routable`（当前有额度的账号数）只做展示和"没货就跳过"，**不参与比值**：
+  账号被抽干时我本来就卖得掉，把它算小只会得出"该降价"的亏本结论
+- UI 列改成 **对手 ÷ 我（倍数）**，鼠标悬停能看到 `有效供给 / 本模型挂着 / upstream 可接单 / upstream 总数`
+- 新增原因码 `hold_no_model_capacity`（这个模型我没有能卖的账号 → 让价没意义）
+
 ## [2.0.3] - 2026-11-12
 
 ### 修复：DEMO 模式会写真实数据文件（差点把你配置写坏）

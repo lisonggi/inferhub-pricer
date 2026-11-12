@@ -58,14 +58,14 @@ export function PriceDialog({ row, dryRun, onClose, onSubmit }: Props) {
             <div className="text-muted-foreground">对手最低折扣</div>
             <div className="tabular text-sm font-semibold">{fmtPct(floorPct)}</div>
             <div className="tabular text-[10px] text-muted-foreground">
-              ${fmtPrice(row.floor)} · 对手 {row.floorUnits ?? "—"} 家
+              ${fmtPrice(row.floor)} · 对手 {row.rivalUnits ?? "—"} 家
             </div>
           </div>
           <div>
             <div className="text-muted-foreground">我的折扣</div>
             <div className="tabular text-sm font-semibold">{fmtPct(row.myPctOff)}</div>
             <div className="tabular text-[10px] text-muted-foreground">
-              ${fmtPrice(row.myPrice)} · 我的供给 {row.myUnits ?? "—"} 个账号
+              ${fmtPrice(row.myPrice)} · 我的有效供给 {row.myUnits ?? "—"} 个
             </div>
           </div>
           <div>

@@ -46,26 +46,40 @@ def selftest() -> int:
     cases.append(("无竞品->不动", ctx(my_pct_off=60.0), P, HOLD, Reason.HOLD_NO_COMPETITION))
     cases.append(("无竞品+指定价", ctx(my_pct_off=60.0),
                   p(no_competitor_pct_off=70.0, max_step_pp=50.0), SET, Reason.NO_COMPETITION_RAISE))
-    cases.append(("货少->跟价", ctx(my_pct_off=60.0, comp_prices=(2.0,), floor_units=2),
-                  P, SET, Reason.MATCH_FLOOR_LOW_SUPPLY))
-    cases.append(("货多->让价", ctx(my_pct_off=60.0, comp_prices=(2.0, 2.5), floor_units=300),
-                  P, SET, Reason.UNDERCUT_FLOOR_DEEP_SUPPLY))
+    # 供给比较：对手 vs 我的有效供给（默认阈值 50%）
+    cases.append(("数量差不多->同价", ctx(my_pct_off=60.0, comp_prices=(2.0,), rival_units=50,
+                                     my_units=50), P, SET, Reason.MATCH_RIVAL_BALANCED))
+    cases.append(("我略少也算差不多->同价", ctx(my_pct_off=60.0, comp_prices=(2.0,),
+                                          rival_units=50, my_units=40),
+                  P, SET, Reason.MATCH_RIVAL_BALANCED))
+    cases.append(("对手明显更多->让价", ctx(my_pct_off=60.0, comp_prices=(2.0, 2.5),
+                                       rival_units=100, my_units=40),
+                  P, SET, Reason.UNDERCUT_RIVAL_HEAVY))
+    cases.append(("我已同价且数量差不多->不动", ctx(my_pct_off=80.0, comp_prices=(2.0,),
+                                          rival_units=50, my_units=50), P, HOLD, None))
+    cases.append(("我已同价但对手更多->让一格", ctx(my_pct_off=80.0, comp_prices=(2.0,),
+                                          rival_units=200, my_units=50),
+                  P, SET, Reason.UNDERCUT_RIVAL_HEAVY))
+    cases.append(("我有效供给为0->不让价", ctx(my_pct_off=60.0, comp_prices=(2.0,),
+                                        rival_units=50, my_units=0),
+                  P, HOLD, Reason.HOLD_NO_MODEL_CAPACITY))
     cases.append(("已最便宜->涨价", ctx(my_pct_off=85.0, comp_prices=(2.0, 3.0)),
                   P, SET, Reason.ALREADY_CHEAPEST_RAISE))
     cases.append(("恶意砸价->不跟", ctx(my_pct_off=60.0, comp_prices=(0.2,)),
                   p(suspicious_price_pct_of_official=3.0), HOLD, Reason.HOLD_SUSPICIOUS_FLOOR))
     cases.append(("离群砸单->不跟", ctx(my_pct_off=60.0, comp_prices=(0.05, 2.0)),
                   P, HOLD, Reason.HOLD_SUSPICIOUS_FLOOR))
-    cases.append(("额度低->不让价", ctx(my_pct_off=60.0, comp_prices=(2.0, 2.5), floor_units=300,
-                                    quota_remaining=5.0), P, HOLD, Reason.HOLD_LOW_QUOTA_NO_UNDERCUT))
-    cases.append(("让价+单轮限幅", ctx(my_pct_off=60.0, comp_prices=(0.85, 0.9), floor_units=300),
-                  p(max_pct_off=92.0, max_step_pp=2.0), SET, None))
-    cases.append(("并列最低且货少->不动", ctx(my_pct_off=80.0, comp_prices=(2.0,), floor_units=1),
+    cases.append(("额度低->不让价", ctx(my_pct_off=60.0, comp_prices=(2.0, 2.5), rival_units=300,
+                                    my_units=10, quota_remaining=5.0),
+                  P, HOLD, Reason.HOLD_LOW_QUOTA_NO_UNDERCUT))
+    cases.append(("让价+单轮限幅", ctx(my_pct_off=60.0, comp_prices=(0.85, 0.9), rival_units=300,
+                                  my_units=10), p(max_pct_off=92.0, max_step_pp=2.0), SET, None))
+    cases.append(("防抖", ctx(my_pct_off=66.0, comp_prices=(3.4,), rival_units=1, my_units=50),
                   P, HOLD, None))
-    cases.append(("防抖", ctx(my_pct_off=66.0, comp_prices=(3.4,)), P, HOLD, None))
-    cases.append(("阈值夹住", ctx(my_pct_off=85.0, comp_prices=(0.6, 0.7), floor_units=300),
-                  p(max_pct_off=92.0, max_step_pp=50.0), SET, None))
-    cases.append(("底价保护", ctx(my_pct_off=85.0, comp_prices=(0.4, 0.5), floor_units=300),
+    cases.append(("阈值夹住", ctx(my_pct_off=85.0, comp_prices=(0.6, 0.7), rival_units=300,
+                               my_units=10), p(max_pct_off=92.0, max_step_pp=50.0), SET, None))
+    cases.append(("底价保护", ctx(my_pct_off=85.0, comp_prices=(0.4, 0.5), rival_units=300,
+                               my_units=10),
                   p(min_price_pct_of_official=5.0, max_pct_off=99.0, max_step_pp=50.0), SET, None))
     cases.append(("未上架跳过", ctx(my_pct_off=None, my_price=None, comp_prices=(2.0,)),
                   P, SKIP, Reason.SKIP_NOT_LISTED))
@@ -91,13 +105,14 @@ def print_dump(report) -> None:
     if not report.rows:
         print("（没有可展示的模型）")
         return
-    hdr = (f"{'模型':<34}{'官方':>9}{'我的价':>9}{'最低价':>9}{'最低价卖家':>8}"
+    hdr = (f"{'模型':<34}{'官方':>9}{'我的价':>9}{'最低价':>9}{'对手/我':>10}"
            f"{'次低':>9}{'决策':>28}{'目标pctOff':>11}")
     print(hdr)
     print("-" * 118)
     for r in report.rows:
+        both = f"{r.rival_units if r.rival_units is not None else '-'}/{r.my_units if r.my_units is not None else '-'}"
         print(f"{r.model:<34}{fmt(r.official):>9}{fmt(r.my_price):>9}{fmt(r.floor):>9}"
-              f"{str(r.floor_units if r.floor_units is not None else '-'):>8}"
+              f"{both:>10}"
               f"{fmt(r.second):>9}{r.reason:>28}{fmt(r.target_pct_off, 1):>11}")
 
 

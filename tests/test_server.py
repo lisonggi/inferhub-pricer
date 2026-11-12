@@ -143,7 +143,7 @@ class TestBasic(ServerTestBase):
     def test_schema_drives_frontend(self):
         s = self.get("/api/schema")
         keys = {f["key"] for f in s["fields"]}
-        self.assertIn("supply_metric", keys)
+        self.assertIn("rival_over_pct", keys)
         self.assertTrue(s["groups"])
 
     def test_config_masks_key(self):
@@ -158,29 +158,29 @@ class TestBasic(ServerTestBase):
         self.put("/api/config", {"api_key": ""})
 
     def test_config_whitelist_and_validation(self):
-        r = self.put("/api/config", {"match_supply_max": 3, "bogus": 1})
-        self.assertEqual(r["applied"], {"match_supply_max": 3})
+        r = self.put("/api/config", {"rival_over_pct": 80, "bogus": 1})
+        self.assertEqual(r["applied"], {"rival_over_pct": 80.0})
         self.assertIn("bogus", r["rejected"])
         self.put("/api/config", {"max_pct_off": 12}, expect=400)
         self.put("/api/config", {"interval_seconds": 5}, expect=400)
         self.put("/api/config", {"max_requests_per_minute": 999}, expect=400)
-        r = self.put("/api/config", {"supply_metric": "nope"}, expect=400)
-        self.assertIn("supply_metric", r["error"])
-        self.assertEqual(self.get("/api/config")["supply_metric"], "floor")
-        self.put("/api/config", {"supply_metric": "tier"})
-        self.assertEqual(self.get("/api/config")["supply_metric"], "tier")
-        self.put("/api/config", {"supply_metric": "floor"})
+        r = self.put("/api/config", {"price_basis": "nope"}, expect=400)
+        self.assertIn("price_basis", r["error"])
+        self.assertEqual(self.get("/api/config")["rival_over_pct"], 80.0)
+        self.put("/api/config", {"rival_over_pct": 100})
+        self.assertEqual(self.get("/api/config")["rival_over_pct"], 100.0)
+        self.put("/api/config", {"rival_over_pct": 50})
 
     def test_config_roundtrip(self):
         """前端保存的是整份配置：GET 回来的东西必须能原样 PUT 回去。"""
         cfg = self.get("/api/config")
         self.assertEqual(cfg["min_price_abs"], {})          # 必须是表，不是被解析后的数字
-        self.assertEqual(cfg["supply_metric"], "floor")
+        self.assertEqual(cfg["rival_over_pct"], 50.0)
         saved = {k: v for k, v in cfg.items() if k != "has_key"}
         r = self.put("/api/config", saved)                  # 整份回写不报错
         self.assertEqual(r["rejected"], [])                 # 没有字段被拒
         after = self.get("/api/config")
-        for key in ("min_price_abs", "model_overrides", "undercut_pct", "supply_metric",
+        for key in ("min_price_abs", "model_overrides", "undercut_pct", "rival_over_pct",
                     "only_models", "no_competitor_pct_off"):
             self.assertEqual(after[key], cfg[key], key)
 
@@ -220,7 +220,7 @@ class TestRun(ServerTestBase):
         self.assertEqual(len(snap["rows"]), 2)
         self.assertEqual(self.plat.write_log, [], "dry-run 不许有任何写入")
         row = snap["rows"][0]
-        for k in ("model", "slug", "uuid", "official", "myPctOff", "floor", "floorUnits",
+        for k in ("model", "slug", "uuid", "official", "myPctOff", "floor", "rivalUnits",
                   "depth", "supply", "reason", "action", "targetPctOff", "capped"):
             self.assertIn(k, row)
 

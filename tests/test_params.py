@@ -28,12 +28,26 @@ class TestDefaults(unittest.TestCase):
 
     def test_key_numbers(self):
         d = defaults()
-        self.assertEqual(d["supply_metric"], "floor")
-        self.assertEqual(d["match_floor_units_max"], 3)
-        self.assertEqual(d["max_pct_off"], 99.0)
+        self.assertEqual(d["rival_over_pct"], 50.0)
+        self.assertEqual(d["undercut_pct"], 0.1)
+        self.assertEqual(d["max_pct_off"], 98.0)
         self.assertEqual(d["transport"], "auto")
         self.assertIsNone(d["no_competitor_pct_off"])
         self.assertTrue(d["dry_run"])
+
+    def test_obsolete_supply_knobs_are_gone(self):
+        """老的「数量阈值」参数已经合并成一个「占比」参数。"""
+        keys = set(defaults())
+        for gone in ("supply_metric", "match_floor_units_max", "match_supply_max",
+                     "match_depth_max", "min_undercut_pct", "keep_cheapest_edge_pct"):
+            self.assertNotIn(gone, keys)
+        self.assertIn("rival_over_pct", keys)
+
+    def test_param_count_stays_small(self):
+        """用户要求：配置别太多。核心参数控制在 6 个以内。"""
+        core = [s.key for s in SPECS if s.group == "core"]
+        self.assertLessEqual(len(core), 6, core)
+        self.assertIn("rival_over_pct", core)
 
 
 class TestResolve(unittest.TestCase):
@@ -78,8 +92,8 @@ class TestValidate(unittest.TestCase):
                 r.raise_if_invalid()
 
     def test_select(self):
-        self.assertIn("supply_metric", validate_patch({"supply_metric": "nope"}).errors[0])
-        self.assertEqual(validate_patch({"supply_metric": "tier"}).applied["supply_metric"], "tier")
+        self.assertIn("price_basis", validate_patch({"price_basis": "nope"}).errors[0])
+        self.assertEqual(validate_patch({"price_basis": "output"}).applied["price_basis"], "output")
 
     def test_list_from_string(self):
         r = validate_patch({"only_models": "cc/*, kiro/*  cbcn/*"})
@@ -121,13 +135,14 @@ class TestSelectAndSchema(unittest.TestCase):
     def test_schema(self):
         s = schema()
         keys = {f["key"] for f in s["fields"]}
-        self.assertIn("supply_metric", keys)
+        self.assertIn("rival_over_pct", keys)
         self.assertIn("max_pct_off", keys)
         self.assertIn("api_key", keys)
         self.assertNotIn("log_file", keys)         # 只读项不给 UI
-        self.assertEqual([g["id"] for g in s["groups"]][0], "connection")
-        field = next(f for f in s["fields"] if f["key"] == "supply_metric")
-        self.assertEqual(len(field["options"]), 4)
+        self.assertEqual([g["id"] for g in s["groups"]], ["core", "advanced"])
+        field = next(f for f in s["fields"] if f["key"] == "rival_over_pct")
+        self.assertEqual(field["group"], "core")
+        self.assertEqual(field["suffix"], "%")
         self.assertTrue(next(f for f in s["fields"] if f["key"] == "api_key")["secret"])
         for f in s["fields"]:
             self.assertIn(f["group"], {g["id"] for g in s["groups"]})

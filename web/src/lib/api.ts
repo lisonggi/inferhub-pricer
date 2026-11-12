@@ -64,19 +64,18 @@ export const api = {
     }),
 }
 
-/** 决策原因码 -> 中文说明（与 ih.decide.Reason 一一对应） */
+/** 决策原因码 -> 中文说明（与 inferhub_pricer.decide.Reason 一一对应） */
 export const REASON_LABEL: Record<string, string> = {
   no_competition_raise: "无竞品 · 按设定价",
   no_competition_enter: "无竞品 · 上架",
   hold_no_competition: "无竞品 · 不动",
   already_cheapest_raise: "已最便宜 · 涨价",
-  match_floor_low_supply: "货少 · 跟价",
-  match_floor_tie_low_supply: "并列最低 · 跟价",
-  undercut_floor_deep_supply: "货多 · 让一格",
-  undercut_tie_deep_supply: "并列最低 · 让一格",
-  enter_market_match_floor: "新上架 · 跟价",
+  match_rival_balanced: "数量差不多 · 同价",
+  undercut_rival_heavy: "对手明显更多 · 让一格",
+  enter_market_match_floor: "新上架 · 同价",
   hold_suspicious_floor: "疑似砸价 · 不跟",
   hold_low_quota_no_undercut: "额度不足 · 不让价",
+  hold_no_model_capacity: "本模型无货 · 不让价",
   hold_within_deadband: "价差太小 · 不动",
   hold_at_threshold: "已达折扣上限 · 不能更便宜",
   hold_cooldown: "冷却中 · 待下发",
@@ -97,9 +96,10 @@ export function reasonTone(
 ): "success" | "warning" | "destructive" | "secondary" | "default" {
   if (reason.startsWith("hold_suspicious")) return "destructive"
   if (capped || reason === "hold_at_threshold") return "warning"
-  if (reason === "hold_cooldown" || reason === "hold_write_cap") return "warning"
+  if (reason === "hold_cooldown" || reason === "hold_write_cap" ||
+      reason === "hold_no_model_capacity") return "warning"
   if (reason.startsWith("undercut") || reason === "already_cheapest_raise" ||
       reason.startsWith("no_competition")) return "default"
-  if (reason.startsWith("match")) return "success"
+  if (reason === "match_rival_balanced" || reason === "enter_market_match_floor") return "success"
   return "secondary"
 }

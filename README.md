@@ -99,9 +99,9 @@ python -m inferhub_pricer.webapp --host 0.0.0.0  # 监听非本机地址 -> 自�
 
 界面：
 
-- **我的挂单 & 决策**：对手折扣 / 我的出价 / **差额（便宜几 pp）** / 对手供给 / **我的供给** / 总供给 / 次低 / 决策 / 目标折扣
+- **我的挂单 & 决策**：对手折扣 / 我的出价 / **差额（便宜几 pp）** / **对手 ÷ 我（供给倍数）** / 总供给 / 次低 / 决策 / 目标折扣
 - **全市场行情**：所有模型的最低价折扣、对手供给、总供给、价差、最近成交（不需要 key）
-- **参数**：由 `/api/schema` 驱动的分组表单；API Key 卡片；保存即生效
+- **参数**：只有 6 个核心参数（什么时候让价 / 让多少 / 最多便宜到哪），其余收在「高级」；由 `/api/schema` 驱动
 - **运行日志**：SSE 实时推送，一行一个决策
 - 右上角切换 **白天 / 黑夜 / 跟随系统**；首屏有内联脚本防闪白
 
@@ -183,50 +183,55 @@ docker run -d --name ih-pricer -p 8787:8787 \
 
 ---
 
-## 六、参数（全部可在界面里改）
+## 六、参数（就 6 个，其余都收在「高级」里）
 
-### 竞争规则
+### 核心（默认面板）
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `supply_metric` | `floor` | `floor` 对手供给（最低价档家数）/ `total` 总供给 / `tier` 档位数 / `both` |
-| `match_floor_units_max` | `3` | 最低价那一档的对手家数 ≤N → 跟价；>N → 让一格 |
-| `match_supply_max` | `2` | 仅 `total`/`both` 口径生效 |
-| `match_depth_max` | `1` | 仅 `tier` 口径生效 |
-| `undercut_pct` | `0.1` | 让价幅度：**只让最小一格**（利润最大化） |
-| `min_undercut_pct` | `0.1` | 让价硬下限，防止 0.1pp 取整把让价吃掉 |
-| `keep_cheapest_edge_pct` | `0.0` | 已最便宜时除避开同价带外额外让的缝（默认 0 = 完全不让） |
-| `tie_band_pct` | `0.5` | 价差小于该值视为同价位（永不小于 1.5 格） |
-| `deadband_pct` | `0.3` | 目标价与现价差小于该值就不动（防抖） |
-| `max_step_pp` | `5.0` | 单轮最多调多少 pp |
+| `dry_run` | `true` | 演练模式：只算不下发 |
+| `auto_run` | `false` | 自动按轮询间隔跑 |
+| `interval_seconds` | `300` | 轮询间隔（≥60） |
+| **`rival_over_pct`** | `50` | **对手比我多多少 % 才让价**。对手供给 ÷ 我的有效供给 > `1 + 该值%` → 让价，否则**同价** |
+| `undercut_pct` | `0.1` | 让价幅度：只让最小一格（利润最大化） |
+| `max_pct_off` | `98` | **折扣上限（护城河）**：98 = 不低于官方价 2% |
 
-### 价格边界
+`rival_over_pct` 怎么读（默认 50%，即 1.5 倍）：
+
+| 对手 | 我 | 比值 | 结果 |
+|---|---|---|---|
+| 50 家 | 50 家 | 1.00× | 同价（一分不让） |
+| 50 家 | 40 家 | 1.25× | 同价（数量差不多） |
+| 100 家 | 40 家 | 2.50× | 让一格 |
+
+> 供给侧的数只看**这个模型**：`我的有效供给` = 该模型上我挂着、且没被套餐挡住的账号数
+> （`enabledProviderCount − planBlockedProviderCount`）。upstream 的账号总数（175 之类）
+> **不再**拿来当供给——同一个账号 `glm-5.3` 有额度、`deepseek-v4.1-flash` 可能就没额度。
+> 你自己挂在最低价那一档的账号会从「对手供给」里**剔除**，不会被当成对手。
+
+### 高级（不确定就别动）
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `max_pct_off` | `99.0` | **折扣上限（你的护城河）**：99 = 不低于官方价 1% |
 | `min_price_pct_of_official` | `0.1` | 绝对底价：不低于官方价的 0.1% |
 | `min_price_abs` | `{}` | 单模型绝对底价（$/Mtok input），如 `{"cbcn/glm-5.3": 0.01}` |
 | `suspicious_price_pct_of_official` | `0.05` | 竞品低于官方价 0.05% → 判恶意，只告警不跟（0=关） |
 | `dump_outlier_ratio` | `4.0` | 最低价比次低便宜 N 倍 → 僵尸挂单，不跟（0=关） |
 | `no_competitor_pct_off` | `null` | 无竞品时用哪个折扣；`null` = 保持不动 |
 | `low_quota_pct` | `15.0` | 剩余额度低于该值 → 禁止让价，只许涨价 |
-
-### 运行
-| 参数 | 默认 | 说明 |
-|---|---|---|
-| `interval_seconds` | `300` | 轮询间隔（≥60） |
+| `tie_band_pct` / `deadband_pct` / `max_step_pp` | `0.5` / `0.3` / `5.0` | 同价带容差 / 防抖 / 单轮限幅 |
+| `min_pct_off` | `50` | 平台固定的最贵上限 |
 | `cooldown_seconds_per_model` | `180` | 同一模型两次改价的最小间隔 |
 | `max_writes_per_cycle` | `6` | 单轮最多改几个（保护限速桶） |
 | `max_requests_per_minute` | `25` | 平台硬上限 30（与 MCP 共享） |
-| `price_basis` | `input` | `input` / `output` / `blended`（按哪个价比较） |
+| `price_basis` | `input` | `input` / `output` / `blended` |
 | `verify_writes` | `true` | 改价后回读校验 |
 | `manage_unlisted` / `skip_when_no_capacity` | `false` / `true` | 未上架模型是否预设价 / 无路由账号是否跳过 |
-| `transport` | `auto` | `auto`（urllib 遇 TLS 错误自动回退 curl）/ `urllib` / `curl` |
-| `insecure_tls` | `false` | 关掉证书校验（仅在被 TLS 拦截的环境用） |
+| `transport` / `insecure_tls` | `auto` / `false` | 网络传输与证书校验 |
+| `only_models` / `exclude_models` / `upstreams` / `model_overrides` | 空 | 范围白名单与单模型覆盖 |
 | `webhook_url` | `""` | 疑似砸价时推送告警 |
 
-### 目标范围
-`only_models` / `exclude_models`（通配符，如 `cbcn/*`）、`upstreams`（留空自动探测）、
-`model_overrides`（单模型覆盖，如 `{"cbcn/glm-5.3": {"max_pct_off": 97}}`）
+> 2.0.x 里的 `supply_metric` / `match_floor_units_max` / `match_supply_max` / `match_depth_max` /
+> `min_undercut_pct` / `keep_cheapest_edge_pct` 已经合并成 `rival_over_pct` 一个旋钮；
+> 旧配置里的这些键会被自动忽略（启动日志会列出来）。
 
 ---
 
@@ -254,7 +259,7 @@ docker run -d --name ih-pricer -p 8787:8787 \
 ## 八、测试
 
 ```bash
-python -m unittest discover -s tests -t .      # 152 个测试
+python -m unittest discover -s tests -t .      # 158 个测试
 python -m inferhub_pricer.cli --selftest       # 决策分支离线自检
 ```
 
@@ -302,7 +307,7 @@ git tag v2.0.0 && git push origin v2.0.0
 │   ├── cli.py                # 命令行
 │   └── __about__.py          # 版本号（单一真源）
 ├── web/                      # React + Vite + Tailwind 前端
-├── tests/                    # 152 个测试 + fake_platform.py（闭环仿真）
+├── tests/                    # 158 个测试 + fake_platform.py（闭环仿真）
 ├── docs/                     # 平台 API 规范（openapi）
 ├── .github/workflows/        # CI / Release
 ├── Dockerfile

@@ -47,12 +47,21 @@ export interface Row {
   myPrice: number | null
   floor: number | null
   floorPctOff: number | null
-  floorUnits: number | null
+  /** 最低价那一档的「对手」家数（已剔除我自己的账号） */
+  rivalUnits: number | null
   depth: number | null
   supply: number | null
+  /** 我这个模型的有效供给：能卖这个模型的账号数（按模型算，不是账号总数） */
   myUnits: number | null
+  /** 该模型上我挂着的账号数（未按额度折算） */
+  myModelEnabled: number | null
   myUnitsTotal: number | null
-  crowded: boolean | null
+  /** 该 upstream 当前能接单的账号数 */
+  routable: number | null
+  /** 对手供给 ÷ 我的有效供给（倍数） */
+  rivalOver: number | null
+  /** 对手是否明显比我多 -> 让价；否则同价 */
+  rivalHeavy: boolean | null
   second: number | null
   secondPctOff: number | null
   marketMin: number | null

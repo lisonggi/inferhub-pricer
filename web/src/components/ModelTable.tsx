@@ -79,7 +79,8 @@ export function ModelTable({ snap, busy, dryRun, onRun, onPick }: Props) {
           <CardTitle className="text-sm">我的挂单 vs 市场最低价</CardTitle>
           <CardDescription className="text-xs">
             全部用<b>折扣（pctOff）</b>看：数值越大越便宜。例如对手 95.1%、我 95.2%，就是“我比他便宜 0.1pp”。
-            「对手供给」= 最低价那一档上有几家**对手**在卖（你自己的账号已剔除），货少就跟价、货多只让一格。
+            「对手 / 我」= 最低价那一档的<b>对手家数</b> ÷ <b>我的有效供给</b>（你自己的账号已剔除，
+            且只算这个模型上真能卖的账号）。数量差不多就同价，对手明显更多才让一格。
           </CardDescription>
         </div>
         <div className="flex items-center gap-2">
@@ -111,8 +112,7 @@ export function ModelTable({ snap, busy, dryRun, onRun, onPick }: Props) {
                 <TableHead className="text-right">对手（最低价）</TableHead>
                 <TableHead className="text-right">我的出价</TableHead>
                 <TableHead className="text-right">差额</TableHead>
-                <TableHead className="text-center">对手供给</TableHead>
-                <TableHead className="text-center">我的供给</TableHead>
+                <TableHead className="text-center">对手 / 我（供给）</TableHead>
                 <TableHead className="text-center">总供给</TableHead>
                 <TableHead className="text-right">次低</TableHead>
                 <TableHead className="text-right">最近成交</TableHead>
@@ -124,7 +124,7 @@ export function ModelTable({ snap, busy, dryRun, onRun, onPick }: Props) {
             <TableBody>
               {rows.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={12} className="py-10 text-center text-xs text-muted-foreground">
+                  <TableCell colSpan={11} className="py-10 text-center text-xs text-muted-foreground">
                     {snap?.ts ? "没有匹配的模型" : "还没有数据，点右上角「跑一轮」抓取一次市场报价"}
                   </TableCell>
                 </TableRow>
@@ -154,26 +154,32 @@ export function ModelTable({ snap, busy, dryRun, onRun, onPick }: Props) {
                       <Gap mine={r.myPctOff} rival={r.floorPctOff} />
                     </TableCell>
                     <TableCell className="text-center">
-                      <span
-                        className={`tabular text-xs ${
-                          r.crowded ? "font-semibold text-warning" : "text-muted-foreground"
-                        }`}
-                        title={`最低价那一档上有 ${
-                          r.floorUnits ?? "—"
-                        } 家「对手」在卖（你自己的账号已经剔除了）—— 这个数才决定要不要让价`}
-                      >
-                        {r.floorUnits ?? "—"}
-                      </span>
-                    </TableCell>
-                    <TableCell className="text-center">
-                      <span
-                        className="tabular text-xs text-primary"
-                        title={`你在该模型上有 ${r.myUnits ?? "—"} 个账号在卖（该 upstream 下共 ${
-                          r.myUnitsTotal ?? "—"
-                        } 个账号）`}
-                      >
-                        {r.myUnits ?? "—"}
-                      </span>
+                      <div className="flex flex-col items-center leading-tight">
+                        <span className="tabular text-xs">
+                          <span
+                            className={r.rivalHeavy ? "font-semibold text-warning" : "text-muted-foreground"}
+                            title={`最低价那一档有 ${r.rivalUnits ?? "—"} 家「对手」在卖（你自己的账号已经剔除了）`}
+                          >
+                            {r.rivalUnits ?? "—"}
+                          </span>
+                          <span className="text-muted-foreground/50"> / </span>
+                          <span
+                            className="text-primary"
+                            title={
+                              `我的有效供给 ${r.myUnits ?? "—"} 个账号 —— 只算这个模型上真能卖的：` +
+                              `本模型挂着 ${r.myModelEnabled ?? "—"} 个，` +
+                              `upstream 当前可接单 ${r.routable ?? "—"} 个，` +
+                              `该 upstream 共 ${r.myUnitsTotal ?? "—"} 个账号`
+                            }
+                          >
+                            {r.myUnits ?? "—"}
+                          </span>
+                        </span>
+                        <span className="tabular text-[10px] text-muted-foreground">
+                          {r.rivalOver != null ? `${r.rivalOver.toFixed(2)}×` : "—"}
+                          {r.rivalHeavy ? " 让价" : " 同价"}
+                        </span>
+                      </div>
                     </TableCell>
                     <TableCell className="tabular text-center text-xs text-muted-foreground">
                       {r.supply ?? "—"}

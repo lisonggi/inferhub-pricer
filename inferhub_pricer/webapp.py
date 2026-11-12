@@ -36,7 +36,7 @@ from .api import PUBLIC_CATALOG_URL, ApiError, Hub, get_public_json
 from .engine import Engine
 from .fsutil import atomic_write_json, read_json
 from .log import Log
-from .params import SPECS, resolve, schema, validate_patch
+from .params import SPECS, prune, resolve, schema, validate_patch
 from .price import PCT_MAX, PCT_MIN, TICK_PP
 from .transport import RateLimiter
 
@@ -304,6 +304,8 @@ class Console:
         self._cond = threading.Condition()   # 保护 records/seq/rev，同时唤醒 SSE
         self.log = Log(str(DATA_DIR / (self.cfg.get("log_file") or "pricing.log.jsonl")),
                           verbose=False, sink=self._push)
+        if getattr(self, "_stale_keys", None):
+            self.log.info(f"已忽略配置文件里过时的参数（新版不再使用）: {', '.join(self._stale_keys)}")
         self.state = read_json(str(DATA_DIR / (self.cfg.get("state_file") or "state.json")), {}) or {}
         self.last: dict | None = None
         self.job: dict = {"state": "idle", "startedAt": None, "finishedAt": None,
@@ -333,6 +335,8 @@ class Console:
             raise SystemExit(f"config.json 不是合法 JSON: {e}")
         cfg["api_key"] = cfg.get("api_key") or os.environ.get("INFERHUB_API_KEY") or ""
         cfg.setdefault("auto_run", False)
+        cfg, stale = prune(cfg)              # 老版本残留的参数直接丢掉
+        self._stale_keys = stale
         return cfg
 
     def public_cfg(self) -> dict:
