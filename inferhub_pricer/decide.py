@@ -40,6 +40,7 @@ class Reason(str, Enum):
     HOLD_SUSPICIOUS_FLOOR = "hold_suspicious_floor"          # 最低价离谱低 -> 不跟
     HOLD_LOW_QUOTA_NO_UNDERCUT = "hold_low_quota_no_undercut"  # 快没额度了 -> 不让价
     HOLD_NO_MODEL_CAPACITY = "hold_no_model_capacity"        # 我这个模型没有能卖的账号 -> 不让价
+    PARK_NO_SUPPLY = "park_no_supply"                        # 平台没挂我的单 -> 停到最低价下方一格（继续判定）
     HOLD_WITHIN_DEADBAND = "hold_within_deadband"            # 价差太小 -> 不动（防抖）
     HOLD_AT_THRESHOLD = "hold_at_threshold"                  # 自己的折扣上限挡住了 -> 不能再便宜
     HOLD_COOLDOWN = "hold_cooldown"                          # 单模型冷却中（有目标价待下发）
@@ -207,16 +208,23 @@ def decide(ctx: Context, p: dict) -> Decision:
                             f"（> {fmt(ratio, 1)} 倍），疑似砸价/僵尸挂单，不跟")
 
     # ---- 情况 1.5：平台没挂我的单（这个模型我没有能接单的账号）----------
-    # 关键是"不一刀切"：
-    #   * 不追价 —— 让价是为了抢单，我没货时让了也抢不到，纯白送利润；
-    #   * 但也不冻价 —— 每轮照常按"同价"维持竞争力，因为额度会刷新、账号会增加，
-    #     哪一轮簿里重新出现我这一档，下一轮就自动恢复成正常比价（该让就让）。
+    # 关键三点（不自相矛盾、不一刀切）：
+    #   * 不追价 —— 让价是为了抢单，没货时让了也抢不到，纯白送利润；
+    #   * 也不能"收到同价" —— 同价那一档是别人占着的，簿里有没有这一档就不再能证明是我，
+    #     判定会被自己弄瞎。所以停在**最低价下方一格**：那一档保证只有我可能占，
+    #     于是每轮都能继续判"到底挂出去了没有"；
+    #   * 已经在最低价下方就完全不动（不写、不改），额度/账号一恢复，簿里立刻又出现
+    #     我这一档，下一轮自动恢复比价。
     if ctx.my_units_source == "no-book" and my_units is not None and my_units <= 0:
-        target = finalize_pct(pct_of(official, floor), lo_pct, hi_pct, up=False)
-        done = _finish(base, p, target, Reason.MATCH_RIVAL_BALANCED, capped=False,
+        floor_pct = pct_of(official, floor)
+        probe = None if floor_pct is None else _just_cheaper(floor_pct)   # 严格低于最低价的最小 0.1 格
+        if my_pct is None or probe is None or probe > hi_pct or my_pct < probe - 1e-9:
+            return replace(base, action=HOLD, reason=Reason.HOLD_NO_MODEL_CAPACITY,
+                           note=_join(supply_note, "→ 已在最低价下方，不动价，继续每轮判定"))
+        done = _finish(base, p, probe, Reason.PARK_NO_SUPPLY, capped=False,
                        lo_pct=lo_pct, hi_pct=hi_pct,
                        cap_note=_join(supply_note,
-                                      "→ 不追价，但每轮都重新判定：额度/账号一恢复就自动比价"))
+                                      "→ 只挪到最低价下方一格，好让下一轮还能判定"))
         if done.action == HOLD and done.reason is Reason.HOLD_NO_CHANGE:
             done = replace(done, reason=Reason.HOLD_NO_MODEL_CAPACITY)
         return done
@@ -333,7 +341,9 @@ def _supply_note(rival_units: int, my_units: Optional[int], over_pct: float, hea
     if source == "no-book":
         return (f"对手 {rival_units} 家 / 我 0 家 —— 我的价已经比公开最低价还便宜，"
                 f"但撮合簿里连我这一档都没有（连续 {rounds} 轮），平台没把我的卖单挂出去 "
-                f"=> 这个模型我没有能接单的账号，不是价格问题")
+                f"=> 这个模型我没有能接单的账号，不是价格问题。"
+                f"（不追价，价格停在最低价下方一格，好让每轮都还能判定；"
+                f"额度/账号一恢复，下一轮就自动恢复比价）")
 
     if source == "sold":
         ago = "" if last_sale_ago is None else f"{max(1, last_sale_ago // 60)} 分钟前还成交过"

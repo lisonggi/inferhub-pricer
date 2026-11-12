@@ -19,7 +19,8 @@ from .params import model_selected, resolve
 from .price import close_price, fmt, pct_of, price_of
 
 SALES_WINDOW = 30 * 60            # 成交流水窗口：最近这么久内有这个模型的成交才算"卖得掉"
-BOOK_MIN_ROUNDS = 2               # 连续这么多轮"撮合簿里没有我"才判定（躲开改价后的目录延迟）
+BOOK_MIN_ROUNDS = 2               # 连续这么多轮"撮合簿里没我"才下结论（躲开改价后的目录延迟）
+NOBOOK_TTL = 6 * 3600             # "没挂出去"的记忆最多保留这么久（长时间无法确认就退回正常比价）
 LEDGER_KEEP = 4000                # 流水时间戳最多留这么多条（约 = 最近几千笔）
 
 
@@ -79,7 +80,8 @@ def build_context(row: dict, card_model: Optional[dict], market_row: Optional[di
                   model_key: str, p: dict, quota_remaining: Optional[float],
                   manage_unlisted: bool, routable: Optional[int] = None,
                   sales: Optional[dict] = None,
-                  missing_rounds: int = 0) -> Optional[Context]:
+                  prev_nobook: bool = False,
+                  streak: int = 0) -> Optional[Context]:
     basis = str(p.get("price_basis") or "input")
     official, my_ask_price, _side = pick_basis(row, basis)
     if official is None or official <= 0:
@@ -106,24 +108,6 @@ def build_context(row: dict, card_model: Optional[dict], market_row: Optional[di
     ladder = build_ladder(card_model, my_ask_in, listed, side="in")
     comp_prices = ladder.scaled(factor).prices
 
-    # ---- 精准判断「我到底有没有在售的有效供给」----
-    # 实测规律（21 个模型全量对照）：只要平台认为我这条卖单能接单，公开撮合簿
-    # `pricePointsIn` 里就一定有我这个价位的一档（我的价 == 公开最低价）；反过来，
-    # 我比公开最低价还便宜、撮合簿里却根本没有我这一档 —— 那就是平台**没把我的
-    # 卖单挂出去**（这个模型上没有一个账号真能接单）。这正是
-    # "cbcn/deepseek-v4.1-flash 我比最低价便宜 0.4pp 却一单不出"的原因。
-    book = parse_price_points(card_model, side="in")      # 未剔除我：原始撮合簿
-    book_min = book[0][0] if book else None
-    in_book = (my_ask_in is not None
-               and any(close_price(price, my_ask_in) for price, _ in book))
-    unlisted = (my_ask_in is not None and book_min is not None
-                and my_ask_in < book_min * (1 - 1e-9) and not in_book)
-    rounds = (int(missing_rounds) + 1) if unlisted else 0
-
-    units, source, last_ago, farm_n = _supply_units(
-        sales, model_key=model_key, listed=listed, capacity=capacity,
-        unlisted=unlisted, unlisted_rounds=rounds)
-
     if basis == "output":
         max_ask = _f(row.get("maxAskOut"))
     elif basis == "blended":
@@ -142,6 +126,21 @@ def build_context(row: dict, card_model: Optional[dict], market_row: Optional[di
                 market_min = 0.8 * a + 0.2 * b
         else:
             market_min = _f(market_row.get("minAskIn"))
+
+    # ---- 精准判断「我到底有没有在售的有效供给」----
+    # 实测规律（21 个模型全量对照）：我在售时，我的挂单价**就是**公开撮合簿里的最低价
+    # （簿里那一档就是我）。反过来，我比公开最低价还便宜、簿里却没有我这一档 ——
+    # 就是平台**没把我的卖单挂出去**（这个模型上一个账号都接不了单）。
+    # 这正是 "cbcn/deepseek-v4.1-flash 我比最低价便宜 3pp 却一单不出" 的原因。
+    book = parse_price_points(card_model, side="in")      # 未剔除我：原始撮合簿
+    book_min = book[0][0] if book else None
+    # 两份公开数据（/catalog 的档位 vs /market 的最低价）对不上 -> 目录还没刷新，本轮不下结论
+    laggy = bool(market_min and book_min
+                 and abs(float(market_min) - float(book_min)) > float(book_min) * 1e-6)
+    no_book, streak = _book_state(my_ask_in, book_min, laggy, prev_nobook, streak)
+
+    units, source, last_ago, farm_n = _supply_units(
+        sales, model_key=model_key, listed=listed, capacity=capacity, no_book=no_book)
 
     my_price = my_ask_price
     if my_price is None and my_pct is not None:
@@ -166,32 +165,53 @@ def build_context(row: dict, card_model: Optional[dict], market_row: Optional[di
         my_units_source=source,
         last_sale_ago=last_ago,
         farm_sales=farm_n,
-        unlisted=unlisted,
-        unlisted_rounds=rounds,
+        unlisted=no_book,
+        unlisted_rounds=streak,
     )
 
 
+def _book_state(my_ask: Optional[float], book_min: Optional[float], laggy: bool,
+                prev: bool, streak: int) -> Tuple[bool, int]:
+    """撮合簿状态机：返回 (是否没挂出去, 连续观察到"簿里没我"的轮数)。
+
+    为什么需要**记忆**：我的价一旦挪到别人也占着的价位上，"簿里有没有这一档"就不再能
+    证明是我，单轮观测会失明。所以：
+
+        my_ask < 簿里最低价          -> 簿里没我（definitive），连续 2 轮才确认
+        之前确认过、而簿里最低价跌到我的价 -> 我被挂出来了（definitive，立刻恢复）
+        其它（不确定：我等于/高于别人占着的价位） -> 保持上一次结论，不翻来覆去
+        两份公开数据打架（目录还没刷新）        -> 本轮不下结论
+    """
+    if laggy or book_min is None or my_ask is None:
+        return prev, streak
+    if my_ask < book_min * (1 - 1e-9):
+        n = streak + 1
+        return (prev or n >= BOOK_MIN_ROUNDS), n
+    if prev and my_ask <= book_min * (1 + 1e-9):
+        return False, 0                    # 最低价跌到我的价 -> 平台把我的卖单挂出来了
+    return prev, streak
+
+
 def _supply_units(sales: Optional[dict], model_key: str, listed: int,
-                  capacity: Optional[int], unlisted: bool, unlisted_rounds: int):
+                  capacity: Optional[int], no_book: bool):
     """算「我这个模型的有效供给」。
 
     两条证据，都是平台自己给出的、可精确判定的：
 
-    1. **撮合簿里有没有我这一档**（`/catalog` 的 `pricePointsIn`）
-       我的挂单价在簿里 -> 平台认我这条卖单能接单。
-       我比公开最低价还便宜、簿里却没有我 -> 平台没把我的卖单挂出去 => 供给 0。
-       这是逐模型、逐轮都能拿到的**精确**判据（实测与成交情况完全一致：
+    1. **撮合簿里有没有我这一档**（`/catalog` 的 `pricePointsIn`，见 `_book_state`）
+       我比公开最低价还便宜、簿里却没我 -> 平台没把我的卖单挂出去 => 供给 0。
+       这是逐模型、逐轮都能拿到的**精确**判据（实测与成交完全一致：
        v4.1-flash / kimi-k3.1-pro 都是"我更便宜但簿里没我"，且都是 0 成交）。
 
     2. **我自己的成交流水**（`/publisher/earnings/ledger`）
-       最近真的卖掉过 -> 一定有供给（覆盖薄册延迟等意外）。
+       最近真的卖掉过 -> 一定有供给（覆盖目录延迟、刚恢复额度等意外）。
        注意不能用 `/publisher/providers/{id}/asks` 的 `totalTokenRequests`：那是账号
        生命周期累计值，卖过 ≠ 现在有额度，实测会把我骗成"我很有货"。
 
     返回 (units, source, last_sale_ago_seconds, farm_sales)，source：
         sold      最近真成交过（供给有效）
         no-book   簿里没我这一档（平台没挂我的单 -> 这个模型我没货）
-        estimate  证据不足 / 我比市场贵（还在比价阶段，不归因额度）
+        estimate  不确定 / 还在比价（不归因额度）
     """
     nominal = listed if capacity is None else min(listed, capacity)
     window = float((sales or {}).get("window") or SALES_WINDOW)
@@ -200,9 +220,9 @@ def _supply_units(sales: Optional[dict], model_key: str, listed: int,
     last_ago = None if not last_ts else int(max(0.0, (sales or {}).get("now", last_ts) - last_ts))
 
     if last_ago is not None and last_ago <= window:
-        return nominal, "sold", last_ago, farm_n       # 最近真卖出去了 -> 供给有效
-    if unlisted and unlisted_rounds >= BOOK_MIN_ROUNDS:
-        return 0, "no-book", last_ago, farm_n          # 平台没挂我的单 -> 这个模型我没货
+        return nominal, "sold", last_ago, farm_n     # 最近真卖出去了 -> 供给有效
+    if no_book:
+        return 0, "no-book", last_ago, farm_n        # 平台没挂我的单 -> 这个模型我没货
     return nominal, "estimate", last_ago, farm_n
 
 
@@ -525,15 +545,21 @@ class Engine:
         override = (self.cfg.get("model_overrides") or {}).get(model_key) or {}
         p = resolve(self.cfg, model_key, override)
         card = by_uuid.get(uuid) or by_upid.get(upid)
-        # 「连续几轮撮合簿里没我」必须跨轮累计，否则分不清"刚改过价、目录还没刷新"
-        missing = self.state.setdefault("supply", {}).setdefault("missing", {})
+        # 「簿里没我」要跨轮记忆：只靠单轮观测会被自己挪价弄瞎（见 _book_state）
+        store = self.state.setdefault("supply", {}).setdefault("nobook", {})
+        rec = store.get(model_key) or {}
+        prev_on = bool(rec.get("on"))
+        if prev_on and time.time() - float(rec.get("ts") or 0) > NOBOOK_TTL:
+            prev_on, prev_streak = False, 0        # 太久没确认过 -> 退回正常比价
+        else:
+            prev_streak = int(rec.get("streak") or 0)
         ctx = build_context(row, card, market.get(model_key), model_key, p, quota,
                             manage_unlisted, routable, sales=sales,
-                            missing_rounds=int(missing.get(model_key) or 0))
+                            prev_nobook=prev_on, streak=prev_streak)
         if ctx is None:
             return None
-        if missing.get(model_key) != ctx.unlisted_rounds:
-            missing[model_key] = ctx.unlisted_rounds
+        store[model_key] = {"on": ctx.unlisted, "streak": ctx.unlisted_rounds,
+                            "ts": time.time()}
 
         report.examined += 1
         d = decide(ctx, p)

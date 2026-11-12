@@ -39,13 +39,22 @@ class TestSupplySourceNotes(unittest.TestCase):
         self.assertIn("不能断定是额度问题", d.note)
 
     def test_no_book_says_supply_not_price(self):
-        d = decide(ctx(comp_prices=(2.0,), rival_units=50, my_units=0,
+        d = decide(ctx(comp_prices=(2.0,), rival_units=50, my_units=0,   # 我已比最低价便宜
                        my_units_source="no-book", unlisted=True, unlisted_rounds=3),
                    P(max_step_pp=50.0))
-        self.assertEqual(d.reason, Reason.MATCH_RIVAL_BALANCED)   # 不追价，维持同价
+        self.assertEqual(d.reason, Reason.HOLD_NO_MODEL_CAPACITY)      # 已经在最低价下方 -> 不动
         self.assertIn("撮合簿", d.note)
         self.assertIn("不是价格问题", d.note)
         self.assertEqual(d.my_units, 0)
+
+    def test_no_book_parks_one_tick_below_floor(self):
+        """我没货、价格还高于最低价时，只挪到最低价下方一格（好让判定继续有效）。"""
+        d = decide(ctx(my_pct_off=80.0, comp_prices=(3.0,), rival_units=50, my_units=0,
+                       my_units_source="no-book", unlisted=True, unlisted_rounds=3),
+                   P(max_step_pp=50.0))
+        self.assertEqual(d.action, SET)
+        self.assertEqual(d.reason, Reason.PARK_NO_SUPPLY)
+        self.assertAlmostEqual(d.target_price, 2.99, places=6)   # 比 3.0 低一格（0.1pp）
 
     def test_sold_note_shows_recent_sales(self):
         d = decide(ctx(comp_prices=(2.0,), rival_units=50, my_units=20,

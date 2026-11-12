@@ -515,22 +515,33 @@ class TestSupply(unittest.TestCase):
     def test_unlisted_means_zero_supply(self):
         """我比公开最低价还便宜，撮合簿里却没有我这一档 -> 平台没挂我的单 = 我没有供给。
 
-        这就是 cbcn/deepseek-v4.1-flash 的真实情况：便宜 0.4pp 却一单不出。
+        这就是 cbcn/deepseek-v4.1-flash 的真实情况：便宜好几格却一单不出。
         """
+        rows = [row(pct=80.0)]                     # 我 2.0；簿里最低 3.0（= pctOff 70）
         hub = FakeHub(market={}, cards=[card([[3.0, 513], [4.0, 5]])], pool=pool(routable=41),
-                      asks=asks(rows=[row(pct=80.0)]))      # 我 2.0 < 公开最低 3.0，且不在簿里
-        report, state = self.run_rounds(hub, rounds=2, live=True)
+                      asks=asks(rows=rows))
+
+        def set_ask(slug, uuid, pct):              # 写进去并回读可见（模拟真实平台）
+            hub.writes.append((slug, uuid, round(float(pct), 1)))
+            rows[0]["pctOff"] = round(float(pct), 1)
+            rows[0]["askInputPerMtok"] = f"{10.0 * (1 - float(pct) / 100.0):.6f}"
+            return True
+
+        hub.set_ask = set_ask
+        report, state = self.run_rounds(hub, rounds=4, live=True)
         r = report.rows[0]
         self.assertEqual(r.my_units, 0)
         self.assertEqual(r.my_units_source, "no-book")
         self.assertTrue(r.unlisted)
-        self.assertEqual(r.unlisted_rounds, 2)
-        self.assertEqual(r.action, "set")
-        self.assertEqual(r.reason, ih.Reason.MATCH_RIVAL_BALANCED.value)   # 没货不追价，只维持同价
+        self.assertEqual(r.unlisted_rounds, 4)
+        self.assertEqual(r.action, "hold")
+        self.assertEqual(r.reason, ih.Reason.HOLD_NO_MODEL_CAPACITY.value)
         self.assertIn("撮合簿", r.note)
         self.assertIn("不是价格问题", r.note)
-        # 不追价：一次都没往更便宜的方向写（2.0 -> 3.0 是往上收，不是让价）
-        self.assertTrue(all(w[2] <= 80.0 for w in hub.writes), hub.writes)
+        # 不追价：最终停在「最低价下方一格」，且从没比它更便宜；稳定后不再改价
+        self.assertEqual(hub.writes[-1][2], 70.1)
+        self.assertTrue(all(w[2] >= 70.1 for w in hub.writes), hub.writes)
+        self.assertEqual(len(hub.writes), 2, hub.writes)     # 第 3、4 轮没有新写入
 
     def test_resumes_pricing_when_supply_returns(self):
         """不一刀切：额度刷新 / 新增账号后簿里重新出现我这一档 -> 立刻恢复正常比价。"""
@@ -577,6 +588,33 @@ class TestSupply(unittest.TestCase):
         report, _ = self.run_rounds(hub, rounds=3)
         self.assertEqual(report.rows[0].my_units_source, "estimate")
         self.assertGreater(report.rows[0].my_units, 0)
+
+    def test_recovers_when_platform_lists_me_again(self):
+        """平台重新把我挂出来（簿里最低价跌到我的价）-> 立刻退出"没挂出去"状态。"""
+        hub = FakeHub(market={}, cards=[card([[3.0, 513]])], pool=pool(routable=41),
+                      asks=asks(rows=[row(pct=80.0)]))
+        state: dict = {}
+        for _ in range(2):
+            ih.Engine(hub, cfg(), state, LOG).run(live=False)
+        self.assertTrue(state["supply"]["nobook"]["cc/m1"]["on"])
+
+        hub.cards_data = [card([[2.0, 400], [3.0, 5]])]      # 簿里最低价跌到我的 2.0
+        report = ih.Engine(hub, cfg(), state, LOG).run(live=False)
+        r = report.rows[0]
+        self.assertFalse(r.unlisted)
+        self.assertEqual(r.unlisted_rounds, 0)
+        self.assertEqual(r.my_units_source, "estimate")
+        self.assertGreater(r.my_units, 0)
+        self.assertFalse(state["supply"]["nobook"]["cc/m1"]["on"])
+
+    def test_laggy_catalog_is_ignored(self):
+        """两份公开数据对不上（/catalog 档位 vs /market 最低价）-> 目录还没刷新，不下结论。"""
+        hub = FakeHub(market={"cc/m1": {"minAskIn": 4.0}},
+                      cards=[card([[3.0, 513]])], pool=pool(),
+                      asks=asks(rows=[row(pct=80.0)]))       # 我 2.0，簿里 3.0，但 market 说 4.0
+        report, _ = self.run_rounds(hub, rounds=3)
+        self.assertFalse(report.rows[0].unlisted)
+        self.assertEqual(report.rows[0].unlisted_rounds, 0)
 
     def test_ledger_only_counts_new_rows(self):
         """流水按时间戳水位去重：同一页拉两次不会重复计数。"""
