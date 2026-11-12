@@ -1,0 +1,44 @@
+import { clsx, type ClassValue } from "clsx"
+import { twMerge } from "tailwind-merge"
+
+export function cn(...inputs: ClassValue[]) {
+  return twMerge(clsx(inputs))
+}
+
+const DASH = "—"
+
+/** 价格：最多 6 位小数，去掉多余的 0 */
+export function fmtPrice(v: number | null | undefined, digits = 6): string {
+  if (v === null || v === undefined || Number.isNaN(v)) return DASH
+  const s = v.toFixed(digits).replace(/0+$/, "").replace(/\.$/, "")
+  return s === "" ? "0" : s
+}
+
+export function fmtPct(v: number | null | undefined, digits = 1): string {
+  if (v === null || v === undefined || Number.isNaN(v)) return DASH
+  return `${v.toFixed(digits)}%`
+}
+
+/**
+ * 挂单价 -> 折扣百分比。
+ * 平台的唯一旋钮是 pctOff，所以界面上**折扣才是主角**，价格只是辅助信息。
+ */
+export function pctOffOf(
+  price: number | null | undefined,
+  official: number | null | undefined
+): number | null {
+  if (price === null || price === undefined || !official || official <= 0) return null
+  return 100 * (1 - price / official)
+}
+
+/** 折扣 -> 挂单价（官方价 × (1 - pctOff/100)） */
+export function priceOf(official: number | null | undefined, pctOff: number | null | undefined): number | null {
+  if (!official || pctOff === null || pctOff === undefined) return null
+  return official * (1 - pctOff / 100)
+}
+
+export function fmtTime(ts: number | string | null | undefined): string {
+  if (!ts) return DASH
+  const d = typeof ts === "number" ? new Date(ts * 1000) : new Date(ts)
+  return d.toLocaleTimeString("zh-CN", { hour12: false })
+}

@@ -1,0 +1,204 @@
+export type Mode = "dry" | "live"
+
+export interface Status {
+  ok: boolean
+  version: string
+  demo?: boolean
+  hasKey: boolean
+  keyMasked: string
+  dryRun: boolean
+  autoRun: boolean
+  intervalSeconds: number
+  nextRunIn: number | null
+  running?: boolean
+  failStreak?: number
+  lastMode: Mode | null
+  lastTs: number | null
+  lastSummary: Summary | null
+  seq: number
+}
+
+export interface Summary {
+  examined: number
+  changed: number
+  calls: number
+  duration: number
+  would_change: number
+  holds: number
+  skips?: number
+  dump_alerts: number
+  verified?: number
+  mismatch?: number
+}
+
+/** 一行决策。价格字段都附带对应的折扣百分比（*PctOff），界面以折扣为主、价格为辅。 */
+export interface Row {
+  model: string
+  slug: string
+  uuid: string
+  official: number
+  myPctOff: number | null
+  myPrice: number | null
+  floor: number | null
+  floorPctOff: number | null
+  floorUnits: number | null
+  depth: number | null
+  supply: number | null
+  myUnits: number | null
+  myUnitsTotal: number | null
+  crowded: boolean | null
+  second: number | null
+  secondPctOff: number | null
+  marketMin: number | null
+  marketMinPctOff: number | null
+  lastRate: number | null
+  lastRatePctOff: number | null
+  avgPriceIn: number | null
+  action: "set" | "hold" | "skip"
+  reason: string
+  capped: boolean
+  note: string
+  targetPctOff: number | null
+  targetPrice: number | null
+  deltaPp: number | null
+  written?: boolean
+  writeError?: string
+}
+
+export interface Snapshot {
+  ts: number | null
+  mode: Mode | null
+  rows: Row[]
+  summary: Summary | null
+  live_requested?: boolean
+  upstreams?: string[]
+}
+
+export interface LogLine {
+  seq: number
+  ts: string
+  level: "info" | "warn" | "error" | "decision"
+  msg?: string
+  [k: string]: unknown
+}
+
+export interface Config {
+  api_key: string
+  has_key: boolean
+  dry_run: boolean
+  auto_run: boolean
+  interval_seconds: number
+  base_url: string
+  upstreams: string[]
+  only_models: string[]
+  exclude_models: string[]
+  model_overrides: Record<string, Record<string, unknown>>
+  supply_metric: "floor" | "total" | "tier" | "both"
+  match_floor_units_max: number
+  match_supply_max: number
+  match_depth_max: number
+  undercut_pct: number
+  min_undercut_pct: number
+  keep_cheapest_edge_pct: number
+  tie_band_pct: number
+  deadband_pct: number
+  max_step_pp: number
+  min_pct_off: number
+  max_pct_off: number
+  min_price_pct_of_official: number
+  min_price_abs: Record<string, number>
+  suspicious_price_pct_of_official: number
+  dump_outlier_ratio: number
+  no_competitor_pct_off: number | null
+  low_quota_pct: number
+  price_basis: "input" | "output" | "blended"
+  manage_unlisted: boolean
+  skip_when_no_capacity: boolean
+  max_writes_per_cycle: number
+  max_requests_per_minute: number
+  transport?: "auto" | "urllib" | "curl"
+  insecure_tls?: boolean
+  cooldown_seconds_per_model: number
+  verify_writes?: boolean
+  webhook_url: string
+  log_file?: string
+  state_file?: string
+  [k: string]: unknown
+}
+
+/** 后端 /api/schema 下发的参数描述 —— 前端参数面板完全由它驱动，不再手写一份 */
+export type FieldKind = "int" | "float" | "float?" | "bool" | "str" | "select" | "list" | "map"
+
+export interface SchemaField {
+  key: string
+  group: string
+  kind: FieldKind
+  label: string
+  hint: string
+  default: unknown
+  min: number | null
+  max: number | null
+  step: number | null
+  suffix: string
+  options: { value: string; label: string }[]
+  secret: boolean
+}
+
+export interface Schema {
+  groups: { id: string; title: string; desc: string }[]
+  fields: SchemaField[]
+}
+
+export interface MarketRow {
+  model: string
+  family: string
+  officialIn: number | null
+  officialOut: number | null
+  floorIn: number
+  floorOut: number | null
+  floorPctOff: number | null
+  floorUnits: number
+  tier: number
+  supply: number
+  myUnits: number | null
+  mineRemoved: number
+  second: number | null
+  secondPctOff: number | null
+  maxAskIn: number
+  spreadX: number | null
+  lastRate: number | null
+  lastRatePctOff: number | null
+  supportsCache: boolean
+  modality: string | null
+  flag: "" | "dump" | "outlier"
+}
+
+export interface MarketSnapshot {
+  ts: number
+  age: number | null
+  error: string
+  refreshing?: boolean
+  attempts?: number
+  stats: { models: number; dump: number; tierGt1: number }
+  rows: MarketRow[]
+}
+
+export interface AccountInfo {
+  ok: boolean
+  id?: string
+  demo?: boolean
+  email?: string
+  displayName?: string | null
+  status?: string
+  roles?: string[]
+  balances?: Record<string, string>
+}
+
+export interface Job {
+  state: "idle" | "running" | "done" | "error"
+  startedAt: number | null
+  finishedAt: number | null
+  live: boolean
+  error: string | null
+  result?: Summary
+}

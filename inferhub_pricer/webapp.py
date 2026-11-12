@@ -1,0 +1,801 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""InferHub 自动调价 —— Web 控制台后端。
+
+纯标准库 HTTP 服务（http.server），复用 ih 包的采集 / 决策 / 下发逻辑，
+给 web/ 下的 React 前端提供 JSON API + SSE 实时日志。
+
+    python server.py                     # http://127.0.0.1:8787
+    python server.py --port 9000 --open
+    python server.py --demo              # 假市场数据（不碰真实账号）
+    python server.py --host 0.0.0.0      # 自动生成访问 token（打印带 ?token= 的 URL）
+
+设计要点
+  · 跑一轮是**异步任务**（一轮可能 10~40 秒），前端轮询 /api/job，不会请求超时
+  · 公开行情用 stale-while-revalidate 缓存，永不阻塞接口
+  · config.json / state.json 原子写
+  · 非本机绑定时强制 token 鉴权（否则同网段任何人都能改你的价）
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import secrets
+import threading
+import time
+import traceback
+import urllib.parse
+import webbrowser
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from .__about__ import __version__ as VERSION
+from .api import PUBLIC_CATALOG_URL, ApiError, Hub, get_public_json
+from .engine import Engine
+from .fsutil import atomic_write_json, read_json
+from .log import Log
+from .params import SPECS, resolve, schema, validate_patch
+from .price import PCT_MAX, PCT_MIN, TICK_PP
+from .transport import RateLimiter
+
+PACKAGE_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = PACKAGE_DIR.parent          # 从源码运行时 = 仓库根目录
+# 配置 / 状态 / 日志放哪：默认当前工作目录，可用环境变量覆盖（Docker / 服务端部署）
+DATA_DIR = Path(os.environ.get("INFERHUB_DATA_DIR") or Path.cwd())
+
+
+def _resolve_web_dist() -> Path:
+    """前端产物目录：显式指定 > 仓库 web/dist > 随包发布的 web_dist。"""
+    env = os.environ.get("INFERHUB_WEB_DIST")
+    if env:
+        return Path(env)
+    for candidate in (PROJECT_ROOT / "web" / "dist", PACKAGE_DIR / "web_dist"):
+        if candidate.is_dir():
+            return candidate
+    return PROJECT_ROOT / "web" / "dist"
+
+
+WEB_DIST = _resolve_web_dist()
+PUBLIC_TTL = 120.0            # 公开行情缓存秒数
+PUBLIC_RETRY = 15.0           # 拉取失败后的重试间隔
+PUBLIC_TIMEOUT = 45.0         # 公开接口超时（/v1/models 实测最慢 25s+）
+
+
+def mask_key(key: str | None) -> str:
+    if not key:
+        return ""
+    if len(key) <= 12:
+        return key[:3] + "****"
+    return f"{key[:10]}****{key[-4:]}"
+
+
+# ---------------------------------------------------------------------------
+# 公开行情（不需要 API key）
+# ---------------------------------------------------------------------------
+class PublicMarket:
+    """/api/market（最低/最高挂单 + 最近成交） + /v1/models（每个卖家的全部挂单价）。
+
+    两份合起来就能算出完整竞价阶梯：最低价、最低价上的卖家数、总卖家数、次低、价差、是否疑似砸价。
+    策略：stale-while-revalidate —— 有数据立刻返回，过期就在后台刷新，永不阻塞请求。
+    """
+
+    def __init__(self, mine=None) -> None:
+        self.lock = threading.Lock()
+        self.rows: list[dict] = []
+        self.ts = 0.0
+        self.error = ""
+        self._refreshing = False
+        self._last_try = 0.0
+        self._attempts = 0
+        self._last_rates: dict[str, float] = {}
+        self.mine = mine          # () -> {模型: (我的 pctOff, 我的账号数)}，用于把"我自己"从供给里剔掉
+
+    # -- 对外 --
+    def snapshot(self, cfg: dict, force: bool = False, wait: float = 0.0) -> dict:
+        t0 = time.time()
+        with self.lock:
+            have = bool(self.rows)
+            age = t0 - self.ts
+            busy = self._refreshing
+            cooling = t0 - self._last_try < PUBLIC_RETRY
+            attempts0 = self._attempts
+        if force or (not busy and not cooling and ((not have) or age > PUBLIC_TTL)):
+            self._start(cfg)
+        if wait:
+            deadline = t0 + wait
+            while time.time() < deadline:
+                with self.lock:
+                    finished = self._attempts > attempts0
+                    done = finished and self.ts >= t0
+                    refreshing = self._refreshing
+                if done or (finished and not refreshing):
+                    break                     # 成功或失败都立刻返回，绝不干等
+                time.sleep(0.05)
+        return self._pack()
+
+    def _start(self, cfg: dict) -> None:
+        with self.lock:
+            if self._refreshing:
+                return
+            self._refreshing = True
+            self._last_try = time.time()
+        threading.Thread(target=self._refresh, args=(dict(cfg),), daemon=True).start()
+
+    # -- 刷新 --
+    def _refresh(self, cfg: dict) -> None:
+        parts: dict = {}
+
+        def fetch(key: str, url: str) -> None:
+            try:
+                parts[key] = get_public_json(
+                    url, timeout=PUBLIC_TIMEOUT, transport=cfg.get("transport", "auto"),
+                    insecure_tls=bool(cfg.get("insecure_tls", False)))
+            except Exception as e:  # noqa: BLE001
+                parts[key] = e
+
+        base = (cfg.get("base_url") or "https://inferhub.dev/api").rstrip("/")
+        threads = [threading.Thread(target=fetch, args=("market", f"{base}/market"), daemon=True),
+                   threading.Thread(target=fetch, args=("catalog", PUBLIC_CATALOG_URL), daemon=True)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(PUBLIC_TIMEOUT + 5)
+        try:
+            rows, err = self._build(cfg, parts)
+        except Exception as e:  # noqa: BLE001
+            rows, err = [], f"行情组装失败: {type(e).__name__}: {e}"
+        with self.lock:
+            self._attempts += 1
+            self._refreshing = False
+            self.error = err
+            if rows:
+                self.rows = rows
+                self.ts = time.time()
+
+    def _build(self, cfg: dict, parts: dict):
+        err = ""
+        market = parts.get("market")
+        if isinstance(market, Exception):
+            err = f"行情接口失败: {type(market).__name__}: {market}"
+            market = None
+        catalog = parts.get("catalog")
+        if isinstance(catalog, Exception):
+            err = (err + " / " if err else "") + f"目录接口失败: {type(catalog).__name__}: {catalog}"
+            catalog = None
+        if catalog is None:
+            return [], err
+
+        rates = dict(self._last_rates)
+        if market:
+            for item in market.get("models") or []:
+                slug, rate = item.get("slug"), item.get("lastRate")
+                if slug and rate:
+                    rates[slug] = float(rate)
+        else:
+            err = err or "行情接口暂时不可用，最近成交价沿用缓存"
+
+        sus_pct = float(cfg.get("suspicious_price_pct_of_official") or 0.0)
+        ratio = float(cfg.get("dump_outlier_ratio") or 0.0)
+        try:
+            mine = (self.mine() or {}) if self.mine else {}
+        except Exception:  # noqa: BLE001
+            mine = {}
+
+        rows: list[dict] = []
+        for item in (catalog.get("data") or []):
+            pricing = item.get("pricing") or {}
+            asks_in = sorted(float(a) for a in (pricing.get("asks_in") or []) if a)
+            if not asks_in:
+                continue
+            asks_out = sorted(float(a) for a in (pricing.get("asks_out") or []) if a)
+            o_in = float(pricing.get("official_in") or 0) or None
+            o_out = float(pricing.get("official_out") or 0) or None
+            tick = (o_in or 0.0) * TICK_PP / 100.0 or 0.0
+
+            # 公开目录里的挂单是「所有人的」，包含我自己。能定位到我的报价时先把我自己摘掉，
+            # 这样"对手供给"才是纯对手（否则会把自己当成对手，白让利润）。
+            my_units = None
+            my_removed = 0
+            rivals = asks_in
+            if o_in and item["id"] in mine:
+                my_pct, my_units = mine[item["id"]]
+                my_price = o_in * (1 - float(my_pct) / 100.0)
+                tol = max(0.5 * tick, my_price * 0.0005)
+                kept = []
+                for a in asks_in:
+                    if my_removed < int(my_units) and abs(a - my_price) <= tol:
+                        my_removed += 1
+                        continue
+                    kept.append(a)
+                rivals = kept
+            if not rivals:
+                # 只有我自己在卖（或摘完就空了）：没有对手
+                rows.append({
+                    "model": item["id"],
+                    "family": item.get("upstream_label") or item.get("owned_by") or "",
+                    "officialIn": o_in, "officialOut": o_out,
+                    "floorIn": round(asks_in[0], 8),
+                    "floorOut": round(asks_out[0], 8) if asks_out else None,
+                    "floorPctOff": round(100 * (1 - asks_in[0] / o_in), 2) if o_in else None,
+                    "floorUnits": 0, "tier": 0, "supply": 0,
+                    "myUnits": my_units, "mineRemoved": my_removed,
+                    "second": None, "secondPctOff": None,
+                    "maxAskIn": round(asks_in[-1], 8), "spreadX": None,
+                    "lastRate": rates.get(item["id"]),
+                    "lastRatePctOff": (round(100 * (1 - rates[item["id"]] / o_in), 2)
+                                       if (o_in and rates.get(item["id"])) else None),
+                    "supportsCache": bool(item.get("supports_cache")),
+                    "modality": item.get("modality"), "flag": "",
+                })
+                continue
+
+            floor = rivals[0]
+            tied = [a for a in rivals if a <= floor + 0.5 * tick]
+            higher = [a for a in rivals if a > floor + 0.5 * tick]
+            second = higher[0] if higher else None
+            flag = ""
+            if o_in and sus_pct and floor < o_in * sus_pct / 100.0:
+                flag = "dump"
+            elif ratio and second and floor * ratio < second:
+                flag = "outlier"
+            rows.append({
+                "model": item["id"],
+                "family": item.get("upstream_label") or item.get("owned_by") or "",
+                "officialIn": o_in,
+                "officialOut": o_out,
+                "floorIn": round(floor, 8),
+                "floorOut": round(asks_out[0], 8) if asks_out else None,
+                "floorPctOff": round(100 * (1 - floor / o_in), 2) if o_in else None,
+                "floorUnits": len(tied),
+                "tier": len(tied),
+                "supply": len(rivals),
+                "myUnits": my_units,
+                "mineRemoved": my_removed,
+                "second": round(second, 8) if second else None,
+                "secondPctOff": round(100 * (1 - second / o_in), 2) if (o_in and second) else None,
+                "maxAskIn": round(rivals[-1], 8),
+                "spreadX": round(rivals[-1] / floor, 1) if floor else None,
+                "lastRate": rates.get(item["id"]),
+                "lastRatePctOff": (round(100 * (1 - rates[item["id"]] / o_in), 2)
+                                   if (o_in and rates.get(item["id"])) else None),
+                "supportsCache": bool(item.get("supports_cache")),
+                "modality": item.get("modality"),
+                "flag": flag,
+            })
+        rows.sort(key=lambda r: r["model"])
+        with self.lock:
+            self._last_rates = rates
+        return rows, err
+
+    def _pack(self) -> dict:
+        with self.lock:
+            rows = self.rows
+            return {
+                "ts": self.ts,
+                "age": round(time.time() - self.ts, 1) if self.ts else None,
+                "refreshing": self._refreshing,
+                "error": self.error,
+                "attempts": self._attempts,
+                "stats": {
+                    "models": len(rows),
+                    "dump": sum(1 for r in rows if r["flag"]),
+                    "tierGt1": sum(1 for r in rows if r["floorUnits"] > 1),
+                },
+                "rows": rows,
+            }
+
+
+# ---------------------------------------------------------------------------
+# 控制台状态（配置 / 状态 / 任务 / 日志）
+# ---------------------------------------------------------------------------
+class Console:
+    def __init__(self, config_path: Path):
+        self.config_path = config_path
+        self.lock = threading.Lock()             # 串行化一轮（同一时刻只跑一轮）
+        self._job_lock = threading.Lock()
+        self.cfg = self._load_cfg()
+        self.records: deque = deque(maxlen=3000)
+        self.seq = 0
+        self._rlock = threading.Lock()
+        self.log = Log(str(DATA_DIR / (self.cfg.get("log_file") or "pricing.log.jsonl")),
+                          verbose=False, sink=self._push)
+        self.state = read_json(str(DATA_DIR / (self.cfg.get("state_file") or "state.json")), {}) or {}
+        self.last: dict | None = None
+        self.job: dict = {"state": "idle", "startedAt": None, "finishedAt": None,
+                          "live": False, "error": None}
+        self.hub = None
+        self.demo = False
+        self._hub_sig = None
+        self._verify: tuple[float, dict] | None = None
+        self.public = PublicMarket(mine=self._my_positions)
+        self._wake = threading.Event()
+        self._last_attempt = 0.0
+        self._fail_streak = 0
+        threading.Thread(target=self._auto_loop, name="auto-pricer", daemon=True).start()
+
+    # ---------- 配置 / 状态 ----------
+    def _load_cfg(self) -> dict:
+        if not self.config_path.is_file():
+            example = next((p for p in (PROJECT_ROOT / "config.example.json",
+                                        DATA_DIR / "config.example.json") if p.is_file()), None)
+            self.config_path.write_text(
+                example.read_text(encoding="utf-8") if example else "{}", encoding="utf-8")
+        try:
+            cfg = json.loads(self.config_path.read_text(encoding="utf-8") or "{}")
+        except json.JSONDecodeError as e:
+            raise SystemExit(f"config.json 不是合法 JSON: {e}")
+        cfg["api_key"] = cfg.get("api_key") or os.environ.get("INFERHUB_API_KEY") or ""
+        cfg.setdefault("auto_run", False)
+        return cfg
+
+    def public_cfg(self) -> dict:
+        out = resolve(self.cfg)
+        # resolve() 会把 min_price_abs 解析成"某个模型"的单个数字；给前端要还原成表
+        out["min_price_abs"] = dict(self.cfg.get("min_price_abs") or {})
+        # 只读项（日志/状态文件名）不暴露给前端，避免"回写整份配置"时被拒
+        for spec in SPECS:
+            if not spec.editable:
+                out.pop(spec.key, None)
+        out["api_key"] = mask_key(self.cfg.get("api_key"))
+        out["has_key"] = bool(self.cfg.get("api_key"))
+        return out
+
+    def update_cfg(self, patch: dict) -> dict:
+        result = validate_patch(patch, base=self.cfg)
+        result.raise_if_invalid()
+        self.cfg.update(result.applied)
+        if result.applied.get("api_key"):
+            self.demo = False                 # 一旦填入真实 key 就退出 DEMO
+            self.hub = None
+            self._hub_sig = None
+            self._verify = None
+            self.log.info("已填入真实 API key，退出 DEMO 模式")
+        self._write_cfg()
+        self._wake.set()
+        return {"applied": result.applied, "rejected": result.rejected, "config": self.public_cfg()}
+
+    def _write_cfg(self) -> None:
+        disk = {k: v for k, v in self.cfg.items() if not k.startswith("_")}
+        if not disk.get("api_key"):
+            disk.pop("api_key", None)
+        try:
+            atomic_write_json(str(self.config_path), disk)
+        except Exception as e:  # noqa: BLE001
+            self.log.warn(f"保存 config 失败: {e}")
+
+    def save_state(self) -> None:
+        try:
+            atomic_write_json(str(DATA_DIR / (self.cfg.get("state_file") or "state.json")), self.state)
+        except Exception as e:  # noqa: BLE001
+            self.log.warn(f"保存 state 失败: {e}")
+
+    # ---------- 日志环形缓冲 ----------
+    def _push(self, rec: dict) -> None:
+        with self._rlock:
+            self.seq += 1
+            rec = dict(rec)
+            rec["seq"] = self.seq
+            self.records.append(rec)
+
+    def logs(self, since: int = 0) -> dict:
+        with self._rlock:
+            return {"seq": self.seq, "lines": [r for r in self.records if r.get("seq", 0) > since]}
+
+    # ---------- hub / key ----------
+    def get_hub(self):
+        if self.demo and self.hub is not None:
+            return self.hub
+        sig = (self.cfg.get("api_key"), self.cfg.get("base_url"))
+        if self.hub is None or sig != self._hub_sig:
+            self.hub = Hub(
+                self.cfg.get("base_url") or "https://inferhub.dev/api",
+                self.cfg.get("api_key"),
+                RateLimiter(int(self.cfg.get("max_requests_per_minute") or 25)),
+                self.log,
+                transport=self.cfg.get("transport", "auto"),
+                insecure_tls=bool(self.cfg.get("insecure_tls", False)))
+            self._hub_sig = sig
+        return self.hub
+
+    def verify_key(self, force: bool = False) -> dict:
+        if self.demo:
+            return {"ok": True, "demo": True, "email": "demo@local", "roles": ["publisher"]}
+        if not self.cfg.get("api_key"):
+            raise RuntimeError("还没有配置 API key")
+        if not force and self._verify and time.time() - self._verify[0] < 120:
+            return self._verify[1]
+        try:
+            me = self.get_hub().me()
+        except ApiError as e:
+            if e.status in (401, 403):
+                self._verify = None
+                raise RuntimeError(f"API key 无效或权限不足（HTTP {e.status} {e.code}）：{e.message}") from None
+            raise
+        info = {
+            "ok": True, "id": me.get("id"), "email": me.get("email"),
+            "displayName": me.get("displayName"), "status": me.get("status"),
+            "roles": me.get("roles") or [], "balances": me.get("balances") or {},
+        }
+        self._verify = (time.time(), info)
+        return info
+
+    # ---------- 公开行情 ----------
+    def _my_positions(self) -> dict:
+        """{模型: (我的 pctOff, 我的账号数)}，来自最近一轮结果。
+
+        公开行情是"所有人的挂单"，用它算对手供给时必须先把自己摘掉。
+        """
+        out: dict = {}
+        for row in ((self.last or {}).get("rows") or []):
+            pct = row.get("myPctOff")
+            if pct is None:
+                continue
+            out[row["model"]] = (float(pct), int(row.get("myUnits") or 1))
+        return out
+
+    def public_market(self, force: bool = False, wait: float = 0.0) -> dict:
+        return self.public.snapshot(self.cfg, force=force, wait=wait)
+
+    # ---------- 跑一轮 ----------
+    def run(self, live_requested: bool = False, force_dry: bool = False) -> dict:
+        live = bool(live_requested) and not force_dry and not bool(self.cfg.get("dry_run", True))
+        if not self.cfg.get("api_key") and not self.demo:
+            raise RuntimeError("还没有配置 API key")
+        self.verify_key()
+        with self.lock:
+            t0 = time.time()
+            engine = Engine(self.get_hub(), self.cfg, self.state, self.log)
+            report = engine.run(live=live)
+            payload = {
+                "ts": time.time(),
+                "mode": "live" if live else "dry",
+                "live_requested": bool(live_requested),
+                "rows": [r.row() for r in report.rows],
+                "summary": report.summary(),
+                "mismatch": report.verify.get("mismatch") or [],
+                "upstreams": report.upstreams,
+            }
+            self.last = payload
+            if live:
+                self.save_state()
+            return payload
+
+    def start_run(self, live_requested: bool = False, force_dry: bool = False) -> dict:
+        if not self.cfg.get("api_key") and not self.demo:
+            raise RuntimeError("还没有配置 API key")
+        with self._job_lock:
+            if self.job.get("state") == "running":
+                return {"started": False, "job": self.job}
+            self.job = {"state": "running", "startedAt": time.time(), "finishedAt": None,
+                        "live": bool(live_requested), "error": None}
+
+        def worker() -> None:
+            try:
+                res = self.run(live_requested=live_requested, force_dry=force_dry)
+                with self._job_lock:
+                    self.job.update(state="done", finishedAt=time.time(), result=res.get("summary"))
+                self._fail_streak = 0
+            except Exception as e:  # noqa: BLE001
+                self._fail_streak += 1
+                with self._job_lock:
+                    self.job.update(state="error", finishedAt=time.time(), error=str(e))
+                self.log.err(f"运行失败: {e}")
+            finally:
+                self._last_attempt = time.time()
+
+        threading.Thread(target=worker, name="run-once", daemon=True).start()
+        return {"started": True, "job": self.job}
+
+    # ---------- 手动改价 ----------
+    def manual_ask(self, slug: str, uuid: str, pct_off: float, force: bool = False) -> dict:
+        if not self.cfg.get("api_key") and not self.demo:
+            raise RuntimeError("还没有配置 API key")
+        if not slug or not uuid:
+            raise RuntimeError("缺少 slug / uuid")
+        try:
+            pct = round(float(pct_off), 1)
+        except (TypeError, ValueError):
+            raise RuntimeError("pctOff 必须是数字") from None
+        if not (PCT_MIN <= pct <= PCT_MAX):
+            raise RuntimeError(f"pctOff 必须在 {PCT_MIN} ~ {PCT_MAX} 之间")
+        dry = bool(self.cfg.get("dry_run", True)) and not force
+        if not dry:
+            self.get_hub().set_ask(slug, uuid, pct)
+            with self.lock:
+                self.state.setdefault("models", {})[f"{slug}/{uuid}"] = {
+                    "pct_off": pct, "ts": time.time(), "reason": "manual", "slug": slug, "uuid": uuid}
+                self.save_state()
+        self.log.info(f"手动改价 {slug}/{uuid} -> pctOff {pct}" + ("（dry-run 未下发）" if dry else " 已下发"))
+        return {"ok": True, "applied": not dry, "pctOff": pct, "dry_run": dry}
+
+    # ---------- 后台自动 ----------
+    def _auto_loop(self) -> None:
+        while True:
+            try:
+                interval = max(60, int(self.cfg.get("interval_seconds") or 300))
+                backoff = interval * min(2 ** max(0, self._fail_streak - 1), 8) if self._fail_streak else interval
+                if (self.cfg.get("auto_run") and self.cfg.get("api_key")
+                        and time.time() - self._last_attempt >= backoff
+                        and self.job.get("state") != "running"):
+                    self.start_run(live_requested=not bool(self.cfg.get("dry_run", True)))
+            except Exception:  # noqa: BLE001
+                pass
+            self._wake.wait(2.0)
+            self._wake.clear()
+
+    def status(self) -> dict:
+        last = self.last or {}
+        interval = max(60, int(self.cfg.get("interval_seconds") or 300))
+        next_in = None
+        if self.cfg.get("auto_run") and self.cfg.get("api_key"):
+            next_in = max(0, int(interval - (time.time() - self._last_attempt))) if self._last_attempt else 0
+        return {
+            "ok": True, "version": VERSION, "demo": self.demo,
+            "hasKey": bool(self.cfg.get("api_key")) or self.demo,
+            "keyMasked": mask_key(self.cfg.get("api_key")),
+            "dryRun": bool(self.cfg.get("dry_run", True)),
+            "autoRun": bool(self.cfg.get("auto_run")),
+            "intervalSeconds": interval,
+            "nextRunIn": next_in,
+            "running": self.job.get("state") == "running",
+            "lastMode": last.get("mode"),
+            "lastTs": last.get("ts"),
+            "lastSummary": last.get("summary"),
+            "failStreak": self._fail_streak,
+            "seq": self.seq,
+        }
+
+
+CONSOLE: Console | None = None
+TOKEN: str = ""
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        import sys
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionAbortedError, ConnectionResetError, BrokenPipeError, TimeoutError)):
+            return          # 浏览器关掉 SSE / 页面时会有这种噪音，忽略
+        super().handle_error(request, client_address)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = f"inferhub-console/{VERSION}"
+
+    # ---------- helpers ----------
+    def log_message(self, fmt, *args):
+        pass
+
+    def _send(self, code: int, body: bytes, ctype: str = "application/json; charset=utf-8", extra=None):
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, OSError):
+            self.close_connection = True
+
+    def _json(self, obj, code: int = 200):
+        self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+
+    def _err(self, code: int, msg: str):
+        self._json({"error": msg}, code)
+
+    def _body(self) -> dict:
+        n = int(self.headers.get("Content-Length") or 0)
+        if not n:
+            return {}
+        try:
+            return json.loads(self.rfile.read(n).decode("utf-8") or "{}")
+        except json.JSONDecodeError:
+            return {}
+
+    def _authorized(self, q: dict) -> bool:
+        if not TOKEN:
+            return True
+        got = self.headers.get("X-Token") or ""
+        if not got:
+            auth = self.headers.get("Authorization") or ""
+            if auth.lower().startswith("bearer "):
+                got = auth[7:].strip()
+        if not got:
+            got = (q.get("token") or [""])[0]
+        return secrets.compare_digest(str(got), TOKEN)
+
+    def _guard(self, fn):
+        try:
+            return fn()
+        except (RuntimeError, ValueError) as e:
+            return self._err(400, str(e))
+        except ApiError as e:
+            return self._err(502, f"上游接口错误: {e}")
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            return self._err(500, f"{type(e).__name__}: {e}")
+
+    # ---------- routes ----------
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        path, q = u.path, urllib.parse.parse_qs(u.query)
+        try:
+            if not path.startswith("/api/"):
+                return self._static(path)
+            if not self._authorized(q):
+                return self._err(401, "需要访问 token")
+            if path == "/api/status":
+                return self._json(CONSOLE.status())
+            if path == "/api/job":
+                return self._json(CONSOLE.job)
+            if path == "/api/schema":
+                return self._json(schema())
+            if path == "/api/market":
+                force = (q.get("force") or ["0"])[0] in ("1", "true", "yes")
+                return self._json(CONSOLE.public_market(force=force, wait=40.0 if force else 0.0))
+            if path == "/api/verify":
+                return self._guard(lambda: self._json(CONSOLE.verify_key(force=True)))
+            if path == "/api/config":
+                return self._json(CONSOLE.public_cfg())
+            if path == "/api/snapshot":
+                return self._json(CONSOLE.last or {"ts": None, "rows": [], "summary": None})
+            if path == "/api/logs":
+                return self._json(CONSOLE.logs(int((q.get("since") or ["0"])[0])))
+            if path == "/api/events":
+                return self._sse(int((q.get("since") or ["0"])[0]))
+            if path == "/api/health":
+                return self._json({"ok": True, "version": VERSION})
+            return self._err(404, f"未知接口 {path}")
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            return self._err(500, f"{type(e).__name__}: {e}")
+
+    def do_POST(self):
+        path = urllib.parse.urlparse(self.path).path
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        if not self._authorized(q):
+            return self._err(401, "需要访问 token")
+        body = self._body()
+
+        def handle():
+            if path == "/api/run":
+                return self._json(CONSOLE.start_run(live_requested=bool(body.get("live")),
+                                                    force_dry=bool(body.get("dry"))))
+            if path == "/api/run-sync":
+                return self._json(CONSOLE.run(live_requested=bool(body.get("live")),
+                                              force_dry=bool(body.get("dry"))))
+            if path == "/api/ask":
+                return self._json(CONSOLE.manual_ask(str(body.get("slug") or ""),
+                                                     str(body.get("uuid") or ""),
+                                                     float(body.get("pctOff")),
+                                                     force=bool(body.get("force"))))
+            if path == "/api/auto":
+                CONSOLE.update_cfg({"auto_run": bool(body.get("enabled"))})
+                return self._json(CONSOLE.status())
+            return self._err(404, f"未知接口 {path}")
+
+        return self._guard(handle)
+
+    def do_PUT(self):
+        path = urllib.parse.urlparse(self.path).path
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        if not self._authorized(q):
+            return self._err(401, "需要访问 token")
+        if path != "/api/config":
+            return self._err(404, f"未知接口 {path}")
+        return self._guard(lambda: self._json(CONSOLE.update_cfg(self._body())))
+
+    # ---------- SSE ----------
+    def _sse(self, since: int):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        last = since
+        try:
+            self.wfile.write(b": connected\n\n")
+            self.wfile.flush()
+            while True:
+                data = CONSOLE.logs(last)
+                if data["lines"]:
+                    last = data["seq"]
+                    chunk = "data: " + json.dumps({"lines": data["lines"]}, ensure_ascii=False) + "\n\n"
+                    self.wfile.write(chunk.encode("utf-8"))
+                else:
+                    self.wfile.write(b": ping\n\n")
+                self.wfile.flush()
+                time.sleep(0.7)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, OSError):
+            return
+
+    # ---------- 静态文件 ----------
+    def _static(self, path: str):
+        if not WEB_DIST.is_dir():
+            return self._send(200, _MISSING_HTML.encode("utf-8"), "text/html; charset=utf-8")
+        rel = urllib.parse.unquote(path).lstrip("/") or "index.html"
+        target = (WEB_DIST / rel).resolve()
+        if not str(target).startswith(str(WEB_DIST.resolve())):
+            return self._err(403, "forbidden")
+        if target.is_dir():
+            target = target / "index.html"
+        if not target.is_file():
+            target = WEB_DIST / "index.html"          # SPA fallback
+        ctype = {
+            ".html": "text/html; charset=utf-8",
+            ".js": "text/javascript; charset=utf-8",
+            ".css": "text/css; charset=utf-8",
+            ".svg": "image/svg+xml",
+            ".json": "application/json; charset=utf-8",
+            ".woff2": "font/woff2",
+            ".png": "image/png",
+            ".ico": "image/x-icon",
+        }.get(target.suffix, "application/octet-stream")
+        self._send(200, target.read_bytes(), ctype)
+
+
+_MISSING_HTML = """<!doctype html><meta charset="utf-8">
+<body style="font-family:system-ui;background:#0b1220;color:#e2e8f0;padding:40px;line-height:1.7">
+<h2>前端还没构建</h2>
+<p>在项目目录执行：</p>
+<pre style="background:#111827;padding:16px;border-radius:8px">cd web
+npm install
+npm run build</pre>
+<p>然后刷新本页。开发模式可用 <code>npm run dev</code>（端口 5273，已代理 /api 到 8787）。</p>
+</body>"""
+
+
+def is_loopback(host: str) -> bool:
+    return host in ("127.0.0.1", "localhost", "::1", "0:0:0:0:0:0:0:1")
+
+
+def main():
+    global CONSOLE, TOKEN
+    ap = argparse.ArgumentParser(description="InferHub 自动调价 Web 控制台")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8787)
+    ap.add_argument("--config", default="config.json")
+    ap.add_argument("--token", default="", help="访问 token；绑定非本机地址时会自动生成")
+    ap.add_argument("--open", action="store_true", help="启动后自动打开浏览器")
+    ap.add_argument("--demo", action="store_true", help="用内置假市场数据启动（不需要 API key）")
+    args = ap.parse_args()
+
+    CONSOLE = Console(DATA_DIR / args.config)
+    if args.demo:
+        from . import demo as demo_module
+        CONSOLE.log.close()                                   # 假数据绝不能写进真实审计日志
+        CONSOLE.log = Log(str(DATA_DIR / "demo.log.jsonl"), verbose=False, sink=CONSOLE._push)
+        CONSOLE.hub = demo_module.DemoHub(CONSOLE.log)
+        CONSOLE.demo = True
+        CONSOLE.log.info("已启用 DEMO 模式：市场数据是假的，改价只写内存（不会碰你的账号）")
+
+    if not is_loopback(args.host):
+        TOKEN = args.token or secrets.token_urlsafe(18)
+        print("⚠ 正在监听非本机地址：所有 /api 请求都必须带 token。")
+    elif args.token:
+        TOKEN = args.token
+
+    srv = Server((args.host, args.port), Handler)
+    url = f"http://{args.host}:{args.port}/" + (f"?token={TOKEN}" if TOKEN else "")
+    print(f"InferHub 调价控制台 v{VERSION} 已启动: {url}")
+    print("提示: 保持这个窗口开着；Ctrl-C 退出。")
+    CONSOLE.log.info(f"Web 控制台已启动 {url}")
+    if args.open:
+        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\n已退出")
+    finally:
+        srv.server_close()
+
+
+if __name__ == "__main__":
+    main()

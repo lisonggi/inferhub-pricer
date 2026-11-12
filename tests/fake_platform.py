@@ -1,0 +1,195 @@
+# -*- coding: utf-8 -*-
+"""测试用「假平台」。
+
+FakeHub      —— 静态/可注入失败的 Hub 替身（不联网）
+SimPlatform  —— 会响应改价的模拟市场，能真实复现"我改价 -> 平台生效 -> 下一轮读回来"的闭环，
+                用来验证收敛性、不会来回震荡、永远不会越界。
+"""
+from __future__ import annotations
+
+import copy
+import sys
+from pathlib import Path
+from typing import Dict, List, Optional
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import inferhub_pricer as ih
+
+
+def ask_of(official: float, pct: float) -> float:
+    return round(official * (1 - pct / 100.0), 6)
+
+
+def units(comps) -> List[List[float]]:
+    """comps 元素可以是 float 或 (价位, 卖家数)。"""
+    merged: Dict[float, int] = {}
+    for item in comps or []:
+        if isinstance(item, (list, tuple)):
+            price, cnt = float(item[0]), int(item[1])
+        else:
+            price, cnt = float(item), 1
+        if price > 0:
+            merged[round(price, 8)] = merged.get(round(price, 8), 0) + max(1, cnt)
+    return [[price, cnt] for price, cnt in sorted(merged.items())]
+
+
+def price_of_unit(item) -> float:
+    return float(item[0]) if isinstance(item, (list, tuple)) else float(item)
+
+
+class FakeHub:
+    """Hub 替身：读取返回内存数据，写入记到 writes。source 不为空时每次都从 source 取快照。"""
+
+    def __init__(self, market=None, cards=None, pool=None, asks=None, source=None):
+        self.calls = 0
+        self.market_data = market if market is not None else {}
+        self.cards_data = cards if cards is not None else []
+        self.pool_data = pool if pool is not None else {"upstreams": []}
+        self.asks_data = asks if asks is not None else {}
+        self.source = source
+        self.writes: List[tuple] = []
+        self.fail_market: Optional[Exception] = None
+        self.fail_catalog: Optional[Exception] = None
+        self.fail_pool: Optional[Exception] = None
+        self.fail_asks: Optional[Exception] = None
+
+    def _snap(self) -> dict:
+        return self.source.snapshot() if self.source else {
+            "market": self.market_data, "cards": self.cards_data,
+            "pool": self.pool_data, "asks": self.asks_data,
+        }
+
+    def market(self):
+        self.calls += 1
+        if self.fail_market:
+            raise self.fail_market
+        return copy.deepcopy(self._snap()["market"])
+
+    def catalog(self):
+        self.calls += 1
+        if self.fail_catalog:
+            raise self.fail_catalog
+        return copy.deepcopy(self._snap()["cards"])
+
+    def pool(self):
+        self.calls += 1
+        if self.fail_pool:
+            raise self.fail_pool
+        return copy.deepcopy(self._snap()["pool"])
+
+    def upstream_asks(self, slug):  # noqa: N802
+        self.calls += 1
+        if self.fail_asks:
+            raise self.fail_asks
+        data = self._snap()["asks"]
+        return copy.deepcopy(data.get(slug, {"upstreamSlug": slug, "providerCount": 0, "asks": []}))
+
+    def set_ask(self, slug, model_uuid, pct_off):  # noqa: N802
+        self.calls += 1
+        self.writes.append((slug, model_uuid, round(float(pct_off), 1)))
+        return True
+
+    def me(self):
+        return {"id": "u1", "email": "test@local", "roles": ["publisher"]}
+
+
+class SimPlatform:
+    """会响应改价的模拟市场。
+
+    models: [{slug, upid, official_in, official_out, my_pct, comps_in:[price | (price,count)], last_rate}]
+    react:   可选回调 (round_no, sim) -> None，模拟竞争对手的应对
+    """
+
+    def __init__(self, models: List[dict], react=None, providers: int = 3):
+        self.models = copy.deepcopy(models)
+        self.react = react
+        self.round = 0
+        self.providers = providers
+        self.write_log: List[tuple] = []
+
+    # ---------- 当前状态 ----------
+    def my_ask(self, m: dict):
+        return None if m["my_pct"] is None else ask_of(m["official_in"], m["my_pct"])
+
+    def snapshot(self) -> dict:
+        market, asks = {}, {}
+        by_slug: Dict[str, dict] = {}
+        for m in self.models:
+            slug, upid = m["slug"], m["upid"]
+            mine = self.my_ask(m)
+            rows = units(m["comps_in"])
+            if mine:
+                rows = units(rows + [[mine, 1]])
+            prices = [p for p, _ in rows]
+            uid = f"{slug}-{upid}"
+            card = by_slug.setdefault(slug, {
+                "id": f"up-{slug}", "slug": slug, "prefix": slug, "label": slug.upper(),
+                "status": "available", "dev": False, "models": [],
+            })
+            card["models"].append({
+                "id": uid, "upstreamModelId": upid, "label": upid,
+                "officialIn": f'{m["official_in"]:.6f}', "officialOut": f'{m["official_out"]:.6f}',
+                "pricePointsIn": rows,
+                "pricePointsOut": [[round(p * 5, 8), c] for p, c in rows],
+                "enabled": True, "modelDisabled": False,
+            })
+            if prices:
+                key = f"{slug}/{upid}"
+                market[key] = {"slug": key, "family": slug,
+                               "minAskIn": prices[0], "minAskOut": prices[0] * 5,
+                               "maxAskIn": prices[-1], "maxAskOut": prices[-1] * 5,
+                               "lastRate": m.get("last_rate")}
+            asks.setdefault(slug, {"upstreamSlug": slug, "providerCount": self.providers,
+                                   "asks": []})["asks"].append({
+                "upstreamCatalogModelId": uid, "upstreamModelId": upid,
+                "modelStatus": "ok", "modality": "text",
+                "askInputPerMtok": None if mine is None else f"{mine:.6f}",
+                "askOutputPerMtok": None if mine is None else f"{mine * 5:.6f}",
+                "enabled": m["my_pct"] is not None,
+                "enabledProviderCount": 1 if m["my_pct"] is not None else 0,
+                "totalProviderCount": self.providers,
+                "officialInputPerMtok": f'{m["official_in"]:.6f}',
+                "officialOutputPerMtok": f'{m["official_out"]:.6f}',
+                "defaultDiscountPct": 100.0, "maxAskPct": 50.0,
+                "maxAskIn": round(m["official_in"] * 0.5, 6),
+                "maxAskOut": round(m["official_out"] * 0.5, 6),
+                "pctOff": m["my_pct"] if m["my_pct"] is not None else 50.0,
+                "avgPriceIn": None,
+            })
+        pool = {"upstreams": [
+            {"upstreamSlug": s, "upstreamLabel": s.upper(), "upstreamPrefix": s,
+             "total": self.providers, "enabled": self.providers, "routable": self.providers,
+             "avgRemainingPct": 70.0, "withQuota": self.providers}
+            for s in by_slug
+        ]}
+        return {"market": market, "cards": list(by_slug.values()), "pool": pool, "asks": asks}
+
+    # ---------- hub ----------
+    def hub(self) -> FakeHub:
+        plat = self
+
+        class _Bound(FakeHub):
+            def __init__(self):
+                super().__init__(source=plat)
+
+            def set_ask(self, slug, model_uuid, pct_off):  # noqa: N802
+                self.calls += 1
+                self.writes.append((slug, model_uuid, round(float(pct_off), 1)))
+                for m in plat.models:
+                    if f'{m["slug"]}-{m["upid"]}' == model_uuid:
+                        m["my_pct"] = round(float(pct_off), 1)
+                        plat.write_log.append((plat.round, f'{m["slug"]}/{m["upid"]}', m["my_pct"]))
+                return True
+
+        return _Bound()
+
+    def step(self, cfg: dict, state: dict, live: bool = True):
+        """跑一轮（默认真实下发），然后让竞争对手反应一次。"""
+        self.round += 1
+        hub = self.hub()
+        engine = ih.Engine(hub, cfg, state, ih.Log(None, verbose=False))
+        report = engine.run(live=live)
+        if self.react:
+            self.react(self.round, self)
+        return report, hub

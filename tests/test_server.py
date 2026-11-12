@@ -1,0 +1,377 @@
+# -*- coding: utf-8 -*-
+"""Web 后端契约测试：真起一个 HTTP 服务，用假 hub 驱动。
+
+覆盖：接口形状 / 鉴权 / 异步任务 / 配置白名单与校验 / 公开行情缓存 / SSE / 静态资源。
+"""
+from __future__ import annotations
+
+import copy
+import json
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import inferhub_pricer as ih
+from inferhub_pricer import webapp as srv
+from tests.fake_platform import FakeHub, SimPlatform
+
+MARKET_JSON = {
+    "ts": 1,
+    "models": [
+        {"slug": "cc/opus", "family": "cc", "minAskIn": 0.15, "minAskOut": 0.75,
+         "maxAskIn": 1.0, "maxAskOut": 5.0, "lastRate": 0.9},
+        {"slug": "cc/sonnet", "family": "cc", "minAskIn": 0.06, "minAskOut": 0.3,
+         "maxAskIn": 0.3, "maxAskOut": 1.5, "lastRate": None},
+    ],
+}
+
+CATALOG_JSON = {
+    "object": "list",
+    "data": [
+        {"id": "cc/opus", "owned_by": "cc", "upstream_label": "Claude Code",
+         "pricing": {"official_in": 5.0, "official_out": 25.0,
+                     "asks_in": [0.15, 0.15, 0.5, 1.0], "asks_out": [0.75, 0.75, 2.5, 5.0]},
+         "supports_cache": True, "modality": "text"},
+        {"id": "cc/sonnet", "owned_by": "cc", "upstream_label": "Claude Code",
+         "pricing": {"official_in": 2.0, "official_out": 10.0,
+                     "asks_in": [0.06], "asks_out": [0.3]},
+         "supports_cache": True, "modality": "text"},
+        {"id": "zz/none", "owned_by": "zz", "pricing": {"official_in": 1.0, "official_out": 5.0,
+                                                       "asks_in": [], "asks_out": []}},
+    ],
+}
+
+
+class ServerTestBase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="ih_test_"))
+        cfg_path = cls.tmp / "config.json"
+        cfg = ih.defaults()
+        cfg.update({
+            "api_key": "", "dry_run": True, "auto_run": False, "interval_seconds": 300,
+            "upstreams": [], "only_models": [], "exclude_models": [], "model_overrides": {},
+            "log_file": str(cls.tmp / "log.jsonl"),
+            "state_file": str(cls.tmp / "state.json"),
+            "webhook_url": "",
+        })
+        cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+
+        cls.console = srv.Console(cfg_path)
+        cls.plat = SimPlatform([
+            dict(slug="cc", upid="opus", official_in=5.0, official_out=25.0, my_pct=60.0,
+                 comps_in=[(0.15, 40), (0.5, 3), (1.0, 1)], last_rate=1.0),
+            dict(slug="cc", upid="sonnet", official_in=2.0, official_out=10.0, my_pct=90.0,
+                 comps_in=[(0.06, 2)], last_rate=0.5),
+        ])
+        cls.console.hub = cls.plat.hub()
+        cls.console.demo = True              # 跳过 verify_key 的网络调用
+        srv.CONSOLE = cls.console
+        srv.TOKEN = ""
+
+        cls.httpd = srv.Server(("127.0.0.1", 0), srv.Handler)
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+        time.sleep(0.15)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    # -- helpers --
+    def _call(self, method, path, payload=None, token=None, expect=200):
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        req = urllib.request.Request(self.base + path, data=data, method=method)
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        if token:
+            req.add_header("X-Token", token)
+        try:
+            with urllib.request.urlopen(req, timeout=90) as r:
+                body = r.read()
+                self.assertEqual(r.status, expect, body[:200])
+                return json.loads(body.decode("utf-8")) if body[:1] in (b"{", b"[") else body
+        except urllib.error.HTTPError as e:
+            raw = e.read()
+            code = e.code
+            e.close()
+            self.assertEqual(code, expect, raw[:300])
+            try:
+                return json.loads(raw.decode("utf-8"))
+            except Exception:  # noqa: BLE001
+                return {}
+
+    def get(self, path, token=None, expect=200):
+        return self._call("GET", path, None, token, expect)
+
+    def post(self, path, payload=None, token=None, expect=200):
+        return self._call("POST", path, payload or {}, token, expect)
+
+    def put(self, path, payload, token=None, expect=200):
+        return self._call("PUT", path, payload, token, expect)
+
+    def wait_job(self, timeout=90):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            job = self.get("/api/job")
+            if job.get("state") in ("done", "error", "idle"):
+                return job
+            time.sleep(0.2)
+        self.fail("任务超时")
+
+
+class TestBasic(ServerTestBase):
+    def test_health_and_status(self):
+        self.assertTrue(self.get("/api/health")["ok"])
+        st = self.get("/api/status")
+        for k in ("version", "hasKey", "dryRun", "autoRun", "intervalSeconds", "running"):
+            self.assertIn(k, st)
+        self.assertTrue(st["dryRun"])
+
+    def test_schema_drives_frontend(self):
+        s = self.get("/api/schema")
+        keys = {f["key"] for f in s["fields"]}
+        self.assertIn("supply_metric", keys)
+        self.assertTrue(s["groups"])
+
+    def test_config_masks_key(self):
+        self.put("/api/config", {"api_key": "sk-airo-abcdefghijklmnop"})
+        cfg = self.get("/api/config")
+        self.assertNotIn("abcdefghijklmnop", json.dumps(cfg))
+        self.assertIn("****", cfg["api_key"])
+        self.assertTrue(cfg["has_key"])
+        before = cfg["api_key"]
+        self.put("/api/config", {"api_key": before})          # 掩码回写不算改
+        self.assertEqual(self.get("/api/config")["api_key"], before)
+        self.put("/api/config", {"api_key": ""})
+
+    def test_config_whitelist_and_validation(self):
+        r = self.put("/api/config", {"match_supply_max": 3, "bogus": 1})
+        self.assertEqual(r["applied"], {"match_supply_max": 3})
+        self.assertIn("bogus", r["rejected"])
+        self.put("/api/config", {"max_pct_off": 12}, expect=400)
+        self.put("/api/config", {"interval_seconds": 5}, expect=400)
+        self.put("/api/config", {"max_requests_per_minute": 999}, expect=400)
+        r = self.put("/api/config", {"supply_metric": "nope"}, expect=400)
+        self.assertIn("supply_metric", r["error"])
+        self.assertEqual(self.get("/api/config")["supply_metric"], "floor")
+        self.put("/api/config", {"supply_metric": "tier"})
+        self.assertEqual(self.get("/api/config")["supply_metric"], "tier")
+        self.put("/api/config", {"supply_metric": "floor"})
+
+    def test_config_roundtrip(self):
+        """前端保存的是整份配置：GET 回来的东西必须能原样 PUT 回去。"""
+        cfg = self.get("/api/config")
+        self.assertEqual(cfg["min_price_abs"], {})          # 必须是表，不是被解析后的数字
+        self.assertEqual(cfg["supply_metric"], "floor")
+        saved = {k: v for k, v in cfg.items() if k != "has_key"}
+        r = self.put("/api/config", saved)                  # 整份回写不报错
+        self.assertEqual(r["rejected"], [])                 # 没有字段被拒
+        after = self.get("/api/config")
+        for key in ("min_price_abs", "model_overrides", "undercut_pct", "supply_metric",
+                    "only_models", "no_competitor_pct_off"):
+            self.assertEqual(after[key], cfg[key], key)
+
+    def test_config_written_atomically(self):
+        self.put("/api/config", {"undercut_pct": 1.5})
+        on_disk = json.loads((self.tmp / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(on_disk["undercut_pct"], 1.5)
+        self.assertEqual(list(self.tmp.glob("config.json.tmp*")), [])
+        self.put("/api/config", {"undercut_pct": 1.0})
+
+    def test_unknown_endpoint(self):
+        self.get("/api/nope", expect=404)
+        self.post("/api/nope", expect=404)
+
+
+class TestRun(ServerTestBase):
+    def setUp(self):
+        self.console.cfg["only_models"] = []
+        self.plat.write_log.clear()
+
+    def test_run_requires_key(self):
+        self.console.demo = False
+        self.console.cfg["api_key"] = ""
+        try:
+            out = self.post("/api/run", {}, expect=400)
+            self.assertIn("API key", out["error"])
+        finally:
+            self.console.demo = True
+
+    def test_dry_run_produces_rows_without_writes(self):
+        self.put("/api/config", {"dry_run": True})
+        out = self.post("/api/run", {})
+        self.assertTrue(out["started"])
+        job = self.wait_job()
+        self.assertEqual(job["state"], "done", job)
+        snap = self.get("/api/snapshot")
+        self.assertEqual(len(snap["rows"]), 2)
+        self.assertEqual(self.plat.write_log, [], "dry-run 不许有任何写入")
+        row = snap["rows"][0]
+        for k in ("model", "slug", "uuid", "official", "myPctOff", "floor", "floorUnits",
+                  "depth", "supply", "reason", "action", "targetPctOff", "capped"):
+            self.assertIn(k, row)
+
+    def test_live_run_writes_and_verifies(self):
+        self.put("/api/config", {"dry_run": False, "verify_writes": True})
+        self.post("/api/run", {"live": True})
+        job = self.wait_job()
+        self.assertEqual(job["state"], "done", job)
+        self.assertGreaterEqual(len(self.plat.write_log), 1)
+        snap = self.get("/api/snapshot")
+        self.assertEqual(snap["mode"], "live")
+        self.assertGreaterEqual(snap["summary"]["changed"], 1)
+        self.assertEqual(snap["summary"]["mismatch"], 0)
+        self.put("/api/config", {"dry_run": True})
+
+    def test_concurrent_run_is_rejected(self):
+        saved = dict(self.console.job)
+        self.console.job = {"state": "running", "startedAt": time.time(), "finishedAt": None,
+                            "live": False, "error": None}
+        try:
+            out = self.post("/api/run", {})
+            self.assertFalse(out["started"])
+            self.assertEqual(out["job"]["state"], "running")
+        finally:
+            self.console.job = saved
+
+    def test_job_shape(self):
+        self.post("/api/run", {})
+        job = self.wait_job()
+        for k in ("state", "startedAt", "finishedAt", "live"):
+            self.assertIn(k, job)
+
+    def test_manual_ask_dry_and_force(self):
+        self.put("/api/config", {"dry_run": True})
+        before = len(self.plat.write_log)
+        out = self.post("/api/ask", {"slug": "cc", "uuid": "cc-sonnet", "pctOff": 91.5})
+        self.assertFalse(out["applied"])
+        self.assertEqual(len(self.plat.write_log), before)
+        out = self.post("/api/ask", {"slug": "cc", "uuid": "cc-sonnet", "pctOff": 91.5, "force": True})
+        self.assertTrue(out["applied"])
+        self.assertEqual(self.plat.write_log[-1][2], 91.5)
+
+    def test_manual_ask_validation(self):
+        self.post("/api/ask", {"slug": "", "uuid": "", "pctOff": 90}, expect=400)
+        self.post("/api/ask", {"slug": "cc", "uuid": "cc-sonnet", "pctOff": 10}, expect=400)
+        self.post("/api/ask", {"slug": "cc", "uuid": "cc-sonnet", "pctOff": 99.95}, expect=400)
+
+    def test_auto_toggle(self):
+        self.assertTrue(self.post("/api/auto", {"enabled": True})["autoRun"])
+        self.assertFalse(self.post("/api/auto", {"enabled": False})["autoRun"])
+
+
+class TestAuth(ServerTestBase):
+    def test_token_required_when_configured(self):
+        srv.TOKEN = "secret123"
+        try:
+            self.get("/api/status", expect=401)
+            self.assertTrue(self.get("/api/status", token="secret123")["ok"])
+            self.assertTrue(self.get("/api/status?token=secret123")["ok"])
+            self.assertTrue(self.get("/"))            # 静态资源不需要 token
+        finally:
+            srv.TOKEN = ""
+
+
+class TestPublicMarket(ServerTestBase):
+    def setUp(self):
+        self.catalog = copy.deepcopy(CATALOG_JSON)
+        self.console.public = srv.PublicMarket(mine=self.console._my_positions)
+
+    def _patch(self):
+        catalog = self.catalog
+
+        def fake_get(url, timeout=45.0, transport="auto", insecure_tls=False):
+            if url.endswith("/market"):
+                return copy.deepcopy(MARKET_JSON)
+            return copy.deepcopy(catalog)
+
+        return mock.patch.object(srv, "get_public_json", side_effect=fake_get)
+
+    def test_market_rows(self):
+        with self._patch():
+            m = self.get("/api/market?force=1")
+        self.assertEqual(m["stats"]["models"], 2)          # zz/none 没有挂单 -> 排除
+        opus = next(r for r in m["rows"] if r["model"] == "cc/opus")
+        self.assertAlmostEqual(opus["floorIn"], 0.15)
+        self.assertEqual(opus["supply"], 4)
+        self.assertEqual(opus["floorUnits"], 2)            # 两个 0.15
+        self.assertAlmostEqual(opus["second"], 0.5)
+        self.assertAlmostEqual(opus["floorPctOff"], 97.0)
+        self.assertAlmostEqual(opus["lastRate"], 0.9)      # 来自 /market
+        self.assertEqual(opus["flag"], "")
+        sonnet = next(r for r in m["rows"] if r["model"] == "cc/sonnet")
+        self.assertEqual(sonnet["floorUnits"], 1)
+        self.assertIsNone(sonnet["second"])
+
+    def test_my_supply_is_stripped_from_rivals(self):
+        """公开行情里也有我自己：能定位到我的报价时先摘掉，别把自己当对手。"""
+        self.console.last = {"rows": [{"model": "cc/opus", "myPctOff": 97.0, "myUnits": 2}]}
+        try:
+            with self._patch():
+                m = self.get("/api/market?force=1")
+        finally:
+            self.console.last = None
+        opus = next(r for r in m["rows"] if r["model"] == "cc/opus")
+        self.assertEqual(opus["myUnits"], 2)
+        self.assertEqual(opus["mineRemoved"], 2)
+        self.assertEqual(opus["floorUnits"], 1)          # 最低价档只剩对手
+        self.assertEqual(opus["supply"], 2)              # 4 - 我自己的 2
+        self.assertAlmostEqual(opus["floorIn"], 0.5)     # 我退出最低价后，地板抬到 0.5
+
+    def test_market_flags_dump(self):
+        with self._patch():
+            self.catalog["data"][0]["pricing"]["asks_in"] = [0.001, 0.5]
+            m = self.get("/api/market?force=1")
+            opus = next(r for r in m["rows"] if r["model"] == "cc/opus")
+            self.assertEqual(opus["flag"], "dump")
+
+    def test_market_cache_and_force(self):
+        with self._patch():
+            m1 = self.get("/api/market?force=1")
+            m2 = self.get("/api/market")
+            self.assertLessEqual(m1["attempts"], m2["attempts"])
+            m3 = self.get("/api/market?force=1")
+        self.assertGreater(m3["attempts"], m2["attempts"])
+
+
+class TestStaticAndSSE(ServerTestBase):
+    @unittest.skipUnless(srv.WEB_DIST.is_dir(), "前端未构建（cd web && npm run build）")
+    def test_index_served(self):
+        body = self.get("/")
+        raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.assertIn(b'id="root"', raw)
+
+    def test_sse_delivers_and_recovers(self):
+        req = urllib.request.Request(self.base + "/api/events?since=0")
+        with urllib.request.urlopen(req, timeout=15) as r:
+            self.assertIn("text/event-stream", r.headers.get("Content-Type", ""))
+            self.assertTrue(r.read(80))
+        time.sleep(0.2)
+        self.assertTrue(self.get("/api/status")["ok"])
+
+    def test_logs_endpoint(self):
+        self.put("/api/config", {"dry_run": True})
+        self.post("/api/run", {})
+        self.wait_job()
+        out = self.get("/api/logs?since=0")
+        self.assertGreater(out["seq"], 0)
+        self.assertTrue(out["lines"])
+        tail = self.get(f'/api/logs?since={out["seq"]}')
+        self.assertEqual(tail["lines"], [])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

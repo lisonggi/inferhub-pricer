@@ -1,0 +1,237 @@
+import { useMemo, useState } from "react"
+import { Loader2, PencilLine, Play, Search } from "lucide-react"
+
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Input } from "@/components/ui/input"
+import { Switch } from "@/components/ui/switch"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { reasonLabel, reasonTone } from "@/lib/api"
+import { fmtPct, fmtPrice } from "@/lib/utils"
+import type { Row, Snapshot } from "@/types"
+
+interface Props {
+  snap: Snapshot | null
+  busy: boolean
+  dryRun: boolean
+  onRun: () => void
+  onPick: (row: Row) => void
+}
+
+/** 折扣是主角：大字显示百分比，价格缩成一行小字。 */
+function Off({
+  pct,
+  price,
+  strong,
+  tone,
+}: {
+  pct: number | null
+  price?: number | null
+  strong?: boolean
+  tone?: string
+}) {
+  return (
+    <div className="flex flex-col items-end leading-tight">
+      <span className={`tabular ${strong ? "text-sm font-semibold" : "text-xs"} ${tone ?? ""}`}>{fmtPct(pct)}</span>
+      {price !== undefined && (
+        <span className="tabular text-[10px] text-muted-foreground">${fmtPrice(price)}</span>
+      )}
+    </div>
+  )
+}
+
+/** 我的折扣 - 对手折扣：正 = 我便宜几格，负 = 我贵几格。 */
+function Gap({ mine, rival }: { mine: number | null; rival: number | null }) {
+  if (mine === null || rival === null) return <span className="text-muted-foreground">—</span>
+  const d = mine - rival
+  if (Math.abs(d) < 0.05) {
+    return <span className="tabular text-xs text-muted-foreground">同价</span>
+  }
+  const cheaper = d > 0
+  return (
+    <span className={`tabular text-xs font-medium ${cheaper ? "text-success" : "text-warning"}`}>
+      {cheaper ? "便宜" : "贵"} {Math.abs(d).toFixed(1)}pp
+    </span>
+  )
+}
+
+export function ModelTable({ snap, busy, dryRun, onRun, onPick }: Props) {
+  const [q, setQ] = useState("")
+  const [onlyChanges, setOnlyChanges] = useState(false)
+
+  const rows = useMemo(() => {
+    let list = snap?.rows ?? []
+    if (onlyChanges) list = list.filter((r) => r.action === "set")
+    if (q.trim()) {
+      const s = q.trim().toLowerCase()
+      list = list.filter((r) => r.model.toLowerCase().includes(s))
+    }
+    return [...list].sort((a, b) =>
+      a.action === b.action ? a.model.localeCompare(b.model) : a.action === "set" ? -1 : 1
+    )
+  }, [snap, q, onlyChanges])
+
+  return (
+    <Card>
+      <CardHeader className="flex-row items-center justify-between space-y-0 gap-3">
+        <div>
+          <CardTitle className="text-sm">我的挂单 vs 市场最低价</CardTitle>
+          <CardDescription className="text-xs">
+            全部用<b>折扣（pctOff）</b>看：数值越大越便宜。例如对手 95.1%、我 95.2%，就是“我比他便宜 0.1pp”。
+            「对手供给」= 最低价那一档上有几家**对手**在卖（你自己的账号已剔除），货少就跟价、货多只让一格。
+          </CardDescription>
+        </div>
+        <div className="flex items-center gap-2">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+            <Input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="搜索模型，如 cbcn/"
+              className="h-8 w-44 pl-7 text-xs"
+            />
+          </div>
+          <label className="flex items-center gap-1.5 whitespace-nowrap text-[11px] text-muted-foreground">
+            只看需调整
+            <Switch checked={onlyChanges} onCheckedChange={setOnlyChanges} />
+          </label>
+          <Button size="sm" variant="outline" onClick={onRun} disabled={busy}>
+            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+            {dryRun ? "演练" : "运行"}
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent className="p-0">
+        <div className="overflow-x-auto">
+          <Table>
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead className="min-w-[200px]">模型</TableHead>
+                <TableHead className="text-right">对手（最低价）</TableHead>
+                <TableHead className="text-right">我的出价</TableHead>
+                <TableHead className="text-right">差额</TableHead>
+                <TableHead className="text-center">对手供给</TableHead>
+                <TableHead className="text-center">我的供给</TableHead>
+                <TableHead className="text-center">总供给</TableHead>
+                <TableHead className="text-right">次低</TableHead>
+                <TableHead className="text-right">最近成交</TableHead>
+                <TableHead>决策</TableHead>
+                <TableHead className="text-right">目标折扣</TableHead>
+                <TableHead className="w-[56px]" />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.length === 0 && (
+                <TableRow>
+                  <TableCell colSpan={12} className="py-10 text-center text-xs text-muted-foreground">
+                    {snap?.ts ? "没有匹配的模型" : "还没有数据，点右上角「跑一轮」抓取一次市场报价"}
+                  </TableCell>
+                </TableRow>
+              )}
+              {rows.map((r) => {
+                const best = r.myPrice !== null && r.floor !== null && r.myPrice <= r.floor * 1.0005
+                const beaten = r.myPrice !== null && r.floor !== null && r.myPrice > r.floor * 1.0005
+                return (
+                  <TableRow key={r.model} className={r.action === "set" ? "bg-primary/[0.04]" : undefined}>
+                    <TableCell className="font-mono text-xs">
+                      <div className="flex items-center gap-1.5">
+                        {r.model}
+                        {best && <Badge variant="success" className="px-1 py-0 text-[10px]">最低</Badge>}
+                        {beaten && <Badge variant="warning" className="px-1 py-0 text-[10px]">被压价</Badge>}
+                      </div>
+                      <div className="tabular text-[10px] text-muted-foreground">
+                        官方 ${fmtPrice(r.official, 4)}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Off pct={r.floorPctOff} price={r.floor} strong />
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Off pct={r.myPctOff} price={r.myPrice} strong />
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Gap mine={r.myPctOff} rival={r.floorPctOff} />
+                    </TableCell>
+                    <TableCell className="text-center">
+                      <span
+                        className={`tabular text-xs ${
+                          r.crowded ? "font-semibold text-warning" : "text-muted-foreground"
+                        }`}
+                        title={`最低价那一档上有 ${
+                          r.floorUnits ?? "—"
+                        } 家「对手」在卖（你自己的账号已经剔除了）—— 这个数才决定要不要让价`}
+                      >
+                        {r.floorUnits ?? "—"}
+                      </span>
+                    </TableCell>
+                    <TableCell className="text-center">
+                      <span
+                        className="tabular text-xs text-primary"
+                        title={`你在该模型上有 ${r.myUnits ?? "—"} 个账号在卖（该 upstream 下共 ${
+                          r.myUnitsTotal ?? "—"
+                        } 个账号）`}
+                      >
+                        {r.myUnits ?? "—"}
+                      </span>
+                    </TableCell>
+                    <TableCell className="tabular text-center text-xs text-muted-foreground">
+                      {r.supply ?? "—"}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Off pct={r.secondPctOff} price={r.second} />
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Off pct={r.lastRatePctOff} price={r.lastRate} />
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex flex-col gap-0.5">
+                        <Badge variant={reasonTone(r.reason, r.capped)} className="w-fit">
+                          {reasonLabel(r.reason)}
+                        </Badge>
+                        {r.note && (
+                          <span
+                            className="max-w-[220px] truncate text-[10px] text-muted-foreground"
+                            title={r.note}
+                          >
+                            {r.note}
+                          </span>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-right">
+                      {r.targetPctOff !== null ? (
+                        <div className="flex flex-col items-end leading-tight">
+                          <span className="tabular text-sm font-semibold">{fmtPct(r.targetPctOff)}</span>
+                          <span className="tabular text-[10px] text-muted-foreground">
+                            ${fmtPrice(r.targetPrice)}
+                            {r.deltaPp ? ` · ${r.deltaPp > 0 ? "+" : ""}${r.deltaPp}pp` : ""}
+                          </span>
+                          {r.capped && (
+                            <span
+                              className="text-[10px] text-warning"
+                              title="你的 max_pct_off / 底价挡住了：想再便宜就得放宽阈值"
+                            >
+                              阈值挡住
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-muted-foreground">—</span>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => onPick(r)}>
+                        <PencilLine className="h-3.5 w-3.5" />
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                )
+              })}
+            </TableBody>
+          </Table>
+        </div>
+      </CardContent>
+    </Card>
+  )
+}

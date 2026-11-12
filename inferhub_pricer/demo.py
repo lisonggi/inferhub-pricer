@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""演示数据（不需要真 API key 就能看界面 / 跑通整条链路）。
+
+    python server.py --demo
+
+它实现和 ih.Hub 一样的接口（market / catalog / pool / upstream_asks / set_ask / me），
+所以引擎完全不知道自己在跟假平台说话。改价会写进内存，下一轮读回来 —— 能真实看到收敛过程。
+"""
+from __future__ import annotations
+
+from typing import Dict, List, Optional
+
+# comps_in 的元素可以是 float（1 个卖家）或 (价位, 卖家数)
+DEMO_MODELS: List[dict] = [
+    # 1) 最低价档位上有 300 家在卖 -> 货多 -> 让价抢单
+    dict(slug="cbcn", upid="deepseek-v4-flash", official_in=0.22, official_out=0.88,
+         my_pct=95.1, comps_in=[(0.01056, 300), (0.01078, 107), (0.0154, 71)],
+         last_rate=0.0105, avg_in=0.012, providers=107),
+    # 2) 最低价只有 2 家 -> 货少 -> 跟价，不白让
+    dict(slug="cbcn", upid="glm-5.2", official_in=1.4, official_out=5.6,
+         my_pct=96.0, comps_in=[(0.0546, 2), (0.06, 40)], last_rate=0.055, avg_in=0.08,
+         providers=107),
+    # 3) 我比最低价贵一点，货少 -> 直接跟价
+    dict(slug="cbcn", upid="kimi-k3", official_in=3.0, official_out=15.0,
+         my_pct=96.5, comps_in=[(0.081, 1), (0.102, 60)], last_rate=0.081, avg_in=0.12,
+         providers=107),
+    # 4) 我已经是最便宜 -> 涨价到"刚好还是最便宜"
+    dict(slug="cc", upid="claude-opus-5", official_in=5.0, official_out=25.0,
+         my_pct=98.0, comps_in=[(1.20, 5), (1.50, 3)], last_rate=9.19, avg_in=1.35,
+         providers=4),
+    # 5) 只有我一家在卖 -> 默认保持不动（平台的默认折扣是 100，不能拿来当目标）
+    dict(slug="kiro", upid="kimi-k5", official_in=3.0, official_out=15.0,
+         my_pct=90.0, comps_in=[], last_rate=3.70, avg_in=1.20, providers=2),
+    # 6) 最低价离谱低（低于官方价 0.05%）-> 疑似恶意砸价，不跟 + 告警
+    dict(slug="cx", upid="gpt-6-luna", official_in=10.0, official_out=40.0,
+         my_pct=95.0, comps_in=[(0.0022, 1), (0.35, 30), (0.42, 12)],
+         last_rate=0.0192, avg_in=0.30, providers=3),
+    # 7) 让价会击穿自己的折扣上限 -> 停在阈值并标记 capped
+    dict(slug="ag", upid="gemini-3-flash", official_in=0.6, official_out=2.4,
+         my_pct=95.0, comps_in=[(0.01, 40), (0.011, 8)], last_rate=0.0031, avg_in=0.02,
+         providers=6),
+    # 8) 我还没上架 -> 只给建议，不动
+    dict(slug="zai", upid="glm-5.3-flash", official_in=1.0, official_out=4.0,
+         my_pct=None, comps_in=[(0.02, 9)], last_rate=0.0007, avg_in=0.002, providers=0),
+]
+
+
+def _units(comps) -> List[List[float]]:
+    merged: Dict[float, int] = {}
+    for item in comps or []:
+        price, cnt = (float(item[0]), int(item[1])) if isinstance(item, (list, tuple)) else (float(item), 1)
+        if price > 0:
+            merged[round(price, 8)] = merged.get(round(price, 8), 0) + max(1, cnt)
+    return [[price, cnt] for price, cnt in sorted(merged.items())]
+
+
+class DemoHub:
+    """和 ih.Hub 同接口的假平台。"""
+
+    def __init__(self, log=None):
+        self.log = log
+        self.calls = 0
+        self.demo = True
+        self.writes: List[tuple] = []
+        self._pct: Dict[str, Optional[float]] = {m["upid"]: m["my_pct"] for m in DEMO_MODELS}
+
+    # -- 读 --
+    def market(self) -> dict:
+        self.calls += 1
+        out = {}
+        for m in DEMO_MODELS:
+            prices = [p for p, _ in _units(m["comps_in"])]
+            mine = self._my_price(m)
+            if mine:
+                prices.append(mine)
+            if not prices:
+                continue
+            out[f'{m["slug"]}/{m["upid"]}'] = {
+                "slug": f'{m["slug"]}/{m["upid"]}', "family": m["slug"],
+                "minAskIn": min(prices), "minAskOut": min(prices) * 4,
+                "maxAskIn": max(prices), "maxAskOut": max(prices) * 4,
+                "lastRate": m["last_rate"],
+            }
+        return out
+
+    def catalog(self) -> list:
+        self.calls += 1
+        cards: Dict[str, dict] = {}
+        for m in DEMO_MODELS:
+            units = _units(m["comps_in"])
+            mine = self._my_price(m)
+            if mine:
+                units = _units(units + [[mine, 1]])
+            card = cards.setdefault(m["slug"], {
+                "id": f"up-{m['slug']}", "slug": m["slug"], "prefix": m["slug"],
+                "label": m["slug"].upper(), "status": "available", "models": [],
+            })
+            card["models"].append({
+                "id": f'{m["slug"]}-{m["upid"]}',
+                "upstreamModelId": m["upid"],
+                "label": m["upid"],
+                "officialIn": f'{m["official_in"]:.6f}',
+                "officialOut": f'{m["official_out"]:.6f}',
+                "pricePointsIn": units,
+                "pricePointsOut": [[round(p * 4, 8), c] for p, c in units],
+                "enabled": True, "modelDisabled": False,
+            })
+        return list(cards.values())
+
+    def pool(self) -> dict:
+        self.calls += 1
+        slugs = {m["slug"]: m["providers"] for m in DEMO_MODELS}
+        return {"upstreams": [
+            {"upstreamSlug": slug, "upstreamPrefix": slug, "upstreamLabel": slug.upper(),
+             "total": n, "enabled": n, "valid": n, "routable": n, "avgRemainingPct": 70.0}
+            for slug, n in slugs.items()
+        ]}
+
+    def upstream_asks(self, slug: str) -> dict:  # noqa: N802
+        self.calls += 1
+        rows = []
+        for m in DEMO_MODELS:
+            if m["slug"] != slug:
+                continue
+            mine = self._my_price(m)
+            pct = self._pct.get(m["upid"])
+            rows.append({
+                "upstreamCatalogModelId": f'{slug}-{m["upid"]}',
+                "upstreamModelId": m["upid"],
+                "modelStatus": "ok", "modality": "text",
+                "askInputPerMtok": None if mine is None else f"{mine:.6f}",
+                "askOutputPerMtok": None if mine is None else f"{mine * 4:.6f}",
+                "enabled": pct is not None,
+                "enabledProviderCount": 1 if pct is not None else 0,
+                "totalProviderCount": m["providers"],
+                "officialInputPerMtok": f'{m["official_in"]:.6f}',
+                "officialOutputPerMtok": f'{m["official_out"]:.6f}',
+                "defaultDiscountPct": 100.0, "maxAskPct": 50.0,
+                "maxAskIn": round(m["official_in"] * 0.5, 6),
+                "maxAskOut": round(m["official_out"] * 0.5, 6),
+                "pctOff": 50.0 if pct is None else pct,
+                "avgPriceIn": m["avg_in"],
+            })
+        return {"upstreamSlug": slug, "providerCount": len(rows), "asks": rows}
+
+    # -- 写 --
+    def set_ask(self, slug: str, model_uuid: str, pct_off: float) -> bool:  # noqa: N802
+        self.calls += 1
+        self.writes.append((slug, model_uuid, round(float(pct_off), 1)))
+        for m in DEMO_MODELS:
+            if f'{m["slug"]}-{m["upid"]}' == model_uuid:
+                self._pct[m["upid"]] = round(float(pct_off), 1)
+        return True
+
+    def me(self) -> dict:
+        return {"id": "demo", "email": "demo@local", "status": "active",
+                "roles": ["consumer", "publisher"],
+                "balances": {"publisher_earnings": "0.000000"}}
+
+    def pricing_config(self) -> dict:
+        return {"maxAskPctOfOfficial": 0.5, "platformFeePct": 20.0}
+
+    # -- 内部 --
+    def _my_price(self, m: dict) -> Optional[float]:
+        pct = self._pct.get(m["upid"])
+        if pct is None:
+            return None
+        return round(m["official_in"] * (1 - pct / 100.0), 8)

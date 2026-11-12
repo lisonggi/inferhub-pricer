@@ -1,0 +1,43 @@
+# Changelog
+
+本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+
+## [2.0.0] - 2026-11-12
+
+### 全新的分层架构（不兼容旧版脚本）
+
+- 重写为 `inferhub_pricer` 包：`params / price / ladder / decide / transport / api / engine / log / fsutil / demo / webapp / cli`
+- **参数单一真源**：一张 `SPECS` 表同时产出默认值、校验规则和前端表单 schema（前端不再手写第二份参数表）
+- `decide()` 是纯函数：不联网、不看时间，可单测 / 回测 / 闭环仿真
+- `Decision.capped` 取代旧版 `reason + "+capped_at_threshold"` 字符串拼接
+
+### 决策：利润最大化
+
+- **让价只让最小一格（0.1pp）**：`undercut_pct` 默认 `0.1`
+- **涨价贴着同价带上沿**：`keep_cheapest_edge_pct` 默认 `0`（不再白让 0.5%）
+- 取整精度：用"严格更便宜的最小格"替代 `+0.05` 再取整（旧算法会多让一格）
+- `tie_band` 统一换算到 0.1pp 格点，修掉 `96.0 ↔ 96.1` 无限抖动
+- 无竞品时默认**不动**（平台 `defaultDiscountPct` 实测为 100 = 白送）
+
+### 数据
+
+- 适配平台字段改名：`asksIn/asksOut` → **`pricePointsIn/pricePointsOut = [[价位, 卖家数]]`**
+- "供给"口径 = **对手**在最低价那一档的家数（**剔除我自己**的账号），并单独显示"我的供给 / 总供给"
+
+### Web 控制台
+
+- 界面以**折扣百分比**为主视角（对手 95.1% / 我 95.2% / 差 0.1pp），价格作辅助
+- 白天 / 黑夜 / 跟随系统三档主题，首屏内联脚本防闪白
+- 参数面板由 `/api/schema` 驱动
+- 原因码更诚实：新增 `hold_at_threshold`（被折扣上限挡住）、`hold_cooldown`、`hold_write_cap`
+- DEMO 模式的决策写入独立日志，不再污染真实审计日志
+
+### 工程
+
+- 137 个单元测试 + 闭环收敛仿真 + HTTP 契约测试；`git push` 即触发 CI
+- 打 tag 自动发布：wheel/sdist + 前端产物 + 一体化 zip + `ghcr.io` 镜像
+- 新增 `Dockerfile`（多阶段构建，非 root 运行，`/data` 持久化）
+
+## [1.x]
+
+旧版单文件脚本（`inferhub_pricing.py` + `server.py`），已被 2.0 取代。

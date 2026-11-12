@@ -1,0 +1,471 @@
+# -*- coding: utf-8 -*-
+"""一轮完整流程：采集 -> 决策 -> 下发 -> 回读校验。
+
+只对"我确实有账号"的 upstream 发请求（管理 API 限流 30 次/分钟，和 MCP 共享一个桶）。
+任何一步失败都降级继续，绝不让一个接口拖垮整轮。
+"""
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
+
+from .api import Hub
+from .decide import Decision, Context, Reason, decide
+from .ladder import build_ladder
+from .log import Log
+from .params import model_selected, resolve
+from .price import fmt, pct_of, price_of
+
+
+# ---------------------------------------------------------------------------
+# 采集：把三份 API 数据拼成决策上下文
+# ---------------------------------------------------------------------------
+def _f(value) -> Optional[float]:
+    if value in (None, ""):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _i(value) -> Optional[int]:
+    if value in (None, ""):
+        return None
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _join(*parts) -> str:
+    return "；".join(str(p) for p in parts if p)
+
+
+def pick_basis(row: dict, basis: str) -> Tuple[Optional[float], Optional[float], str]:
+    """按 price_basis 选出（官方价, 我的挂单价, 维度）。"""
+    o_in, o_out = _f(row.get("officialInputPerMtok")), _f(row.get("officialOutputPerMtok"))
+    a_in, a_out = _f(row.get("askInputPerMtok")), _f(row.get("askOutputPerMtok"))
+    if basis == "output":
+        return o_out, a_out, "out"
+    if basis == "blended":
+        if o_in is None or o_out is None:
+            return (o_in if o_in is not None else o_out), None, "in"
+        return 0.8 * o_in + 0.2 * o_out, None, "in"
+    return o_in, a_in, "in"
+
+
+def build_context(row: dict, card_model: Optional[dict], market_row: Optional[dict],
+                  model_key: str, p: dict, quota_remaining: Optional[float],
+                  manage_unlisted: bool) -> Optional[Context]:
+    basis = str(p.get("price_basis") or "input")
+    official, my_ask_price, _side = pick_basis(row, basis)
+    if official is None or official <= 0:
+        return None
+
+    my_pct = _f(row.get("pctOff"))
+    o_in, o_out = _f(row.get("officialInputPerMtok")), _f(row.get("officialOutputPerMtok"))
+    ratio = (o_out / o_in) if (o_in and o_out and o_in > 0 and o_out > 0) else 1.0
+    # 平台强制 pctOff 对 in/out 等比例，所以 out 价 = in 价 × 官方 out/in，
+    # blended 价 = in 价 × (0.8 + 0.2 × 官方 out/in)。用 in 档位 × 系数即可，数学等价。
+    factor = {"input": 1.0, "output": ratio}.get(basis, 0.8 + 0.2 * ratio)
+
+    mine = int(row.get("enabledProviderCount") or 1) if row.get("enabled") else 0
+    my_ask_in = _f(row.get("askInputPerMtok"))
+    if my_ask_in is None and my_pct is not None and o_in:
+        my_ask_in = price_of(o_in, my_pct)
+
+    ladder = build_ladder(card_model, my_ask_in, mine, side="in")
+    comp_prices = ladder.scaled(factor).prices
+
+    if basis == "output":
+        max_ask = _f(row.get("maxAskOut"))
+    elif basis == "blended":
+        mi, mo = _f(row.get("maxAskIn")), _f(row.get("maxAskOut"))
+        max_ask = 0.8 * mi + 0.2 * mo if (mi is not None and mo is not None) else None
+    else:
+        max_ask = _f(row.get("maxAskIn"))
+
+    market_min = None
+    if market_row:
+        if basis == "output":
+            market_min = _f(market_row.get("minAskOut"))
+        elif basis == "blended":
+            a, b = _f(market_row.get("minAskIn")), _f(market_row.get("minAskOut"))
+            if a is not None and b is not None:
+                market_min = 0.8 * a + 0.2 * b
+        else:
+            market_min = _f(market_row.get("minAskIn"))
+
+    my_price = my_ask_price
+    if my_price is None and my_pct is not None:
+        my_price = price_of(official, my_pct)
+
+    return Context(
+        model=model_key,
+        official=official,
+        my_pct_off=my_pct,
+        my_price=my_price,
+        comp_prices=comp_prices,
+        floor_units=ladder.floor_units if ladder else None,
+        supply_units=ladder.supply_units if ladder else None,
+        market_min=market_min,
+        max_ask_price=max_ask,
+        default_pct_off=_f(row.get("defaultDiscountPct")),
+        quota_remaining=quota_remaining,
+        manage_unlisted=manage_unlisted,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 结果
+# ---------------------------------------------------------------------------
+@dataclass
+class ModelResult:
+    model: str
+    slug: str
+    uuid: str
+    upstream_model: str
+    action: str
+    reason: str
+    official: float
+    my_pct_off: Optional[float] = None
+    my_price: Optional[float] = None
+    floor: Optional[float] = None
+    floor_units: Optional[int] = None
+    second: Optional[float] = None
+    depth: int = 0
+    supply: Optional[int] = None
+    my_units: Optional[int] = None          # 我在这个模型上有几个账号在卖
+    my_units_total: Optional[int] = None    # 我在这个 upstream 下共有几个账号
+    crowded: bool = False
+    market_min: Optional[float] = None
+    last_rate: Optional[float] = None
+    avg_price_in: Optional[float] = None
+    target_pct_off: Optional[float] = None
+    target_price: Optional[float] = None
+    delta_pp: Optional[float] = None
+    capped: bool = False
+    note: str = ""
+    written: bool = False
+    write_error: str = ""
+
+    def row(self) -> dict:
+        """给 Web 前端的驼峰行。价格一律额外给出"折扣百分比"（前端只展示折扣）。"""
+        def as_pct(price):
+            value = pct_of(self.official, price) if price else None
+            return round(value, 2) if value is not None else None
+
+        return {
+            "model": self.model, "slug": self.slug, "uuid": self.uuid,
+            "official": self.official, "myPctOff": self.my_pct_off, "myPrice": self.my_price,
+            "floor": self.floor, "floorPctOff": as_pct(self.floor),
+            "floorUnits": self.floor_units, "second": self.second,
+            "secondPctOff": as_pct(self.second),
+            "depth": self.depth, "supply": self.supply,
+            "myUnits": self.my_units, "myUnitsTotal": self.my_units_total,
+            "crowded": self.crowded,
+            "marketMin": self.market_min, "marketMinPctOff": as_pct(self.market_min),
+            "lastRate": self.last_rate, "lastRatePctOff": as_pct(self.last_rate),
+            "avgPriceIn": self.avg_price_in,
+            "action": self.action, "reason": self.reason, "capped": self.capped,
+            "note": self.note, "targetPctOff": self.target_pct_off,
+            "targetPrice": self.target_price, "deltaPp": self.delta_pp,
+            "written": self.written, "writeError": self.write_error,
+        }
+
+
+@dataclass
+class CycleReport:
+    rows: List[ModelResult] = field(default_factory=list)
+    examined: int = 0
+    changed: int = 0
+    calls: int = 0
+    duration: float = 0.0
+    dry_run: bool = True
+    verify: Dict[str, Any] = field(default_factory=dict)
+    upstreams: List[str] = field(default_factory=list)
+
+    def summary(self) -> dict:
+        rows = self.rows
+        return {
+            "examined": self.examined,
+            "changed": self.changed,
+            "calls": self.calls,
+            "duration": round(self.duration, 2),
+            "would_change": sum(1 for r in rows if r.action == "set"),
+            "holds": sum(1 for r in rows if r.action == "hold"),
+            "skips": sum(1 for r in rows if r.action == "skip"),
+            "dump_alerts": sum(1 for r in rows if r.reason == Reason.HOLD_SUSPICIOUS_FLOOR.value),
+            "verified": self.verify.get("ok", 0),
+            "mismatch": len(self.verify.get("mismatch") or []),
+        }
+
+
+# ---------------------------------------------------------------------------
+# 引擎
+# ---------------------------------------------------------------------------
+class Engine:
+    """一轮 = 采集 -> 决策 -> 下发 -> 回读。无状态（除了由调用方持有的 state）。"""
+
+    def __init__(self, hub: Hub, cfg: dict, state: Optional[dict] = None,
+                 log: Optional[Log] = None):
+        self.hub = hub
+        self.cfg = cfg
+        self.state = state if state is not None else {}
+        self.log = log or Log(None, verbose=False)
+
+    # -- 有哪些 upstream 是我真正有账号的 -----------------------------------
+    def upstreams(self, cards: List[dict], pool: dict) -> Dict[str, dict]:
+        prefixes = {c["slug"]: c.get("prefix") for c in cards or []
+                    if isinstance(c, dict) and c.get("slug")}
+        out: Dict[str, dict] = {}
+        for u in (pool.get("upstreams") or []):
+            slug = u.get("upstreamSlug")
+            if not slug or not (u.get("total") or 0) > 0:
+                continue
+            out[slug] = {
+                "prefix": prefixes.get(slug) or u.get("upstreamPrefix") or slug,
+                "routable": u.get("routable"),
+                "quota": u.get("avgRemainingPct"),
+            }
+        for slug in (self.cfg.get("upstreams") or []):
+            if not isinstance(slug, str) or not slug or slug in out:
+                continue
+            meta = next((u for u in (pool.get("upstreams") or [])
+                         if u.get("upstreamSlug") == slug), None) or {}
+            out[slug] = {"prefix": prefixes.get(slug) or meta.get("upstreamPrefix") or slug,
+                         "routable": meta.get("routable"),
+                         "quota": meta.get("avgRemainingPct")}
+        if not out:
+            self.log.warn("没有探测到任何 publisher upstream（/publisher/pool 为空或没配 upstreams）")
+        return out
+
+    # -- 主流程 -------------------------------------------------------------
+    def run(self, live: bool = False) -> CycleReport:
+        t0 = time.time()
+        calls0 = self.hub.calls
+        cfg = self.cfg
+
+        try:
+            market = self.hub.market()
+        except Exception as e:  # noqa: BLE001
+            self.log.warn(f"拉取 /market 失败（继续，只用目录卡里的挂单）: {e}")
+            market = {}
+        try:
+            cards = self.hub.catalog()
+        except Exception as e:  # noqa: BLE001
+            self.log.err(f"拉取 /catalog 失败: {e}")
+            return CycleReport(duration=time.time() - t0, dry_run=not live,
+                               calls=self.hub.calls - calls0)
+        pool = {}
+        try:
+            pool = self.hub.pool()
+        except Exception as e:  # noqa: BLE001
+            self.log.warn(f"拉取 /publisher/pool 失败（不影响调价，只是少了额度保护）: {e}")
+
+        upstreams = self.upstreams(cards, pool)
+        if not upstreams:
+            return CycleReport(duration=time.time() - t0, dry_run=not live,
+                               calls=self.hub.calls - calls0)
+
+        by_uuid, by_upid = self._card_index(cards)
+        report = CycleReport(dry_run=not live, upstreams=sorted(upstreams))
+        written: Dict[str, Dict[str, Tuple[str, float]]] = {}
+        cooldown = float(cfg.get("cooldown_seconds_per_model") or 0)
+        max_writes = int(cfg.get("max_writes_per_cycle") or 0)
+
+        for slug, meta in upstreams.items():
+            prefix = meta.get("prefix")
+            if not prefix:
+                self.log.warn(f"upstream {slug} 缺少 prefix，跳过")
+                continue
+            if meta.get("routable") == 0 and cfg.get("skip_when_no_capacity", True):
+                self.log.info(f"[{slug}] 当前没有可路由账号（routable=0），跳过调价")
+                continue
+            try:
+                tab = self.hub.upstream_asks(slug)
+            except Exception as e:  # noqa: BLE001
+                self.log.err(f"[{slug}] 读取报价失败: {e}")
+                continue
+            rows = tab.get("asks") or []
+            if not rows and (tab.get("providerCount") or 0) == 0:
+                self.log.info(f"[{slug}] 该 upstream 下没有我的账号，跳过")
+                continue
+            quota = meta.get("quota")
+            self.log.info(f"[{slug}] 账号 {tab.get('providerCount', '?')} 个, "
+                          f"模型 {len(rows)} 行, 剩余额度 {fmt(quota, 1)}%"
+                          if quota is not None else
+                          f"[{slug}] 账号 {tab.get('providerCount', '?')} 个, 模型 {len(rows)} 行")
+
+            for row in rows:
+                result = self._handle_row(row, slug, prefix, by_uuid, by_upid, market, quota,
+                                          report, written, cooldown, max_writes, live)
+                if result is not None:
+                    report.rows.append(result)
+
+        report.verify = self._verify(written, live)
+        report.changed = sum(1 for r in report.rows if r.written)
+        report.calls = self.hub.calls - calls0
+        report.duration = time.time() - t0
+        self.log.info(f"本轮完成: 检查 {report.examined} 个模型, 改价 {report.changed} 个, "
+                      f"API 调用 {report.calls} 次, 耗时 {report.duration:.1f}s"
+                      f"{'（dry-run）' if not live else ''}")
+        return report
+
+    # -- 单个模型 -----------------------------------------------------------
+    def _handle_row(self, row: dict, slug: str, prefix: str, by_uuid: dict, by_upid: dict,
+                    market: dict, quota, report: CycleReport, written: dict,
+                    cooldown: float, max_writes: int, live: bool) -> Optional[ModelResult]:
+        upid, uuid = row.get("upstreamModelId"), row.get("upstreamCatalogModelId")
+        if not upid or not uuid:
+            return None
+        model_key = f"{prefix}/{upid}"
+        if not model_selected(self.cfg, model_key):
+            return None
+        manage_unlisted = bool(self.cfg.get("manage_unlisted"))
+        if not row.get("enabled") and not manage_unlisted:
+            return None
+
+        override = (self.cfg.get("model_overrides") or {}).get(model_key) or {}
+        p = resolve(self.cfg, model_key, override)
+        card = by_uuid.get(uuid) or by_upid.get(upid)
+        ctx = build_context(row, card, market.get(model_key), model_key, p, quota, manage_unlisted)
+        if ctx is None:
+            return None
+
+        report.examined += 1
+        d = decide(ctx, p)
+        market_row = market.get(model_key)
+        result = _to_result(d, market_row, row, slug, uuid, upid)
+        self.log.decision({
+            "model": model_key, "action": d.action, "reason": d.reason.value, "note": d.note,
+            "official": ctx.official, "my_pct_off": d.my_pct_off, "my_price": d.my_price,
+            "floor": d.floor, "floor_units": d.floor_units, "supply": d.supply,
+            "my_units": result.my_units, "crowded": d.crowded, "second": d.second,
+            "market_min": ctx.market_min, "last_rate": result.last_rate,
+            "target_pct_off": d.target_pct_off, "target_price": d.target_price,
+            "dry_run": not live,
+        })
+
+        if d.reason is Reason.HOLD_SUSPICIOUS_FLOOR:
+            self._webhook(f"⚠️ {model_key} 出现疑似恶意砸价: 最低价 {fmt(d.floor)}"
+                          f"（官方 {fmt(ctx.official)}），已拒绝跟随")
+        if d.action != "set" or d.target_pct_off is None:
+            return result
+
+        target = d.target_pct_off
+        prev = (self.state.get("models") or {}).get(model_key) or {}
+        if cooldown and prev.get("ts") and time.time() - prev["ts"] < cooldown:
+            left = int(cooldown - (time.time() - prev["ts"]))
+            self.log.info(f"  {model_key}: 冷却中（{left}s），目标 pctOff {fmt(target, 1)} 顺延")
+            result.action = "hold"
+            result.reason = Reason.HOLD_COOLDOWN.value
+            result.note = _join(result.note, f"冷却中（{left}s），到点后下发 {fmt(target, 1)}%")
+            return result
+        if max_writes and sum(len(v) for v in written.values()) >= max_writes:
+            self.log.warn(f"  本轮改价已达上限 {max_writes}，剩余待改模型顺延到下一轮")
+            result.action = "hold"
+            result.reason = Reason.HOLD_WRITE_CAP.value
+            result.note = _join(result.note, f"本轮改价已满额，{fmt(target, 1)}% 顺延下一轮")
+            return result
+
+        line = (f"  {model_key}: pctOff {fmt(d.my_pct_off, 1)} -> {fmt(target, 1)}"
+                f"  (价 {fmt(d.my_price)} -> {fmt(d.target_price)},"
+                f" 最低价 {fmt(d.floor)}, 最低价卖家 {d.floor_units}, {d.reason})")
+        if not live:
+            self.log.info(line + "   [dry-run]", sse=False)
+            return result
+        try:
+            self.hub.set_ask(slug, uuid, target)
+        except Exception as e:  # noqa: BLE001
+            self.log.err(f"  {model_key}: 改价失败 {e}")
+            result.write_error = str(e)
+            return result
+        result.written = True
+        written.setdefault(slug, {})[uuid] = (model_key, target)
+        self.state.setdefault("models", {})[model_key] = {
+            "pct_off": target, "price": d.target_price, "ts": time.time(),
+            "reason": d.reason.value, "slug": slug, "uuid": uuid,
+        }
+        self.log.info(line + "   [已下发]", sse=False)
+        return result
+
+    # -- 回读校验 -----------------------------------------------------------
+    def _verify(self, written: dict, live: bool) -> dict:
+        out = {"checked": 0, "ok": 0, "mismatch": [], "skipped": True}
+        if not live or not written or not self.cfg.get("verify_writes", True):
+            return out
+        out["skipped"] = False
+        for slug, models in written.items():
+            try:
+                tab = self.hub.upstream_asks(slug)
+            except Exception as e:  # noqa: BLE001
+                self.log.warn(f"[{slug}] 回读校验失败: {e}")
+                continue
+            live_pct = {r.get("upstreamCatalogModelId"): r.get("pctOff")
+                        for r in (tab.get("asks") or []) if r.get("upstreamCatalogModelId")}
+            for uuid, (model_key, target) in models.items():
+                out["checked"] += 1
+                got = _f(live_pct.get(uuid))
+                if got is not None and abs(got - round(float(target), 1)) < 0.05:
+                    out["ok"] += 1
+                else:
+                    out["mismatch"].append({"model": model_key, "want": round(float(target), 1),
+                                            "got": got})
+                    self.log.warn(f"  ⚠ 回读不一致 {model_key}: 期望 pctOff {fmt(target, 1)}, "
+                                  f"平台显示 {fmt(got, 1)}")
+        if out["checked"] and out["ok"] == out["checked"]:
+            self.log.info(f"回读校验通过：{out['ok']}/{out['checked']} 个模型的价格已生效")
+        return out
+
+    # -- 工具 ---------------------------------------------------------------
+    @staticmethod
+    def _card_index(cards: List[dict]) -> Tuple[Dict[str, dict], Dict[str, dict]]:
+        by_uuid: Dict[str, dict] = {}
+        by_upid: Dict[str, dict] = {}
+        for c in cards or []:
+            if not isinstance(c, dict):
+                continue
+            for m in (c.get("models") or []):
+                if m.get("id"):
+                    by_uuid[m["id"]] = m
+                if m.get("upstreamModelId"):
+                    by_upid[m["upstreamModelId"]] = m
+        return by_uuid, by_upid
+
+    def _webhook(self, text: str) -> None:
+        url = self.cfg.get("webhook_url")
+        if not url:
+            return
+        try:
+            from .transport import http_request
+            status, _, _, err = http_request(
+                "POST", url, headers={"Content-Type": "application/json"},
+                data=json.dumps({"content": text, "text": text}, ensure_ascii=False).encode("utf-8"),
+                timeout=20, transport=self.cfg.get("transport", "auto"),
+                insecure_tls=bool(self.cfg.get("insecure_tls", False)))
+            if status == 0 or status >= 400:
+                self.log.warn(f"webhook 发送失败: {err or status}")
+        except Exception as e:  # noqa: BLE001
+            self.log.warn(f"webhook 发送失败: {e}")
+
+
+def _to_result(d: Decision, market_row: Optional[dict], asks_row: Optional[dict], slug: str,
+               uuid: str, upid: str) -> ModelResult:
+    asks_row = asks_row or {}
+    mine = _i(asks_row.get("enabledProviderCount")) if asks_row.get("enabled") else 0
+    return ModelResult(
+        model=d.model, slug=slug, uuid=uuid, upstream_model=upid,
+        action=d.action, reason=d.reason.value if isinstance(d.reason, Reason) else str(d.reason),
+        official=d.official, my_pct_off=d.my_pct_off, my_price=d.my_price,
+        floor=d.floor, floor_units=d.floor_units, second=d.second, depth=d.depth,
+        supply=d.supply, my_units=mine, my_units_total=_i(asks_row.get("totalProviderCount")),
+        crowded=d.crowded, market_min=d.market_min,
+        last_rate=_f((market_row or {}).get("lastRate")),
+        avg_price_in=_f((market_row or {}).get("avgPriceIn")),
+        target_pct_off=d.target_pct_off, target_price=d.target_price, delta_pp=d.delta_pp,
+        capped=d.capped, note=d.note,
+    )

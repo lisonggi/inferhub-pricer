@@ -1,0 +1,160 @@
+# -*- coding: utf-8 -*-
+"""InferHub 平台端点封装（管理 API + 公开目录）。
+
+管理 API 一律 `{base_url}` = https://inferhub.dev/api ：
+    GET  /market                                     公开：每个模型的最低价/最高价 + 最近成交价
+    GET  /catalog                                    我的目录卡：每个模型的 pricePointsIn/Out
+    GET  /publisher/pool                             我的账号池健康度 / 剩余额度
+    GET  /publisher/upstreams/{slug}/asks            我自己的报价（pctOff）/ 平台上限
+    PUT  /publisher/upstreams/{slug}/asks/{modelId}  改报价（只接受 pctOff）
+    GET  /me                                         账号信息
+
+推理域名 https://api.inferhub.dev 单独一个 surface，只用来读免鉴权的 /v1/models。
+"""
+from __future__ import annotations
+
+import json
+import random
+import time
+from typing import Any, Optional
+
+from .__about__ import __version__ as VERSION
+from .log import Log
+from .transport import RateLimiter, http_json, http_request
+
+USER_AGENT = f"inferhub-pricing-bot/{VERSION}"
+PUBLIC_CATALOG_URL = "https://api.inferhub.dev/v1/models"
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, code: str, message: str, body: Any = None):
+        super().__init__(f"HTTP {status} {code}: {message}")
+        self.status = status
+        self.code = code
+        self.message = message
+        self.body = body
+
+
+class Hub:
+    """一个带限速、带重试、可切换传输方式的客户端。"""
+
+    def __init__(self, base_url: str = "https://inferhub.dev/api", api_key: Optional[str] = None,
+                 limiter: Optional[RateLimiter] = None, log: Optional[Log] = None,
+                 timeout: float = 30.0, max_retries: int = 3, transport: str = "auto",
+                 insecure_tls: bool = False):
+        self.base = (base_url or "https://inferhub.dev/api").rstrip("/")
+        self.key = api_key
+        self.limiter = limiter or RateLimiter(25)
+        self.log = log or Log(None, verbose=False)
+        self.timeout = timeout
+        self.max_retries = max_retries
+        self.transport = transport
+        self.insecure_tls = insecure_tls
+        self.calls = 0
+
+    # -- 底层 ---------------------------------------------------------------
+    def _raw(self, method: str, url: str, body=None, auth: bool = True):
+        headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        if auth and self.key:
+            headers["Authorization"] = f"Bearer {self.key}"
+        return http_request(method, url, headers=headers, data=data, timeout=self.timeout,
+                            transport=self.transport, insecure_tls=self.insecure_tls)
+
+    def request(self, method: str, path: str, body=None, auth: bool = True):
+        url = self.base + path
+        last_err = None
+        for attempt in range(self.max_retries + 1):
+            self.limiter.wait()
+            self.calls += 1
+            status, raw, headers, exc = self._raw(method, url, body, auth=auth)
+            text = raw.decode("utf-8", "replace") if raw else ""
+            payload = None
+            if text.strip():
+                try:
+                    payload = json.loads(text)
+                except json.JSONDecodeError:
+                    payload = text
+
+            if status in (200, 201, 204):
+                return payload
+
+            if status == 429:                       # 限速：按 Retry-After 退避
+                retry_after = headers.get("Retry-After") or headers.get("retry-after")
+                try:
+                    delay = float(retry_after)
+                except (TypeError, ValueError):
+                    delay = min(60.0, 2.0 ** attempt * 2)
+                self.log.warn(f"429 rate_limited on {method} {path}, sleep {delay:.1f}s")
+                if attempt >= self.max_retries:
+                    last_err = ApiError(429, "rate_limited", "rate limited")
+                    break
+                time.sleep(max(0.5, delay))
+                continue
+
+            if status == 0 or status >= 500:        # 传输层 / 服务端：指数退避重试
+                delay = min(30.0, 1.5 ** attempt + random.uniform(0, 0.5))
+                self.log.warn(f"HTTP {status} on {method} {path} ({exc or text[:120]}), retry in {delay:.1f}s")
+                if attempt >= self.max_retries:
+                    last_err = ApiError(status, "transport_error", str(exc or text[:200]))
+                    break
+                time.sleep(delay)
+                continue
+
+            code, msg = "http_error", text
+            if isinstance(payload, dict) and isinstance(payload.get("error"), dict):
+                code = payload["error"].get("code", code)
+                msg = payload["error"].get("message", msg)
+            last_err = ApiError(status, str(code), str(msg), payload)
+            break
+        raise last_err or ApiError(0, "unknown", "request failed")
+
+    # -- 业务端点 -----------------------------------------------------------
+    def market(self) -> dict:
+        """{modelKey: {minAskIn, minAskOut, maxAskIn, maxAskOut, lastRate}}"""
+        data = self.request("GET", "/market", auth=False) or {}
+        return {m["slug"]: m for m in (data.get("models") or []) if isinstance(m, dict) and m.get("slug")}
+
+    def catalog(self) -> list:
+        """我的目录卡（含每个模型的 pricePointsIn/pricePointsOut）。"""
+        return self.request("GET", "/catalog") or []
+
+    def pool(self) -> dict:
+        return self.request("GET", "/publisher/pool") or {}
+
+    def upstream_asks(self, slug: str) -> dict:
+        return self.request("GET", f"/publisher/upstreams/{slug}/asks") or {}
+
+    def set_ask(self, slug: str, model_uuid: str, pct_off: float) -> bool:
+        self.request("PUT", f"/publisher/upstreams/{slug}/asks/{model_uuid}",
+                     body={"pctOff": round(float(pct_off), 1)})
+        return True
+
+    def me(self) -> dict:
+        return self.request("GET", "/me") or {}
+
+    def pricing_config(self) -> dict:
+        try:
+            return self.request("GET", "/pricing/config", auth=False) or {}
+        except ApiError:
+            return {}
+
+    # -- 公开目录（免鉴权，另一个域名）--------------------------------------
+    @staticmethod
+    def public_models(timeout: float = 45.0, transport: str = "auto",
+                      insecure_tls: bool = False) -> list:
+        data = http_json("GET", PUBLIC_CATALOG_URL,
+                         headers={"Accept": "application/json", "User-Agent": USER_AGENT},
+                         timeout=timeout, transport=transport, insecure_tls=insecure_tls) or {}
+        return data.get("data") or []
+
+
+def get_public_json(url: str, timeout: float = 45.0, transport: str = "auto",
+                    insecure_tls: bool = False):
+    """任意公开 JSON（Web 控制台拉行情用）。"""
+    return http_json("GET", url,
+                     headers={"Accept": "application/json", "User-Agent": USER_AGENT},
+                     timeout=timeout, transport=transport, insecure_tls=insecure_tls)

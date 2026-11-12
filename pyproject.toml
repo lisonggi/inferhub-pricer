@@ -1,0 +1,68 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "inferhub-pricer"
+description = "InferHub 自动比价调价机器人：折扣（pctOff）优先、利润最大化。Python 引擎 + React 控制台。"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "lisonggi" }]
+dynamic = ["version"]
+keywords = ["inferhub", "pctoff", "pricing", "pricing-bot", "marketplace", "autopricer"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Environment :: Console",
+  "Intended Audience :: End Users/Desktop",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Office/Business :: Financial",
+  "Typing :: Typed",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/lisonggi/inferhub-pricer"
+Repository = "https://github.com/lisonggi/inferhub-pricer"
+Issues = "https://github.com/lisonggi/inferhub-pricer/issues"
+Changelog = "https://github.com/lisonggi/inferhub-pricer/blob/main/CHANGELOG.md"
+
+[project.scripts]
+inferhub-pricer = "inferhub_pricer.cli:main"
+inferhub-pricer-web = "inferhub_pricer.webapp:main"
+
+[tool.hatch.version]
+path = "inferhub_pricer/__about__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["inferhub_pricer"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "/inferhub_pricer",
+  "/tests",
+  "/docs",
+  "/web/src",
+  "/web/index.html",
+  "/web/package.json",
+  "/web/package-lock.json",
+  "/config.example.json",
+  "/server.py",
+  "/README.md",
+  "/CHANGELOG.md",
+  "/LICENSE",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E9", "F"]      # 只挡语法与未定义名字，不做风格强制
+ignore = ["F401"]         # __init__ 的再导出
