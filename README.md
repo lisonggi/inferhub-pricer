@@ -235,7 +235,27 @@ docker run -d --name ih-pricer -p 8787:8787 \
 
 ---
 
-## 七、踩过的坑（都在代码里修掉了）
+## 七、请求预算（避免限流）
+
+管理 API 限流 **30 次/分钟**（与 MCP 共享一个桶，本工具默认按 25 跑）。平台**没有**批量改价接口，
+只有 `PUT /publisher/upstreams/{slug}/asks/{modelId}` 单个模型，所以这样安排：
+
+| 阶段 | 请求 | 说明 |
+|---|---|---|
+| 采集 | `/market` 1 + `/catalog` 1 + `/publisher/pool` 1 + `upstreams/{slug}/asks` 1/upstream | **与模型数无关**：19 个模型也是 4 次；`/catalog` 一次就带回所有模型的 `pricePointsIn` |
+| 写入 | 每个要改的模型 1 次 | 平台没得选 |
+| 回读 | 每个写过的 upstream 1 次 | 一次校验该 upstream 的全部模型 |
+
+每轮开始先查这个桶还剩几次，**本轮最多改 `剩余 − 预留` 个**（预留给回读和余量），
+多出来的顺延下一轮并标 `hold_write_cap` —— 不会硬撞 429，也不会把一轮拖成几十秒。
+日志会写清楚：`API 调用 12 次（读 5 + 写 7）`。
+
+界面侧：一轮在跑时，每处理完一个模型就推一次快照（0.4s 节流），
+`我的出价` 在下发成功的一瞬间就变成新价，并显示「已下发（97.7% → 97.1%）」。
+
+---
+
+## 八、踩过的坑（都在代码里修掉了）
 
 1. **`pricePointsIn` 字段改名**：老代码读 `asksIn`（不存在）→ 供给全是假的（永远 1 家）。
    现在读 `[[价位, 卖家数]]` 并兼容老数组。
@@ -256,10 +276,10 @@ docker run -d --name ih-pricer -p 8787:8787 \
 
 ---
 
-## 八、测试
+## 九、测试
 
 ```bash
-python -m unittest discover -s tests -t .      # 158 个测试
+python -m unittest discover -s tests -t .      # 166 个测试
 python -m inferhub_pricer.cli --selftest       # 决策分支离线自检
 ```
 
@@ -277,7 +297,7 @@ git tag v2.0.0 && git push origin v2.0.0
 
 ---
 
-## 九、上线前 checklist
+## 十、上线前 checklist
 
 1. `python -m inferhub_pricer.cli --selftest` 与单元测试全绿。
 2. 先 `dry_run: true` 跑几轮，逐行核对**对手折扣 / 我的折扣 / 目标折扣**是否合理。
@@ -289,7 +309,7 @@ git tag v2.0.0 && git push origin v2.0.0
 
 ---
 
-## 十、仓库结构
+## 十一、仓库结构
 
 ```
 .
@@ -307,7 +327,7 @@ git tag v2.0.0 && git push origin v2.0.0
 │   ├── cli.py                # 命令行
 │   └── __about__.py          # 版本号（单一真源）
 ├── web/                      # React + Vite + Tailwind 前端
-├── tests/                    # 158 个测试 + fake_platform.py（闭环仿真）
+├── tests/                    # 166 个测试 + fake_platform.py（闭环仿真）
 ├── docs/                     # 平台 API 规范（openapi）
 ├── .github/workflows/        # CI / Release
 ├── Dockerfile

@@ -115,6 +115,22 @@ class TestRateLimiter(unittest.TestCase):
             lim.wait()
         self.assertEqual(len(lim.stamps), 3)
 
+    def test_remaining_tells_how_many_left(self):
+        """remaining() 让引擎能提前算"这一分钟还敢改几个价"，而不是硬撞限流。"""
+        lim = transport.RateLimiter(per_minute=5)
+        self.assertEqual(lim.remaining(), 5)
+        lim.wait()
+        lim.wait()
+        self.assertEqual(lim.remaining(), 3)
+
+    def test_remaining_expires_old_stamps(self):
+        lim = transport.RateLimiter(per_minute=2)
+        lim.wait()
+        lim.wait()
+        self.assertEqual(lim.remaining(), 0)
+        lim.stamps = [t - 61.0 for t in lim.stamps]        # 假装过了一分钟
+        self.assertEqual(lim.remaining(), 2)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

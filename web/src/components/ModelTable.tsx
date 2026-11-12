@@ -76,7 +76,14 @@ export function ModelTable({ snap, busy, dryRun, onRun, onPick }: Props) {
     <Card>
       <CardHeader className="flex-row items-center justify-between space-y-0 gap-3">
         <div>
-          <CardTitle className="text-sm">我的挂单 vs 市场最低价</CardTitle>
+          <CardTitle className="text-sm">
+            我的挂单 vs 市场最低价
+            {snap?.partial && (
+              <Badge variant="secondary" className="ml-2 px-1.5 py-0 text-[10px]">
+                更新中 {snap.rows.length} 个
+              </Badge>
+            )}
+          </CardTitle>
           <CardDescription className="text-xs">
             全部用<b>折扣（pctOff）</b>看：数值越大越便宜。例如对手 95.1%、我 95.2%，就是“我比他便宜 0.1pp”。
             「对手 / 我」= 最低价那一档的<b>对手家数</b> ÷ <b>我的有效供给</b>（你自己的账号已剔除，
@@ -213,14 +220,19 @@ export function ModelTable({ snap, busy, dryRun, onRun, onPick }: Props) {
                             ${fmtPrice(r.targetPrice)}
                             {r.deltaPp ? ` · ${r.deltaPp > 0 ? "+" : ""}${r.deltaPp}pp` : ""}
                           </span>
-                          {r.capped && (
+                          {r.written ? (
+                            <span className="text-[10px] text-success" title="已经下发到平台，回读会再校验一次">
+                              已下发
+                              {r.prevPctOff != null ? `（${fmtPct(r.prevPctOff)} → ${fmtPct(r.targetPctOff)}）` : ""}
+                            </span>
+                          ) : r.capped ? (
                             <span
                               className="text-[10px] text-warning"
                               title="你的 max_pct_off / 底价挡住了：想再便宜就得放宽阈值"
                             >
                               阈值挡住
                             </span>
-                          )}
+                          ) : null}
                         </div>
                       ) : (
                         <span className="text-muted-foreground">—</span>

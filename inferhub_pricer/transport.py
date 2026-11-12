@@ -131,10 +131,18 @@ class RateLimiter:
         self.per_minute = max(1, int(per_minute))
         self.stamps: list = []
 
+    def _prune(self, now: float) -> None:
+        self.stamps = [t for t in self.stamps if now - t < 60.0]
+
+    def remaining(self) -> int:
+        """当前这一分钟窗口里还能打几次（可以拿它来决定本轮敢改几个价）。"""
+        self._prune(time.monotonic())
+        return max(0, self.per_minute - len(self.stamps))
+
     def wait(self) -> None:
         while True:
             now = time.monotonic()
-            self.stamps = [t for t in self.stamps if now - t < 60.0]
+            self._prune(now)
             if len(self.stamps) < self.per_minute:
                 self.stamps.append(now)
                 return

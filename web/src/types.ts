@@ -77,6 +77,8 @@ export interface Row {
   targetPrice: number | null
   deltaPp: number | null
   written?: boolean
+  /** 改价前的折扣（已下发才有），便于界面显示 "97.7% → 97.1%" */
+  prevPctOff?: number | null
   writeError?: string
 }
 
@@ -87,6 +89,8 @@ export interface Snapshot {
   summary: Summary | null
   live_requested?: boolean
   upstreams?: string[]
+  /** true = 一轮还在跑，这份快照是中途推出来的 */
+  partial?: boolean
 }
 
 export interface LogLine {

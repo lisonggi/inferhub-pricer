@@ -162,6 +162,7 @@ class ModelResult:
     capped: bool = False
     note: str = ""
     written: bool = False
+    prev_pct_off: Optional[float] = None    # 改价前的折扣（写了才有；前端显示 "97.7 → 97.1"）
     write_error: str = ""
 
     @property
@@ -193,7 +194,8 @@ class ModelResult:
             "action": self.action, "reason": self.reason, "capped": self.capped,
             "note": self.note, "targetPctOff": self.target_pct_off,
             "targetPrice": self.target_price, "deltaPp": self.delta_pp,
-            "written": self.written, "writeError": self.write_error,
+            "written": self.written, "prevPctOff": self.prev_pct_off,
+            "writeError": self.write_error,
         }
 
 
@@ -203,6 +205,8 @@ class CycleReport:
     examined: int = 0
     changed: int = 0
     calls: int = 0
+    reads: int = 0          # 采集阶段用掉的请求（与模型数无关）
+    writes: int = 0         # 实际下发的改价次数
     duration: float = 0.0
     dry_run: bool = True
     verify: Dict[str, Any] = field(default_factory=dict)
@@ -214,6 +218,8 @@ class CycleReport:
             "examined": self.examined,
             "changed": self.changed,
             "calls": self.calls,
+            "reads": self.reads,
+            "writes": self.writes,
             "duration": round(self.duration, 2),
             "would_change": sum(1 for r in rows if r.action == "set"),
             "holds": sum(1 for r in rows if r.action == "hold"),
@@ -228,14 +234,24 @@ class CycleReport:
 # 引擎
 # ---------------------------------------------------------------------------
 class Engine:
-    """一轮 = 采集 -> 决策 -> 下发 -> 回读。无状态（除了由调用方持有的 state）。"""
+    """一轮 = 采集 -> 决策 -> 下发 -> 回读。无状态（除了由调用方持有的 state）。
+
+    请求预算（关键：平台**没有**批量改价接口，但读接口全是批量的）
+    ------------------------------------------------------------------
+        读：/market 1 + /catalog 1 + /publisher/pool 1 + /publisher/upstreams/{slug}/asks 1/upstream
+            —— 无论你管 1 个还是 100 个模型，都是固定这几次
+        写：PUT /publisher/upstreams/{slug}/asks/{modelId}，只能一个一个来
+        回读：写入后每个 upstream 再读 1 次（一次覆盖该 upstream 的所有模型）
+    所以"避免限流"靠的是：读全部批量 + 写按限流预算封顶（超出的顺延下一轮，不硬等）。
+    """
 
     def __init__(self, hub: Hub, cfg: dict, state: Optional[dict] = None,
-                 log: Optional[Log] = None):
+                 log: Optional[Log] = None, on_progress=None):
         self.hub = hub
         self.cfg = cfg
         self.state = state if state is not None else {}
         self.log = log or Log(None, verbose=False)
+        self.on_progress = on_progress          # 每处理完一个模型就回调一次（前端实时刷新）
 
     # -- 有哪些 upstream 是我真正有账号的 -----------------------------------
     def upstreams(self, cards: List[dict], pool: dict) -> Dict[str, dict]:
@@ -290,12 +306,26 @@ class Engine:
         if not upstreams:
             return CycleReport(duration=time.time() - t0, dry_run=not live,
                                calls=self.hub.calls - calls0)
-
+        reads = self.hub.calls - calls0         # 采集阶段已用掉的请求（与模型数无关）
         by_uuid, by_upid = self._card_index(cards)
         report = CycleReport(dry_run=not live, upstreams=sorted(upstreams))
         written: Dict[str, Dict[str, Tuple[str, float]]] = {}
         cooldown = float(cfg.get("cooldown_seconds_per_model") or 0)
         max_writes = int(cfg.get("max_writes_per_cycle") or 0)
+
+        # 写入是按模型一个一个发的（平台没有批量接口），所以这里先看限流桶还剩多少额度，
+        # 只改"这一分钟真能打出去"的数量，剩下的顺延下一轮 —— 硬打只会被 429 或者卡住几十秒。
+        cap = max_writes or None
+        limiter = getattr(self.hub, "limiter", None)
+        if live and limiter is not None and hasattr(limiter, "remaining"):
+            reserve = 2 if cfg.get("verify_writes", True) else 1   # 回读 + 余量
+            budget = max(0, limiter.remaining() - reserve)
+            if cap is not None:
+                budget = min(budget, cap)
+            if cap is None or budget < cap:
+                self.log.info(f"限流预算：本分钟还剩 {limiter.remaining()} 次 -> 本轮最多改 {budget} 个"
+                              f"（读 {reads} 次已用，多出来的顺延下一轮）")
+            cap = budget
 
         for slug, meta in upstreams.items():
             prefix = meta.get("prefix")
@@ -323,23 +353,36 @@ class Engine:
 
             for row in rows:
                 result = self._handle_row(row, slug, prefix, by_uuid, by_upid, market, quota,
-                                          routable, report, written, cooldown, max_writes, live)
+                                          routable, report, written, cooldown, cap, live)
                 if result is not None:
                     report.rows.append(result)
+                    self._progress(report)
 
         report.verify = self._verify(written, live)
         report.changed = sum(1 for r in report.rows if r.written)
         report.calls = self.hub.calls - calls0
         report.duration = time.time() - t0
+        report.writes = len({u for models in written.values() for u in models})
+        report.reads = report.calls - report.writes          # 读（含回读校验）与写分开统计
         self.log.info(f"本轮完成: 检查 {report.examined} 个模型, 改价 {report.changed} 个, "
-                      f"API 调用 {report.calls} 次, 耗时 {report.duration:.1f}s"
+                      f"API 调用 {report.calls} 次（读 {report.reads} + 写 {report.writes}）, "
+                      f"耗时 {report.duration:.1f}s"
                       f"{'（dry-run）' if not live else ''}")
         return report
+
+    def _progress(self, report: "CycleReport") -> None:
+        """把"到目前为止的结果"推给调用方（Web 控制台用它做实时刷新）。"""
+        if not self.on_progress:
+            return
+        try:
+            self.on_progress([r.row() for r in report.rows], report)
+        except Exception:  # noqa: BLE001
+            pass
 
     # -- 单个模型 -----------------------------------------------------------
     def _handle_row(self, row: dict, slug: str, prefix: str, by_uuid: dict, by_upid: dict,
                     market: dict, quota, routable, report: CycleReport, written: dict,
-                    cooldown: float, max_writes: int, live: bool) -> Optional[ModelResult]:
+                    cooldown: float, cap: Optional[int], live: bool) -> Optional[ModelResult]:
         upid, uuid = row.get("upstreamModelId"), row.get("upstreamCatalogModelId")
         if not upid or not uuid:
             return None
@@ -388,11 +431,11 @@ class Engine:
             result.reason = Reason.HOLD_COOLDOWN.value
             result.note = _join(result.note, f"冷却中（{left}s），到点后下发 {fmt(target, 1)}%")
             return result
-        if max_writes and sum(len(v) for v in written.values()) >= max_writes:
-            self.log.warn(f"  本轮改价已达上限 {max_writes}，剩余待改模型顺延到下一轮")
+        if cap is not None and sum(len(v) for v in written.values()) >= cap:
+            self.log.warn(f"  本轮改价已达上限 {cap}，剩余待改模型顺延到下一轮")
             result.action = "hold"
             result.reason = Reason.HOLD_WRITE_CAP.value
-            result.note = _join(result.note, f"本轮改价已满额，{fmt(target, 1)}% 顺延下一轮")
+            result.note = _join(result.note, f"本轮额度/限流预算已满，{fmt(target, 1)}% 顺延下一轮")
             return result
 
         line = (f"  {model_key}: pctOff {fmt(d.my_pct_off, 1)} -> {fmt(target, 1)}"
@@ -408,6 +451,10 @@ class Engine:
             result.write_error = str(e)
             return result
         result.written = True
+        # 下发成功后，"我的出价"就是新价 —— 快照必须立刻反映，否则界面要等下一轮才更新
+        result.prev_pct_off = result.my_pct_off
+        result.my_pct_off = target
+        result.my_price = d.target_price
         written.setdefault(slug, {})[uuid] = (model_key, target)
         self.state.setdefault("models", {})[model_key] = {
             "pct_off": target, "price": d.target_price, "ts": time.time(),

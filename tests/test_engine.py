@@ -169,6 +169,93 @@ class TestCycle(unittest.TestCase):
         self.assertEqual(len(pending), 2)
         self.assertTrue(all(r.target_pct_off is not None for r in pending))
 
+class TestRealtimeAndBudget(unittest.TestCase):
+    """改价后快照立刻反映；一轮中途就能推进度；写入按限流预算封顶。"""
+
+    def test_write_updates_snapshot_immediately(self):
+        """下发成功后，"我的出价"必须马上变成新价（否则界面要等下一轮才更新）。"""
+        rows = [row(pct=60.0)]
+        hub = FakeHub(market={}, cards=[card([[2.0, 300]])], pool=pool(), asks=asks(rows=rows))
+
+        def set_ask(slug, uuid, pct):
+            hub.writes.append((slug, uuid, round(float(pct), 1)))
+            rows[0]["pctOff"] = round(float(pct), 1)
+            return True
+
+        hub.set_ask = set_ask
+        report = ih.Engine(hub, cfg(), {}, LOG).run(live=True)
+        r = report.rows[0]
+        self.assertTrue(r.written)
+        self.assertEqual(r.my_pct_off, r.target_pct_off)      # 我的出价 = 刚下发的新价
+        self.assertEqual(r.prev_pct_off, 60.0)                # 旧价单独留着给界面显示
+        self.assertLess(r.my_price, 2.0)
+        body = r.row()
+        self.assertEqual(body["myPctOff"], body["targetPctOff"])
+        self.assertEqual(body["prevPctOff"], 60.0)
+
+    def test_progress_callback_streams_rows(self):
+        """每处理完一个模型就回调一次，前端才能边跑边刷新。"""
+        cards = [card([[2.0, 300]], upid=f"m{i}", uuid=f"cc-m{i}") for i in range(3)]
+        hub = FakeHub(market={}, cards=cards, pool=pool(),
+                      asks=asks(rows=[row(upid=f"m{i}", uuid=f"cc-m{i}", pct=60.0) for i in range(3)]))
+        seen = []
+
+        def on_progress(rows, report):
+            seen.append((len(rows), report.examined))
+
+        ih.Engine(hub, cfg(), {}, LOG, on_progress=on_progress).run(live=False)
+        self.assertEqual([n for n, _ in seen], [1, 2, 3])     # 逐个增长，不是最后才给
+
+    def test_rate_budget_caps_writes(self):
+        """限流桶只剩几次就只改几个，其余顺延 —— 不去硬撞限流。"""
+        cards = [card([[2.0, 300]], upid=f"m{i}", uuid=f"cc-m{i}") for i in range(5)]
+        rows = [row(upid=f"m{i}", uuid=f"cc-m{i}", pct=60.0) for i in range(5)]
+        hub = FakeHub(market={}, cards=cards, pool=pool(), asks=asks(rows=rows))
+
+        class Limiter:
+            per_minute = 25
+
+            def remaining(self):
+                return 3
+
+            def wait(self):
+                return None
+
+        hub.limiter = Limiter()
+        report = ih.Engine(hub, cfg(), {}, LOG).run(live=True)
+        self.assertLessEqual(len(hub.writes), 1)              # 3 - 预留(2) = 1 次写入
+        pending = [r for r in report.rows if r.reason == "hold_write_cap"]
+        self.assertTrue(pending)
+        self.assertTrue(all(r.target_pct_off is not None for r in pending))
+
+    def test_reads_do_not_scale_with_model_count(self):
+        """读请求是批量的：模型从 1 个变成 6 个，采集阶段请求数不变。"""
+        def reads_for(n):
+            cards = [card([[2.0, 300]], upid=f"m{i}", uuid=f"cc-m{i}") for i in range(n)]
+            hub = FakeHub(market={}, cards=cards, pool=pool(),
+                          asks=asks(rows=[row(upid=f"m{i}", uuid=f"cc-m{i}") for i in range(n)]))
+            report = ih.Engine(hub, cfg(), {}, LOG).run(live=False)
+            return report.reads, report.calls, len(report.rows)
+
+        r1, c1, n1 = reads_for(1)
+        r6, c6, n6 = reads_for(6)
+        self.assertEqual((n1, n6), (1, 6))
+        self.assertEqual(r1, r6)                              # 采集请求数不随模型数增长
+        self.assertLessEqual(c6, r6)                          # dry-run 没有写请求
+
+    def test_summary_reports_reads_and_writes(self):
+        rows = [row(pct=60.0)]
+        hub = FakeHub(market={}, cards=[card([[2.0, 300]])], pool=pool(), asks=asks(rows=rows))
+        report = ih.Engine(hub, cfg(), {}, LOG).run(live=False)
+        s = report.summary()
+        for k in ("reads", "writes", "calls"):
+            self.assertIn(k, s)
+        self.assertEqual(s["writes"], 0)
+
+
+class TestCycleMore(unittest.TestCase):
+    """TestCycle 的续篇：写入上限、过滤与各种降级。"""
+
     def test_max_writes_per_cycle(self):
         cards = [card([[2.0, 1]], upid=f"m{i}", uuid=f"cc-m{i}") for i in range(3)]
         for c in cards:

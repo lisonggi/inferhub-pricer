@@ -268,6 +268,20 @@ class TestRun(ServerTestBase):
         self.post("/api/ask", {"slug": "cc", "uuid": "cc-sonnet", "pctOff": 10}, expect=400)
         self.post("/api/ask", {"slug": "cc", "uuid": "cc-sonnet", "pctOff": 99.95}, expect=400)
 
+    def test_manual_ask_updates_snapshot_at_once(self):
+        """手动改价后，快照里的"我的出价"要立刻变，不用等下一轮。"""
+        self.put("/api/config", {"dry_run": True})
+        self.post("/api/run", {})
+        self.wait_job()
+        before = next(r for r in self.get("/api/snapshot")["rows"] if r["uuid"] == "cc-opus")
+        self.put("/api/config", {"dry_run": False})
+        self.post("/api/ask", {"slug": "cc", "uuid": "cc-opus", "pctOff": 96.5, "force": True})
+        after = next(r for r in self.get("/api/snapshot")["rows"] if r["uuid"] == "cc-opus")
+        self.assertEqual(after["myPctOff"], 96.5)
+        self.assertEqual(after["prevPctOff"], before["myPctOff"])
+        self.assertTrue(after["written"])
+        self.put("/api/config", {"dry_run": True})
+
     def test_auto_toggle(self):
         self.assertTrue(self.post("/api/auto", {"enabled": True})["autoRun"])
         self.assertFalse(self.post("/api/auto", {"enabled": False})["autoRun"])

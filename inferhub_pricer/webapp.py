@@ -478,7 +478,9 @@ class Console:
         self.verify_key()
         with self.lock:
             t0 = time.time()
-            engine = Engine(self.get_hub(), self.cfg, self.state, self.log)
+            self._partial_ts = 0.0
+            engine = Engine(self.get_hub(), self.cfg, self.state, self.log,
+                            on_progress=lambda rows, rep: self._publish_partial(rows, rep, live))
             report = engine.run(live=live)
             payload = {
                 "ts": time.time(),
@@ -488,12 +490,35 @@ class Console:
                 "summary": report.summary(),
                 "mismatch": report.verify.get("mismatch") or [],
                 "upstreams": report.upstreams,
+                "partial": False,
             }
             self.last = payload
             if live:
                 self.save_state()
             self.bump()                  # 新快照已就绪：立刻推给前端
             return payload
+
+    def _publish_partial(self, rows: list, report, live: bool) -> None:
+        """一轮进行中：每处理完一个模型就更新快照，前端立刻能看到新的价格。
+
+        平台没有批量改价接口，写是一个一个发的；但界面不必等整轮结束才刷新。
+        更新频率限制在 0.4s 一次，避免刷屏。
+        """
+        now = time.time()
+        if now - getattr(self, "_partial_ts", 0.0) < 0.4:
+            return
+        self._partial_ts = now
+        self.last = {
+            "ts": now,
+            "mode": "live" if live else "dry",
+            "live_requested": live,
+            "rows": rows,
+            "summary": report.summary(),
+            "mismatch": [],
+            "upstreams": report.upstreams,
+            "partial": True,
+        }
+        self.bump()
 
     def start_run(self, live_requested: bool = False, force_dry: bool = False) -> dict:
         if not self.cfg.get("api_key") and not self.demo:
@@ -543,8 +568,30 @@ class Console:
                     "pct_off": pct, "ts": time.time(), "reason": "manual", "slug": slug, "uuid": uuid}
                 self.save_state()
         self.log.info(f"手动改价 {slug}/{uuid} -> pctOff {pct}" + ("（dry-run 未下发）" if dry else " 已下发"))
+        if not dry:
+            self._patch_snapshot(uuid, pct)
         self.bump()
         return {"ok": True, "applied": not dry, "pctOff": pct, "dry_run": dry}
+
+    def _patch_snapshot(self, uuid: str, pct: float) -> None:
+        """手动改价后，直接把最近那次快照里这一行改掉 —— 界面不用等下一轮刷新。"""
+        rows = list((self.last or {}).get("rows") or [])
+        for i, row in enumerate(rows):
+            if row.get("uuid") != uuid:
+                continue
+            official = row.get("official") or 0.0
+            new = dict(row)
+            new["prevPctOff"] = row.get("myPctOff")
+            new["myPctOff"] = pct
+            new["myPrice"] = round(official * (1 - pct / 100.0), 8) if official else None
+            new["targetPctOff"] = pct
+            new["targetPrice"] = new["myPrice"]
+            new["written"] = True
+            new["deltaPp"] = (round(pct - (row.get("myPctOff") or pct), 1))
+            rows[i] = new
+            if self.last is not None:
+                self.last = {**self.last, "rows": rows, "ts": time.time()}
+            return
 
     # ---------- 后台自动 ----------
     def _auto_loop(self) -> None:
