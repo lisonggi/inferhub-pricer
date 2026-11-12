@@ -6,6 +6,9 @@
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
 
 > 本项目与 InferHub 官方无关，是第三方工具。请自行评估调价风险，**先用 DRY-RUN 演练**。
+>
+> **改这个仓库之前先读 [`AGENTS.md`](AGENTS.md)**：里面是硬约定（平台字段哪些是骗人的、
+> 有效供给怎么判、提交流程、测试要求）。
 
 根据**真实市场最低价**自动调整你在 InferHub 上挂单的 `pctOff`，把"抢单"和"利润"这两件事同时做到最好。
 
