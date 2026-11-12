@@ -41,6 +41,7 @@ class Reason(str, Enum):
     HOLD_LOW_QUOTA_NO_UNDERCUT = "hold_low_quota_no_undercut"  # 快没额度了 -> 不让价
     HOLD_NO_MODEL_CAPACITY = "hold_no_model_capacity"        # 我这个模型没有能卖的账号 -> 不让价
     PARK_NO_SUPPLY = "park_no_supply"                        # 平台没挂我的单 -> 停到最低价下方一格（继续判定）
+    PROBE_SLOT = "probe_slot"                                # 还没校准我有几家 -> 下探一格做校准探测
     HOLD_WITHIN_DEADBAND = "hold_within_deadband"            # 价差太小 -> 不动（防抖）
     HOLD_AT_THRESHOLD = "hold_at_threshold"                  # 自己的折扣上限挡住了 -> 不能再便宜
     HOLD_COOLDOWN = "hold_cooldown"                          # 单模型冷却中（有目标价待下发）
@@ -80,6 +81,10 @@ class Context:
     farm_sales: int = 0                          # 我最近窗口内一共成交了多少笔
     unlisted: bool = False                       # 我比公开最低价还便宜、撮合簿里却没有我这一档
     unlisted_rounds: int = 0                     # 连续多少轮处于上面这个状态
+    slot: Optional[int] = None                   # 我在这档的家数（实测槽位；None = 还没校准）
+    slot_measured: Optional[int] = None          # 本轮刚测到的槽位（需要写回 state）
+    slot_count: int = 0                          # 撮合簿里我这一档的家数原始值
+    upstream_listed: int = 0                     # upstream 级账号数（仅展示，不能按模型用）
     supply_units: Optional[int] = None           # 这个模型一共有几个对手卖家（已剔除我）
     market_min: Optional[float] = None           # /api/market 的最低价（可含我，用于交叉校验）
     max_ask_price: Optional[float] = None        # 平台允许的最高挂单价
@@ -254,6 +259,16 @@ def decide(ctx: Context, p: dict) -> Decision:
         target_price, reason = floor * (1.0 - uc), Reason.UNDERCUT_RIVAL_HEAVY
     else:
         target_price, reason = floor, Reason.MATCH_RIVAL_BALANCED
+        # 同价时顺手做一次"槽位校准"：我还不知道我这一档有几家，而下一档有涨价空间 ——
+        # 不下探一次就永远量不出来（数多了会涨到同价对手头上，数少了永远不敢涨）。
+        # 代价只有一格 0.1pp 的一轮，换来之后每次都能算准能不能涨价。
+        if (ctx.slot is None and my_price <= floor + 0.5 * tick
+                and second is not None and second > floor + 2 * tick):
+            probe_pct = _just_cheaper(pct_of(official, floor))
+            if (probe_pct is not None and probe_pct <= hi_pct
+                    and my_pct is not None and my_pct < probe_pct - 1e-9):
+                target_price = price_of(official, probe_pct)
+                reason = Reason.PROBE_SLOT
 
     # ---- 我方额度保护：快没货了就别再让价 --------------------------------
     q = ctx.quota_remaining
@@ -347,10 +362,14 @@ def _supply_note(rival_units: int, my_units: Optional[int], over_pct: float, hea
 
     if source == "sold":
         ago = "" if last_sale_ago is None else f"{max(1, last_sale_ago // 60)} 分钟前还成交过"
-        detail = f"（{ago or '最近有成交'}，最近共 {farm_sales} 笔）"
-    else:  # estimate：证据不足 / 还在比价，不归因额度
-        detail = (f"（撮合簿里有我这一档，但最近没成交；最近我共成交 {farm_sales} 笔 —— "
-                  f"还在比价阶段，不能断定是额度问题）")
+        if my_units <= 0:
+            detail = (f"（{ago or '刚刚还在成交'}，但撮合簿里已经没有我这一档了 "
+                      f"→ 刚刚被抽干/额度用尽）")
+        else:
+            detail = f"（{ago or '最近有成交'}，最近共 {farm_sales} 笔）"
+    else:  # estimate：簿里有我，只是最近没成交（不归因额度）
+        detail = (f"（这个数来自撮合簿：平台把我这一档记成 {my_units} 家；最近没成交，"
+                  f"最近我共成交 {farm_sales} 笔 —— 还在比价阶段，不能断定是额度问题）")
         if enabled is not None and capacity is not None and enabled > capacity:
             detail = detail[:-1] + f"；本模型启用 {enabled} / 当前能接单 {capacity}）"
 

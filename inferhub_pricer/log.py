@@ -28,17 +28,29 @@ class Log:
         self.path = path
         self.verbose = verbose
         self.sink = sink
+        self.max_bytes = max_bytes
+        self._writes = 0
         self._fh = None
         if path:
             directory = os.path.dirname(os.path.abspath(path))
             if directory and not os.path.isdir(directory):
                 os.makedirs(directory, exist_ok=True)
-            try:
-                if max_bytes and os.path.isfile(path) and os.path.getsize(path) > max_bytes:
-                    os.replace(path, path + ".1")     # 只保留上一份，够复盘也不吃满磁盘
-            except OSError:
-                pass
+            self._rotate_if_needed()
             self._fh = open(path, "a", encoding="utf-8")
+
+    def _rotate_if_needed(self) -> None:
+        """日志超过上限就滚一份（进程长跑也要滚，不能只在启动时判断）。"""
+        if not (self.max_bytes and self.path and os.path.isfile(self.path)):
+            return
+        try:
+            if os.path.getsize(self.path) > self.max_bytes:
+                if self._fh:
+                    self._fh.close()
+                    self._fh = None
+                os.replace(self.path, self.path + ".1")     # 只保留上一份，够复盘也不吃满磁盘
+                self._fh = open(self.path, "a", encoding="utf-8")
+        except OSError:
+            pass
 
     # -- 内部 --
     def _emit(self, record: dict) -> None:
@@ -48,8 +60,14 @@ class Log:
             except Exception:  # noqa: BLE001  接收器坏了不能影响调价
                 pass
         if self._fh:
-            self._fh.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
-            self._fh.flush()
+            try:
+                self._fh.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+                self._fh.flush()
+            except (OSError, ValueError):
+                return
+            self._writes += 1
+            if self._writes % 200 == 0:          # 每 200 条查一次大小，避免每条都 stat
+                self._rotate_if_needed()
 
     def _say(self, text: str, stream=None) -> None:
         if self.verbose:

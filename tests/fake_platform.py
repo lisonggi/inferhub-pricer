@@ -107,11 +107,13 @@ class FakeHub:
         return copy.deepcopy(self.provider_asks_data.get(provider_id) or [])
 
     def ledger(self, page=1, page_size=100):
-        """我的成交流水（供给归因用）：最近一页。"""
+        """我的成交流水（供给归因用）：按页切片，模拟平台的 hasMore。"""
         self.calls += 1
-        rows = self.ledger_rows[:int(page_size)]
-        return {"rows": copy.deepcopy(rows), "page": int(page), "pageSize": int(page_size),
-                "hasMore": len(self.ledger_rows) > len(rows)}
+        size = int(page_size)
+        start = max(0, (int(page) - 1) * size)
+        rows = self.ledger_rows[start:start + size]
+        return {"rows": copy.deepcopy(rows), "page": int(page), "pageSize": size,
+                "hasMore": len(self.ledger_rows) > start + len(rows)}
 
     def me(self):
         return {"id": "u1", "email": "test@local", "roles": ["publisher"]}

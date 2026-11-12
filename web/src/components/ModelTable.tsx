@@ -41,22 +41,23 @@ function Off({
   )
 }
 
-/** 我的有效供给这一格的说明：数 + 判据（撮合簿里有没有我、最近有没有成交）。 */
+/** 我的有效供给这一格的说明：数 + 判据（撮合簿里我这一档 / 最近有没有成交）。 */
 function supplyTitle(r: Row): string {
   const book =
     r.myUnitsSource === "no-book"
       ? `我 0 家：我的价已经比公开最低价还便宜，但撮合簿里连我这一档都没有` +
         `（连续 ${r.unlistedRounds ?? 0} 轮）→ 平台没把我的卖单挂出去，` +
-        `这个模型我没有能接单的账号（不是价格问题）。因此不追价，只按同价维持；` +
+        `这个模型我没有能接单的账号（不是价格问题）。因此不追价，只停在最低价下方一格；` +
         `额度刷新 / 新增账号后会自动恢复比价。`
       : r.myUnitsSource === "sold"
         ? `我 ${r.myUnits ?? "—"} 家：最近成交过` +
           `（${r.lastSaleAgo == null ? "刚刚" : `${Math.max(1, Math.round((r.lastSaleAgo ?? 0) / 60))} 分钟前`}，` +
           `最近共 ${r.farmSales ?? 0} 笔）→ 供给有效`
-        : `我 ≈${r.myUnits ?? "—"} 家（估算）：撮合簿里有我这一档，但最近没成交；` +
-          `最近我共成交 ${r.farmSales ?? 0} 笔 —— 还在比价阶段，不能断定是额度问题`
-  return `${book}；参考：该模型挂着 ${r.myModelEnabled ?? "—"} 个账号、` +
-    `upstream 当前能接单 ${r.routable ?? "—"} 个、共 ${r.myUnitsTotal ?? "—"} 个账号`
+        : `我 ${r.myUnits ?? "—"} 家：撮合簿里我这一档就是这么多家（平台按模型算的真实账号数）；` +
+          `最近没成交（最近共 ${r.farmSales ?? 0} 笔）—— 还在比价阶段，不能断定是额度问题`
+  return `${book}。参考：upstream 级 ${r.myModelEnabled ?? "—"} 个账号启用、` +
+    `当前能接单 ${r.routable ?? "—"} 个、共 ${r.myUnitsTotal ?? "—"} 个账号` +
+    `（enabledProviderCount 是 upstream 级口径，21 个模型都一样，不能按模型用）`
 }
 
 /** 我的折扣 - 对手折扣：正 = 我便宜几格，负 = 我贵几格。 */
@@ -192,7 +193,6 @@ export function ModelTable({ snap, busy, dryRun, onRun, onPick }: Props) {
                             className="text-primary"
                             title={supplyTitle(r)}
                           >
-                            {r.myUnitsSource === "estimate" ? "≈" : ""}
                             {r.myUnitsSource === "no-book" ? "0（没挂出去）" : (r.myUnits ?? "—")}
                           </span>
                         </span>

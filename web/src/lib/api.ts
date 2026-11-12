@@ -77,6 +77,7 @@ export const REASON_LABEL: Record<string, string> = {
   hold_low_quota_no_undercut: "额度不足 · 不让价",
   hold_no_model_capacity: "本模型没挂出去 · 不追价",
   park_no_supply: "没挂出去 · 停在最低价下一格",
+  probe_slot: "校准我的账号数 · 下探一格",
   hold_within_deadband: "价差太小 · 不动",
   hold_at_threshold: "已达折扣上限 · 不能更便宜",
   hold_cooldown: "冷却中 · 待下发",
@@ -100,6 +101,7 @@ export function reasonTone(
   if (reason === "hold_cooldown" || reason === "hold_write_cap" ||
       reason === "hold_no_model_capacity" || reason === "park_no_supply") return "warning"
   if (reason.startsWith("undercut") || reason === "already_cheapest_raise" ||
+      reason === "probe_slot" ||
       reason.startsWith("no_competition")) return "default"
   if (reason === "match_rival_balanced" || reason === "enter_market_match_floor") return "success"
   return "secondary"

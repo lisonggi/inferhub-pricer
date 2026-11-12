@@ -92,15 +92,16 @@ class TestCycle(unittest.TestCase):
         self.assertEqual(len(report.verify["mismatch"]), 1)
 
     def test_my_supply_shown_and_not_counted_as_rival(self):
-        """我自己的账号必须在"对手供给"里被剔除，单独显示为"我的有效供给"。"""
+        """校准后：我自己的那一档要成套剔除（不当对手），并显示成我的有效供给。"""
         rows = [row(pct=80.0, enabledProviderCount=7, totalProviderCount=20)]
         hub = FakeHub(market={}, cards=[card([[2.0, 30], [3.0, 5]])], pool=pool(routable=7),
                       asks=asks(rows=rows))
-        report = ih.Engine(hub, cfg(), {}, LOG).run(live=False)
+        state = {"supply": {"slots": {"cc/m1": 7}}}          # 已校准：这档里我有 7 家
+        report = ih.Engine(hub, cfg(), state, LOG).run(live=False)
         r = report.rows[0]
         self.assertAlmostEqual(r.my_price, 2.0, places=6)      # 我就在最低价那一档
-        self.assertEqual(r.my_units, 7)                        # 我的有效供给
-        self.assertEqual(r.my_model_enabled, 7)                # 该模型上我挂着的账号
+        self.assertEqual(r.my_units, 7)                        # 我的有效供给（实测槽位）
+        self.assertEqual(r.my_model_enabled, 7)                # upstream 级口径（仅参考）
         self.assertEqual(r.routable, 7)
         self.assertEqual(r.my_units_total, 20)
         self.assertEqual(r.rival_units, 23)                    # 30 - 我自己的 7
@@ -109,11 +110,10 @@ class TestCycle(unittest.TestCase):
         self.assertEqual(r.row()["rivalUnits"], 23)
         self.assertAlmostEqual(r.row()["rivalOver"], 23 / 7, places=2)
 
-    def test_effective_supply_is_per_model(self):
-        """有效供给 = min(该模型上我启用且没被套餐挡的账号, 该 upstream 当前能接单的账号)。
+    def test_effective_supply_comes_from_the_book(self):
+        """有效供给 = 撮合簿里我这一档的家数（首轮用能接单数封顶），不是 upstream 的 175。
 
-        同一个账号可能 cbcn/glm-5.3 有额度、cbcn/xxx 就被套餐挡住 —— 所以不能拿
-        upstream 的账号总数当供给（这里 20 个），也不能拿 175 那种"挂着但没额度"的数。
+        `enabledProviderCount` 实测是 upstream 级的（21 个模型全是 175），不能按模型用。
         """
         rows = [row(pct=80.0, enabledProviderCount=7, planBlockedProviderCount=2,
                     totalProviderCount=20)]
@@ -121,38 +121,134 @@ class TestCycle(unittest.TestCase):
                       asks=asks(rows=rows))
         report = ih.Engine(hub, cfg(), {}, LOG).run(live=False)
         r = report.rows[0]
-        self.assertEqual(r.my_model_enabled, 5)                # 7 - 2 被套餐挡住
-        self.assertEqual(r.my_units, 3)                        # min(5, 当前能接单 3)
+        self.assertEqual(r.my_model_enabled, 5)                # upstream 级 7 - 2（仅参考）
+        self.assertEqual(r.my_units, 3)                        # min(簿里 30, 能接单 3)
         self.assertEqual(r.my_units_total, 20)                 # upstream 账号总数（仅展示）
         self.assertEqual(r.routable, 3)
-        self.assertEqual(r.rival_units, 25)                    # 30 - 我挂着的 5
+        # 还没校准 -> 至少要留 1 家（可能是别人），绝不能把整档剔光
+        self.assertEqual(r.rival_units, 29)
+
+    def test_probe_then_raise_when_tier_is_mine(self):
+        """同价时下探一格做校准 -> 量出整档都是我 -> 下一轮涨价贴到下一档下方（利润最大化）。"""
+        rows = [row(pct=80.0)]                                 # 我 2.0
+        hub = FakeHub(market={}, cards=[card([[2.0, 6], [3.0, 50]])], pool=pool(routable=26),
+                      asks=asks(rows=rows))
+        state: dict = {}
+        r1 = ih.Engine(hub, cfg(), state, LOG).run(live=True)
+        self.assertEqual(r1.rows[0].reason, ih.Reason.PROBE_SLOT.value)   # 先下探一格
+        # 平台把新价挂出来了，一共 6 家 -> 这就是我的槽位
+        rows[0]["pctOff"] = 80.1
+        rows[0]["askInputPerMtok"] = f"{10.0 * (1 - 0.801):.6f}"
+        hub.cards_data = [card([[1.99, 6], [3.0, 50]])]
+        r2 = ih.Engine(hub, cfg(), state, LOG).run(live=True)
+        self.assertEqual(state["supply"]["slots"]["cc/m1"], 6)
+        self.assertEqual(r2.rows[0].reason, ih.Reason.ALREADY_CHEAPEST_RAISE.value)
+        self.assertGreater(r2.rows[0].target_price or 0, 1.99)
+
+    def test_shares_price_with_competitor_never_raises_above_them(self):
+        """关键回归：别人也挂在我的价位上时，绝不能把整档剔光再涨到他头上。
+
+        这正是"我用 upstream 的 175 当剔除数"会犯的错：剔光整档 -> floor 被抬到下一档
+        -> '我已最便宜' -> 涨价 -> 比同价对手贵，白丢单。
+        """
+        # 我这档 20 家（我 12 + 别人 8），下一档 3.0
+        rows = [row(pct=80.0, enabledProviderCount=175, totalProviderCount=175)]
+        state = {"supply": {"slots": {"cc/m1": 12}}}          # 已校准：我在这一档 12 家
+        hub = FakeHub(market={}, cards=[card([[2.0, 20], [3.0, 5]])], pool=pool(routable=26),
+                      asks=asks(rows=rows))
+        report = ih.Engine(hub, cfg(), state, LOG).run(live=False)
+        r = report.rows[0]
+        self.assertEqual(r.my_units, 12)
+        self.assertEqual(r.rival_units, 8)                    # 20 - 我 12 = 8 个真对手
+        self.assertAlmostEqual(r.floor, 2.0, places=6)        # 最低价还是 2.0，没被剔光
+        self.assertNotEqual(r.reason, ih.Reason.ALREADY_CHEAPEST_RAISE.value)
+
+    def test_calibrates_slot_after_unique_write(self):
+        """写一个"只有我能占"的价 -> 下一轮簿里出现它 -> 把槽位校准出来（之后不再猜）。"""
+        rows = [row(pct=80.0)]                                # 我 2.0，簿里最低 3.0
+        hub = FakeHub(market={}, cards=[card([[3.0, 5]])], pool=pool(routable=26),
+                      asks=asks(rows=rows))
+        state: dict = {}
+        ih.Engine(hub, cfg(), state, LOG).run(live=True)       # 涨到"最低价下方一格"
+        ih.Engine(hub, cfg(), state, LOG).run(live=True)
+        probe = state["supply"]["probe"]["cc/m1"]
+        self.assertTrue(probe["unique"])
+        self.assertNotIn("cc/m1", state["supply"].get("slots") or {})
+        # 额度回来了：平台把这一档挂出来了，一共 4 家
+        rows[0]["pctOff"] = round(100 * (1 - probe["price"] / 10.0), 1)
+        rows[0]["askInputPerMtok"] = f"{probe['price']:.6f}"
+        hub.cards_data = [card([[round(probe["price"], 4), 4], [3.0, 5]])]
+        report = ih.Engine(hub, cfg(), state, LOG).run(live=True)
+        self.assertEqual(state["supply"]["slots"]["cc/m1"], 4)   # 校准成 4
+        self.assertEqual(report.rows[0].my_units, 4)
+
+    def test_zero_price_counts_as_unlisted(self):
+        """ask=0（还没定价）不能当成"我最便宜"去主动上架。"""
+        rows = [row(pct=50.0, askInputPerMtok="0.00000000")]
+        hub = FakeHub(market={}, cards=[card([[2.0, 5]])], pool=pool(routable=26),
+                      asks=asks(rows=rows))
+        report = ih.Engine(hub, cfg(), {}, LOG).run(live=False)
+        r = report.rows[0]
+        self.assertEqual(r.action, "skip")
+        self.assertEqual(r.reason, ih.Reason.SKIP_NOT_LISTED.value)
+        self.assertEqual(hub.writes, [])
+
+    def test_ledger_pages_until_known(self):
+        """成交流水按水位往前翻页，不能每轮只看最近一页（会漏掉大量成交）。"""
+        rows = [ledger_row("cc/m2", 20 + i * 0.05) for i in range(250)]
+        hub = FakeHub(cards=[card([[2.0, 9]])], asks=asks(rows=[row(pct=80.0)]), ledger=rows)
+        eng = ih.Engine(hub, cfg(), {}, LOG)
+        first = eng._refresh_sales()
+        self.assertGreater(first["farm"], 200, "翻了 3 页，应该看到 250 笔里的绝大多数")
+        self.assertLessEqual(hub.calls, ih.engine.LEDGER_MAX_PAGES)
+        # 第二轮：已经在手头的旧数据不该再重复拉
+        calls_before = hub.calls
+        eng._refresh_sales()
+        self.assertLessEqual(hub.calls - calls_before, ih.engine.LEDGER_MAX_PAGES)
+
+    def test_log_rotation_while_running(self):
+        """长跑也要滚日志（不能只在进程启动时判断一次）。"""
+        import tempfile
+        from pathlib import Path
+        tmp = Path(tempfile.mkdtemp(prefix="ih_log_")) / "a.jsonl"
+        log = ih.Log(str(tmp), verbose=False, max_bytes=2000)
+        for i in range(300):
+            log.info(f"第 {i} 条日志 —— 凑字数凑字数凑字数")
+        log.close()
+        self.assertTrue(tmp.with_suffix(".jsonl.1").exists() or Path(str(tmp) + ".1").exists())
+        self.assertLess(tmp.stat().st_size, 200 * 2000)
+
+    def test_book_supply_measured_from_own_tier(self):
+        """簿里我这一档有 12 家 -> 我的有效供给就是 12（不是 upstream 的 175）。"""
+        rows = [row(pct=80.0, enabledProviderCount=175, totalProviderCount=175)]
+        hub = FakeHub(market={}, cards=[card([[2.0, 12], [3.0, 513]])], pool=pool(routable=26),
+                      asks=asks(rows=rows))
+        report = ih.Engine(hub, cfg(), {}, LOG).run(live=False)
+        self.assertEqual(report.rows[0].my_units, 12)
 
     def test_only_me_means_no_competition(self):
-        """整档都是我自己的账号 -> 没有对手 -> 不动（不能自己跟自己竞价）。"""
+        """整档都是我自己的账号（已校准）-> 没有对手 -> 不动（不能自己跟自己竞价）。"""
         rows = [row(pct=80.0, enabledProviderCount=7)]
         hub = FakeHub(market={}, cards=[card([[2.0, 7]])], pool=pool(), asks=asks(rows=rows))
-        report = ih.Engine(hub, cfg(), {}, LOG).run(live=False)
+        state = {"supply": {"slots": {"cc/m1": 7}}}
+        report = ih.Engine(hub, cfg(), state, LOG).run(live=False)
         r = report.rows[0]
         self.assertIsNone(r.floor)
         self.assertEqual(r.rival_units, 0)
-        self.assertEqual(r.my_units, 3)                        # min(本模型 7, 能接单 3)
+        self.assertEqual(r.my_units, 7)                        # 实测槽位
         self.assertEqual(r.my_model_enabled, 7)
         self.assertEqual(r.action, "hold")
         self.assertEqual(r.reason, ih.Reason.HOLD_NO_COMPETITION.value)
 
-    def test_disabled_model_not_counted_as_rival(self):
-        """enabled=false（我没在卖）-> 我不参与剔除，但这一行本来也会被跳过。"""
-        rows = [row(pct=80.0, enabled=False, enabledProviderCount=0)]
-        hub = FakeHub(market={}, cards=[card([[2.0, 3]])], pool=pool(), asks=asks(rows=rows))
-        report = ih.Engine(hub, cfg(), {}, LOG).run(live=False)
-        self.assertEqual(report.rows, [])
-
     def test_cooldown_blocks_second_write(self):
-        hub = FakeHub(market={}, cards=[card([[2.0, 1]])], pool=pool(), asks=asks(rows=[row()]))
-        c = cfg(cooldown_seconds_per_model=300)
+        # 注意：这里故意用"写进去读不回来"的假平台 + 关掉回读校验（回读不一致会主动解冷却重试，
+        # 那是另一个测试的事），这样才能单独验证冷却本身。
+        hub = FakeHub(market={}, cards=[card([[1.5, 50]])], pool=pool(), asks=asks(rows=[row()]))
+        c = cfg(cooldown_seconds_per_model=300, verify_writes=False)
         state: dict = {}
         ih.Engine(hub, c, state, LOG).run(live=True)
         first = len(hub.writes)
+        self.assertEqual(first, 1)
         report = ih.Engine(hub, c, state, LOG).run(live=True)
         self.assertEqual(len(hub.writes), first)
         r = report.rows[0]
@@ -160,6 +256,27 @@ class TestCycle(unittest.TestCase):
         self.assertEqual(r.reason, "hold_cooldown")
         self.assertIn("冷却", r.note)
         self.assertIsNotNone(r.target_pct_off, "冷却中的行也要显示待下发的目标")
+
+    def test_verify_mismatch_triggers_retry(self):
+        """平台没收下改价（回读不一致）-> 清掉冷却，下一轮立刻重试，并记下来。"""
+        hub = FakeHub(market={}, cards=[card([[1.5, 50]])], pool=pool(), asks=asks(rows=[row()]))
+        c = cfg(cooldown_seconds_per_model=300)
+        state: dict = {}
+        r1 = ih.Engine(hub, c, state, LOG).run(live=True)
+        self.assertTrue(r1.rows[0].written)
+        self.assertEqual(len(r1.verify["mismatch"]), 1)        # 假平台没真的收下
+        self.assertIn("verify_fail", state["models"]["cc/m1"])
+        self.assertEqual(state["models"]["cc/m1"]["ts"], 0)     # 冷却被主动清掉
+        r2 = ih.Engine(hub, c, state, LOG).run(live=True)
+        self.assertEqual(len(hub.writes), 2, "回读不一致后必须立刻重试，不能被冷却挡住")
+        self.assertTrue(r2.rows[0].written)
+
+    def test_disabled_model_not_counted_as_rival(self):
+        """enabled=false（我没在卖）-> 我不参与剔除，但这一行本来也会被跳过。"""
+        rows = [row(pct=80.0, enabled=False, enabledProviderCount=0)]
+        hub = FakeHub(market={}, cards=[card([[2.0, 3]])], pool=pool(), asks=asks(rows=rows))
+        report = ih.Engine(hub, cfg(), {}, LOG).run(live=False)
+        self.assertEqual(report.rows, [])
 
     def test_write_cap_marks_pending_target(self):
         cards = [card([[2.0, 1]], upid=f"m{i}", uuid=f"cc-m{i}") for i in range(3)]
@@ -288,12 +405,14 @@ class TestCycleMore(unittest.TestCase):
         ih.Engine(hub, cfg(), {}, LOG).run(live=False)
         self.assertEqual(queried, ["cc"])
 
-    def test_skips_upstream_without_capacity(self):
+    def test_no_capacity_upstream_is_diagnosed_but_not_written(self):
+        """账号全被抽干时：不下发任何改价，但**行照常出来**（否则界面变空表像坏了）。"""
         hub = FakeHub(market={}, cards=[card([[2.0, 1]])], pool=pool(routable=0),
                       asks=asks(rows=[row()]))
-        report = ih.Engine(hub, cfg(), {}, LOG).run(live=False)
-        self.assertEqual(report.examined, 0)
+        report = ih.Engine(hub, cfg(), {}, LOG).run(live=True)
         self.assertEqual(hub.writes, [])
+        self.assertEqual(report.examined, 1)
+        self.assertFalse(report.rows[0].written)
 
     def test_survives_market_failure(self):
         hub = FakeHub(market={}, cards=[card([[2.0, 1]])], pool=pool(), asks=asks(rows=[row()]))

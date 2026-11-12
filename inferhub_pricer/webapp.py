@@ -561,7 +561,32 @@ class Console:
             raise RuntimeError("pctOff 必须是数字") from None
         if not (PCT_MIN <= pct <= PCT_MAX):
             raise RuntimeError(f"pctOff 必须在 {PCT_MIN} ~ {PCT_MAX} 之间")
-        dry = bool(self.cfg.get("dry_run", True)) and not force
+        # 手动改价也要守你自己的护栏（除非显式 force）：区间 + 绝对底价
+        row = next((r for r in ((self.last or {}).get("rows") or [])
+                    if r.get("uuid") == uuid and r.get("slug") == slug), None) or {}
+        p = resolve(self.cfg, row.get("model") or f"{slug}/{uuid}")
+        lo = max(PCT_MIN, float(p["min_pct_off"]))
+        hi = min(PCT_MAX, float(p["max_pct_off"]))
+        forced = bool(force)
+        if not (lo <= pct <= hi):
+            if not forced:
+                raise RuntimeError(
+                    f"pctOff {pct} 超出你配置的范围 {lo} ~ {hi}"
+                    f"（min_pct_off / max_pct_off）；确实要越过请打开强制开关")
+            self.log.warn(f"手动改价越过配置区间：pctOff {pct} 不在 {lo} ~ {hi} 内（强制下发）")
+        official = row.get("official")
+        if official:
+            hard_min = max(float(official) * float(p["min_price_pct_of_official"]) / 100.0,
+                           float(p.get("min_price_abs") or 0.0))
+            if hard_min > 0:
+                floor_pct = min(PCT_MAX, 100.0 * (1.0 - hard_min / float(official)))
+                if pct > floor_pct + 1e-9:
+                    if not forced:
+                        raise RuntimeError(
+                            f"pctOff {pct} 会跌破你的绝对底价（官方价的 "
+                            f"{float(p['min_price_pct_of_official']):.2f}%），最多 {floor_pct:.1f}")
+                    self.log.warn(f"手动改价跌破绝对底价：pctOff {pct} > {floor_pct:.1f}（强制下发）")
+        dry = bool(self.cfg.get("dry_run", True)) and not forced
         if not dry:
             self.get_hub().set_ask(slug, uuid, pct)
             with self.lock:

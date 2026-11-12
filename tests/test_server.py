@@ -282,6 +282,17 @@ class TestRun(ServerTestBase):
         self.assertTrue(after["written"])
         self.put("/api/config", {"dry_run": True})
 
+    def test_manual_ask_respects_policy_bounds(self):
+        """手动改价也要守你自己的 max_pct_off（否则一次手滑就把价格打到地板）。"""
+        self.put("/api/config", {"dry_run": True})
+        out = self.post("/api/ask", {"slug": "cc", "uuid": "cc-opus", "pctOff": 99.5}, expect=400)
+        self.assertIn("超出", out["error"])
+        # 显式强制才允许越过，并且要能真的下发（这里打到假平台）
+        out = self.post("/api/ask", {"slug": "cc", "uuid": "cc-opus", "pctOff": 99.5,
+                                     "force": True})
+        self.assertTrue(out["applied"])
+        self.assertIn(99.5, [w[2] for w in (self.plat.write_log or [])])
+
     def test_auto_toggle(self):
         self.assertTrue(self.post("/api/auto", {"enabled": True})["autoRun"])
         self.assertFalse(self.post("/api/auto", {"enabled": False})["autoRun"])

@@ -35,7 +35,7 @@ class TestSupplySourceNotes(unittest.TestCase):
     def test_estimate_does_not_blame_quota(self):
         d = decide(ctx(comp_prices=(2.0,), rival_units=50, my_units=50, farm_sales=321,
                        my_units_source="estimate"), P(max_step_pp=50.0))
-        self.assertIn("撮合簿里有我这一档", d.note)
+        self.assertIn("撮合簿", d.note)
         self.assertIn("不能断定是额度问题", d.note)
 
     def test_no_book_says_supply_not_price(self):

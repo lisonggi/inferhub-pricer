@@ -158,6 +158,29 @@ class DemoHub:
                 "roles": ["consumer", "publisher"],
                 "balances": {"publisher_earnings": "0.000000"}}
 
+    def ledger(self, page: int = 1, page_size: int = 100) -> dict:
+        """假成交流水：让 DEMO 里也能看到"最近有成交 -> 供给有效"的判定。"""
+        self.calls += 1
+        if page > 1:
+            return {"rows": [], "page": page, "pageSize": page_size, "hasMore": False}
+        from datetime import datetime, timedelta, timezone
+        now = datetime.now(timezone.utc)
+        rows = []
+        for i, m in enumerate(DEMO_MODELS):
+            if i % 2:                       # 一半模型"最近有成交"，另一半没有
+                continue
+            for k in range(3):
+                rows.append({
+                    "id": f"{m['upid']}-{k}", "direction": "credit",
+                    "amount_usdc": "0.0001", "reason": "usage",
+                    "model": f"{m['slug']}/{m['upid']}", "prompt_tokens": 100,
+                    "completion_tokens": 10, "cached_tokens": 0,
+                    "created_at": (now - timedelta(seconds=20 * (k + 1)))
+                    .isoformat().replace("+00:00", "+00"),
+                })
+        rows.sort(key=lambda r: r["created_at"], reverse=True)
+        return {"rows": rows, "page": 1, "pageSize": page_size, "hasMore": False}
+
     def pricing_config(self) -> dict:
         return {"maxAskPctOfOfficial": 0.5, "platformFeePct": 20.0}
 
