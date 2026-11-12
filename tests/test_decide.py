@@ -30,28 +30,29 @@ def ctx(**kw) -> Context:
 
 
 class TestSupplySourceNotes(unittest.TestCase):
-    """说明文字必须写清「这个供给数是怎么来的」，以及是价格问题还是额度问题。"""
+    """说明文字必须写清「这个供给数是怎么来的」，以及是价格问题还是没货。"""
 
     def test_estimate_does_not_blame_quota(self):
-        d = decide(ctx(comp_prices=(2.0,), rival_units=50, my_units=50,
-                       my_units_source="estimate", swept_accounts=6, alive_accounts=0),
-                   P(max_step_pp=50.0))
-        self.assertIn("估算", d.note)
+        d = decide(ctx(comp_prices=(2.0,), rival_units=50, my_units=50, farm_sales=321,
+                       my_units_source="estimate"), P(max_step_pp=50.0))
+        self.assertIn("撮合簿里有我这一档", d.note)
         self.assertIn("不能断定是额度问题", d.note)
 
-    def test_no_quota_says_quota_not_price(self):
+    def test_no_book_says_supply_not_price(self):
         d = decide(ctx(comp_prices=(2.0,), rival_units=50, my_units=0,
-                       my_units_source="sweep-no-quota", swept_accounts=21),
+                       my_units_source="no-book", unlisted=True, unlisted_rounds=3),
                    P(max_step_pp=50.0))
-        self.assertEqual(d.reason, Reason.HOLD_NO_MODEL_CAPACITY)
-        self.assertIn("额度问题（不是价格问题）", d.note)
+        self.assertEqual(d.reason, Reason.MATCH_RIVAL_BALANCED)   # 不追价，维持同价
+        self.assertIn("撮合簿", d.note)
+        self.assertIn("不是价格问题", d.note)
+        self.assertEqual(d.my_units, 0)
 
-    def test_sweep_note_shows_evidence(self):
+    def test_sold_note_shows_recent_sales(self):
         d = decide(ctx(comp_prices=(2.0,), rival_units=50, my_units=20,
-                       my_units_source="sweep", swept_accounts=21, alive_accounts=5),
+                       my_units_source="sold", last_sale_ago=120, farm_sales=88),
                    P(max_step_pp=50.0))
-        self.assertIn("巡场 21 个账号", d.note)
-        self.assertIn("5 个真成交过", d.note)
+        self.assertIn("2 分钟前还成交过", d.note)
+        self.assertIn("88 笔", d.note)
 
 
 class TestNoCompetition(unittest.TestCase):

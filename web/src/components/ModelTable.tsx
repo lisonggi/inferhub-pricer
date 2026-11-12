@@ -41,19 +41,21 @@ function Off({
   )
 }
 
-/** 我的有效供给这一格的说明：这里既有数，也有来源（是巡场实证还是估算）。 */
+/** 我的有效供给这一格的说明：数 + 判据（撮合簿里有没有我、最近有没有成交）。 */
 function supplyTitle(r: Row): string {
-  const base =
-    r.myUnitsSource === "sweep-no-quota"
-      ? `我 0 家：我已是最便宜仍连续 ${r.cheapRounds ?? 0} 轮零成交，` +
-        `巡场 ${r.sweptAccounts ?? 0} 个账号在这个模型上一个都没卖出去，而别人在卖 ` +
-        `→ 判定是额度问题（不是价格问题）`
-      : r.myUnitsSource === "sweep"
-        ? `我 ${r.myUnits ?? "—"} 家：巡场 ${r.sweptAccounts ?? 0} 个账号，` +
-          `其中 ${r.aliveAccounts ?? 0} 个在这个模型上真成交过，按比例外推`
-        : `我 ≈${r.myUnits ?? "—"} 家（估算）：巡场 ${r.sweptAccounts ?? 0} 个账号证据还不够` +
-          `（其中 ${r.aliveAccounts ?? 0} 个成交过），价格也可能还没到位 —— 不能断定是额度问题`
-  return `${base}；供参考：该模型挂着 ${r.myModelEnabled ?? "—"} 个账号、` +
+  const book =
+    r.myUnitsSource === "no-book"
+      ? `我 0 家：我的价已经比公开最低价还便宜，但撮合簿里连我这一档都没有` +
+        `（连续 ${r.unlistedRounds ?? 0} 轮）→ 平台没把我的卖单挂出去，` +
+        `这个模型我没有能接单的账号（不是价格问题）。因此不追价，只按同价维持；` +
+        `额度刷新 / 新增账号后会自动恢复比价。`
+      : r.myUnitsSource === "sold"
+        ? `我 ${r.myUnits ?? "—"} 家：最近成交过` +
+          `（${r.lastSaleAgo == null ? "刚刚" : `${Math.max(1, Math.round((r.lastSaleAgo ?? 0) / 60))} 分钟前`}，` +
+          `最近共 ${r.farmSales ?? 0} 笔）→ 供给有效`
+        : `我 ≈${r.myUnits ?? "—"} 家（估算）：撮合簿里有我这一档，但最近没成交；` +
+          `最近我共成交 ${r.farmSales ?? 0} 笔 —— 还在比价阶段，不能断定是额度问题`
+  return `${book}；参考：该模型挂着 ${r.myModelEnabled ?? "—"} 个账号、` +
     `upstream 当前能接单 ${r.routable ?? "—"} 个、共 ${r.myUnitsTotal ?? "—"} 个账号`
 }
 
@@ -191,7 +193,7 @@ export function ModelTable({ snap, busy, dryRun, onRun, onPick }: Props) {
                             title={supplyTitle(r)}
                           >
                             {r.myUnitsSource === "estimate" ? "≈" : ""}
-                            {r.myUnitsSource === "sweep-no-quota" ? "0（无额度）" : (r.myUnits ?? "—")}
+                            {r.myUnitsSource === "no-book" ? "0（没挂出去）" : (r.myUnits ?? "—")}
                           </span>
                         </span>
                         <span className="tabular text-[10px] text-muted-foreground">

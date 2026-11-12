@@ -51,16 +51,18 @@ export interface Row {
   rivalUnits: number | null
   depth: number | null
   supply: number | null
-  /** 我这个模型的有效供给：真能卖这个模型的账号数（靠巡场实证，不是账号总数） */
+  /** 我这个模型的有效供给：真能卖这个模型的账号数（不看累计计数，看撮合簿 + 成交流水） */
   myUnits: number | null
-  /** 供给是怎么算出来的：sweep=巡场实证 / sweep-no-quota=判定没额度 / estimate=估算 */
-  myUnitsSource: "sweep" | "sweep-no-quota" | "estimate" | null
-  /** 巡场抽查到的账号数 */
-  sweptAccounts: number | null
-  /** 其中在这个模型上真成交过的账号数 */
-  aliveAccounts: number | null
-  /** 连续多少轮「我已是最便宜」仍零成交（区分价格问题 / 额度问题的计数器） */
-  cheapRounds: number | null
+  /** 供给是怎么判出来的：sold=最近真成交 / no-book=平台没挂我的单 / estimate=还在比价 */
+  myUnitsSource: "sold" | "no-book" | "estimate" | null
+  /** 这个模型上一次成交是多少秒前（null = 最近没成交） */
+  lastSaleAgo: number | null
+  /** 我最近窗口内一共成交了多少笔（证明号池在出货） */
+  farmSales: number | null
+  /** 我比公开最低价还便宜、撮合簿里却没有我这一档（= 平台没挂我的卖单） */
+  unlisted: boolean | null
+  /** 连续多少轮处于上面那个状态 */
+  unlistedRounds: number | null
   /** 该模型上我挂着的账号数（upstream 级口径，仅供参考） */
   myModelEnabled: number | null
   myUnitsTotal: number | null

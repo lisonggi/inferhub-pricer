@@ -116,9 +116,6 @@ SPECS: Tuple[Spec, ...] = (
     Spec("max_requests_per_minute", 25, INT, "advanced", "请求限速",
          "平台硬上限 30 次/分钟（与 MCP 共享），留点余量", minimum=5, maximum=30, step=1,
          suffix="次/分"),
-    Spec("supply_sweep_per_round", 8, INT, "advanced", "每轮巡场账号数",
-         "每轮抽查几个账号，看它们在每个模型上到底有没有成交（=额度能不能用在该模型上）。"
-         "0 = 关闭巡场（退回按落单账号数估算）", minimum=0, maximum=40, step=1, suffix="个"),
     Spec("price_basis", "input", SELECT, "advanced", "决策依据价格",
          "平台 pctOff 同时决定 in/out，这里选按哪个价比较",
          options=_opt(("input", "input（推荐）"), ("output", "output"),

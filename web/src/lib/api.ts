@@ -75,7 +75,7 @@ export const REASON_LABEL: Record<string, string> = {
   enter_market_match_floor: "新上架 · 同价",
   hold_suspicious_floor: "疑似砸价 · 不跟",
   hold_low_quota_no_undercut: "额度不足 · 不让价",
-  hold_no_model_capacity: "本模型无额度 · 不让价",
+  hold_no_model_capacity: "本模型没挂出去 · 不追价",
   hold_within_deadband: "价差太小 · 不动",
   hold_at_threshold: "已达折扣上限 · 不能更便宜",
   hold_cooldown: "冷却中 · 待下发",

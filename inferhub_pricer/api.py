@@ -7,6 +7,7 @@
     GET  /publisher/pool                             我的账号池健康度 / 剩余额度
     GET  /publisher/upstreams/{slug}/asks            我自己的报价（pctOff）/ 平台上限
     PUT  /publisher/upstreams/{slug}/asks/{modelId}  改报价（只接受 pctOff）
+    GET  /publisher/earnings/ledger                  我的成交流水（按模型）—— 唯一能证明"我现在真卖得掉"的证据
     GET  /me                                         账号信息
 
 推理域名 https://api.inferhub.dev 单独一个 surface，只用来读免鉴权的 /v1/models。
@@ -144,6 +145,16 @@ class Hub:
     def providers(self, page: int = 1, page_size: int = 100) -> dict:
         """我的账号列表（分页）：/publisher/providers。"""
         return self.request("GET", f"/publisher/providers?page={page}&pageSize={page_size}") or {}
+
+    def ledger(self, page: int = 1, page_size: int = 100) -> dict:
+        """我的成交流水：/publisher/earnings/ledger（平台最多给 100 行/页）。
+
+        每行有 `model` + `created_at` —— 这是**唯一**能证明"这笔单真的是我出的、
+        而且这个模型我现在卖得掉"的证据。累计的 totalTokenRequests 是历史值，
+        卖过 ≠ 现在有额度，不能当有效供给。
+        """
+        return self.request("GET",
+                            f"/publisher/earnings/ledger?page={page}&pageSize={page_size}") or {}
 
     def set_ask(self, slug: str, model_uuid: str, pct_off: float) -> bool:
         self.request("PUT", f"/publisher/upstreams/{slug}/asks/{model_uuid}",
