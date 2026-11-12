@@ -425,5 +425,53 @@ class TestStaticAndSSE(ServerTestBase):
         self.assertEqual(tail["lines"], [])
 
 
+class TestDemoIsolation(unittest.TestCase):
+    """--demo 绝不能动真实数据：config.json / state.json 都不许写。"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="ih_demo_"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _cfg(self):
+        p = self.tmp / "config.json"
+        p.write_text(json.dumps({
+            "api_key": "sk-airo-realkey-not-to-be-touched",
+            "dry_run": False, "auto_run": False,
+            "log_file": str(self.tmp / "log.jsonl"),
+            "state_file": str(self.tmp / "state.json"),
+        }), encoding="utf-8")
+        return p
+
+    def test_demo_does_not_write_config(self):
+        p = self._cfg()
+        before = p.read_bytes()
+        c = srv.Console(p, demo=True, persist=False)
+        c.update_cfg({"undercut_pct": 0.7})
+        self.assertEqual(c.cfg["undercut_pct"], 0.7)          # 内存里生效
+        self.assertEqual(p.read_bytes(), before, "DEMO 模式把真实 config.json 覆盖了")
+
+    def test_demo_does_not_write_state(self):
+        p = self._cfg()
+        c = srv.Console(p, demo=True, persist=False)
+        c.state.setdefault("models", {})["x/y"] = {"pct_off": 1}
+        c.save_state()
+        self.assertFalse((self.tmp / "state.json").exists(), "DEMO 模式写了 state.json")
+
+    def test_demo_does_not_create_config(self):
+        p = self.tmp / "config.json"
+        srv.Console(p, demo=True, persist=False)
+        self.assertFalse(p.exists(), "DEMO 模式凭空创建了 config.json")
+
+    def test_real_key_leaves_demo_and_persists(self):
+        p = self._cfg()
+        c = srv.Console(p, demo=True, persist=False)
+        c.update_cfg({"api_key": "sk-airo-newkey-1234"})
+        self.assertFalse(c.demo)
+        self.assertTrue(c.persist)
+        self.assertIn("sk-airo-newkey-1234", p.read_text(encoding="utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

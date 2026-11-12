@@ -254,7 +254,7 @@ docker run -d --name ih-pricer -p 8787:8787 \
 ## 八、测试
 
 ```bash
-python -m unittest discover -s tests -t .      # 148 个测试
+python -m unittest discover -s tests -t .      # 152 个测试
 python -m inferhub_pricer.cli --selftest       # 决策分支离线自检
 ```
 
@@ -302,7 +302,7 @@ git tag v2.0.0 && git push origin v2.0.0
 │   ├── cli.py                # 命令行
 │   └── __about__.py          # 版本号（单一真源）
 ├── web/                      # React + Vite + Tailwind 前端
-├── tests/                    # 148 个测试 + fake_platform.py（闭环仿真）
+├── tests/                    # 152 个测试 + fake_platform.py（闭环仿真）
 ├── docs/                     # 平台 API 规范（openapi）
 ├── .github/workflows/        # CI / Release
 ├── Dockerfile

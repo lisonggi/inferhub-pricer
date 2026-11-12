@@ -291,8 +291,10 @@ class PublicMarket:
 # 控制台状态（配置 / 状态 / 任务 / 日志）
 # ---------------------------------------------------------------------------
 class Console:
-    def __init__(self, config_path: Path):
+    def __init__(self, config_path: Path, demo: bool = False, persist: bool = True):
         self.config_path = config_path
+        self.demo = demo                         # 假市场 / 免真实 key
+        self.persist = persist                   # False = 只活内存（--demo 用），绝不碰真实配置和状态
         self.lock = threading.Lock()             # 串行化一轮（同一时刻只跑一轮）
         self._job_lock = threading.Lock()
         self.cfg = self._load_cfg()
@@ -307,7 +309,6 @@ class Console:
         self.job: dict = {"state": "idle", "startedAt": None, "finishedAt": None,
                           "live": False, "error": None}
         self.hub = None
-        self.demo = False
         self._hub_sig = None
         self._verify: tuple[float, dict] | None = None
         self.public = PublicMarket(mine=self._my_positions)
@@ -318,13 +319,16 @@ class Console:
 
     # ---------- 配置 / 状态 ----------
     def _load_cfg(self) -> dict:
-        if not self.config_path.is_file():
+        if self.config_path.is_file():
+            text = self.config_path.read_text(encoding="utf-8") or "{}"
+        else:
             example = next((p for p in (PROJECT_ROOT / "config.example.json",
                                         DATA_DIR / "config.example.json") if p.is_file()), None)
-            self.config_path.write_text(
-                example.read_text(encoding="utf-8") if example else "{}", encoding="utf-8")
+            text = example.read_text(encoding="utf-8") if example else "{}"
+            if self.persist:
+                self.config_path.write_text(text, encoding="utf-8")   # 首次启动才落盘
         try:
-            cfg = json.loads(self.config_path.read_text(encoding="utf-8") or "{}")
+            cfg = json.loads(text)
         except json.JSONDecodeError as e:
             raise SystemExit(f"config.json 不是合法 JSON: {e}")
         cfg["api_key"] = cfg.get("api_key") or os.environ.get("INFERHUB_API_KEY") or ""
@@ -349,6 +353,7 @@ class Console:
         self.cfg.update(result.applied)
         if result.applied.get("api_key"):
             self.demo = False                 # 一旦填入真实 key 就退出 DEMO
+            self.persist = True               # 真实账号的配置该落盘了
             self.hub = None
             self._hub_sig = None
             self._verify = None
@@ -359,6 +364,8 @@ class Console:
         return {"applied": result.applied, "rejected": result.rejected, "config": self.public_cfg()}
 
     def _write_cfg(self) -> None:
+        if not self.persist:
+            return                           # DEMO 只在内存里改参数，绝不覆盖真实 config.json
         disk = {k: v for k, v in self.cfg.items() if not k.startswith("_")}
         if not disk.get("api_key"):
             disk.pop("api_key", None)
@@ -368,6 +375,8 @@ class Console:
             self.log.warn(f"保存 config 失败: {e}")
 
     def save_state(self) -> None:
+        if not self.persist:
+            return                           # 同理：DEMO 的假数据不能覆盖真实 state.json
         try:
             atomic_write_json(str(DATA_DIR / (self.cfg.get("state_file") or "state.json")), self.state)
         except Exception as e:  # noqa: BLE001
@@ -801,14 +810,14 @@ def main():
     ap.add_argument("--demo", action="store_true", help="用内置假市场数据启动（不需要 API key）")
     args = ap.parse_args()
 
-    CONSOLE = Console(DATA_DIR / args.config)
+    CONSOLE = Console(DATA_DIR / args.config, demo=args.demo, persist=not args.demo)
     if args.demo:
         from . import demo as demo_module
         CONSOLE.log.close()                                   # 假数据绝不能写进真实审计日志
         CONSOLE.log = Log(str(DATA_DIR / "demo.log.jsonl"), verbose=False, sink=CONSOLE._push)
         CONSOLE.hub = demo_module.DemoHub(CONSOLE.log)
-        CONSOLE.demo = True
-        CONSOLE.log.info("已启用 DEMO 模式：市场数据是假的，改价只写内存（不会碰你的账号）")
+        CONSOLE.log.info("已启用 DEMO 模式：市场数据是假的，改价只写内存（不会碰你的账号，"
+                         "也不会改 config.json / state.json）")
 
     if not is_loopback(args.host):
         TOKEN = args.token or secrets.token_urlsafe(18)

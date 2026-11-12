@@ -2,6 +2,21 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.0.3] - 2026-11-12
+
+### 修复：DEMO 模式会写真实数据文件（差点把你配置写坏）
+
+`--demo` 只是换了假市场，但 `config.json` / `state.json` 还是真的：
+在 DEMO 控制台里保存一次参数，就会把**真实配置文件覆盖成内存里的那份**。
+（排查时我的 SSE 实测就踩到了这个坑：`config.json` 被写成了模板，key 和 `max_pct_off=98`
+一类设置全丢——还好你解压出来的 `inferhub-pricer-2.0.1\config.json` 里有完整副本，已恢复。）
+
+- `Console` 拆出 `persist` 标志：`--demo` 启动时 `persist=False`，
+  **配置改动用内存、状态不落盘、缺 config.json 也不会凭空生成**；日志本来就写 `demo.log.jsonl`。
+- 在 DEMO 里填入真实 key 时会自动 `demo=False, persist=True`，之后就正常落盘。
+- 新增 4 个测试（`TestDemoIsolation`）钉住这条不变量：demo 不写 config、不写 state、
+  不创建 config、填真 key 后恢复落盘。
+
 ## [2.0.2] - 2026-11-12
 
 ### 修复：界面更新不及时

@@ -3,6 +3,7 @@ config.json
 config.*.json
 !config.example.json
 *.bak
+*.discarded-*
 
 # ===== 运行数据 =====
 state.json
