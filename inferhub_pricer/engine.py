@@ -72,21 +72,22 @@ def build_context(row: dict, card_model: Optional[dict], market_row: Optional[di
     # blended 价 = in 价 × (0.8 + 0.2 × 官方 out/in)。用 in 档位 × 系数即可，数学等价。
     factor = {"input": 1.0, "output": ratio}.get(basis, 0.8 + 0.2 * ratio)
 
-    # ---- 我的「有效供给」：必须是这个模型上我真能卖的账号数 ----
+    # ---- 我的「有效供给」：必须是这个模型上真能卖的账号数 ----
     # 平台是按「账号 × 模型」授权额度的：同一个账号 cbcn/glm-5.3 有额度，
     # cbcn/deepseek-v4.1-flash 可能就是没额度的。所以不能拿 upstream 的账号总数当供给。
     enabled = _i(row.get("enabledProviderCount")) if row.get("enabled") else 0
     blocked = _i(row.get("planBlockedProviderCount")) or 0
-    mine = max(0, int(enabled or 0) - int(blocked))       # 这个模型上我挂着、且没被套餐挡住的账号
-    # 注意：upstream 的 routable（当前有额度的账号数）不参与比值，只做展示与"没货就跳过"。
-    # 被抽干时我本来就卖得掉，用 routable 缩小"我的供给"反而会让它变成"该降价"，那是亏的。
+    listed = max(0, int(enabled or 0) - int(blocked))     # 这个模型上我挂着、没被套餐挡住的账号
+    capacity = None if routable is None else max(0, int(routable))
+    # 再按"当前真有额度、能接单"折算：账号被抽干时这条供给是不存在的
+    mine = listed if capacity is None else min(listed, capacity)
 
     my_ask_in = _f(row.get("askInputPerMtok"))
     if my_ask_in is None and my_pct is not None and o_in:
         my_ask_in = price_of(o_in, my_pct)
 
     # 从竞品阶梯里剔除我：按「这个模型上我挂着的账号数」剔（pricePointsIn 数的就是挂单账号）
-    ladder = build_ladder(card_model, my_ask_in, mine, side="in")
+    ladder = build_ladder(card_model, my_ask_in, listed, side="in")
     comp_prices = ladder.scaled(factor).prices
 
     if basis == "output":
@@ -120,6 +121,8 @@ def build_context(row: dict, card_model: Optional[dict], market_row: Optional[di
         comp_prices=comp_prices,
         rival_units=ladder.floor_units if ladder else None,
         my_units=mine,
+        my_model_enabled=listed,
+        my_capacity=capacity,
         supply_units=ladder.supply_units if ladder else None,
         market_min=market_min,
         max_ask_price=max_ask,

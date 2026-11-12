@@ -71,7 +71,9 @@ class Context:
     my_price: Optional[float] = None             # 当前挂单价
     comp_prices: Tuple[float, ...] = ()          # 竞品挂单价（升序、已剔除我）
     rival_units: Optional[int] = None            # 最低价档上还有几个「对手」（已剔除我）
-    my_units: Optional[int] = None               # 我这个模型的有效供给（能卖的账号数）
+    my_units: Optional[int] = None               # 我这个模型的有效供给（启用且当前能接单的账号数）
+    my_model_enabled: Optional[int] = None       # 该模型上我启用的账号数（未按额度折算）
+    my_capacity: Optional[int] = None            # 该 upstream 当前能接单的账号数（额度折算用）
     supply_units: Optional[int] = None           # 这个模型一共有几个对手卖家（已剔除我）
     market_min: Optional[float] = None           # /api/market 的最低价（可含我，用于交叉校验）
     max_ask_price: Optional[float] = None        # 平台允许的最高挂单价
@@ -182,7 +184,8 @@ def decide(ctx: Context, p: dict) -> Decision:
     heavy = False if my_units is None else rival_heavier(rival_units, my_units, over_pct)
     base = replace(base, floor=floor, second=second, depth=len(tied), supply=supply,
                    rival_units=rival_units, my_units=my_units, rival_heavy=heavy)
-    supply_note = _supply_note(rival_units, my_units, over_pct, heavy)
+    supply_note = _supply_note(rival_units, my_units, over_pct, heavy,
+                               enabled=ctx.my_model_enabled, capacity=ctx.my_capacity)
 
     # ---- 情况 1：最低价低得离谱（恶意砸价 / 亏本甩卖 / 僵尸挂单）----------
     sus = official * float(p["suspicious_price_pct_of_official"]) / 100.0
@@ -296,16 +299,20 @@ def rival_heavier(rival_units: int, my_units: int, over_pct: float) -> bool:
     return float(rival_units) > float(my_units) * (1.0 + max(0.0, float(over_pct)) / 100.0)
 
 
-def _supply_note(rival_units: int, my_units: Optional[int], over_pct: float, heavy: bool) -> str:
+def _supply_note(rival_units: int, my_units: Optional[int], over_pct: float, heavy: bool,
+                 enabled: Optional[int] = None, capacity: Optional[int] = None) -> str:
     """一句话说清楚这次为什么让价 / 为什么同价。"""
     threshold = 1.0 + max(0.0, float(over_pct)) / 100.0
     if my_units is None:
         return f"对手 {rival_units} 家 / 我的有效供给未知，保守同价"
+    detail = ""
+    if enabled is not None and capacity is not None and enabled > capacity:
+        detail = f"（本模型启用 {enabled} / 当前能接单 {capacity}）"
     if my_units > 0:
         ratio = rival_units / my_units
-        head = f"对手 {rival_units} 家 / 我 {my_units} 家 = {ratio:.2f}×（阈值 {threshold:.2f}×）"
+        head = f"对手 {rival_units} 家 / 我 {my_units} 家{detail} = {ratio:.2f}×（阈值 {threshold:.2f}×）"
     else:
-        head = f"对手 {rival_units} 家 / 我 0 家"
+        head = f"对手 {rival_units} 家 / 我 0 家{detail}"
     return head + ("，对手明显更多 → 让一格" if heavy else "，数量差不多 → 同价")
 
 

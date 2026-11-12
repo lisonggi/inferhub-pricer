@@ -109,10 +109,10 @@ class TestCycle(unittest.TestCase):
         self.assertAlmostEqual(r.row()["rivalOver"], 23 / 7, places=2)
 
     def test_effective_supply_is_per_model(self):
-        """有效供给按模型算：该模型上我挂着、且没被套餐挡住的账号数。
+        """有效供给 = min(该模型上我启用且没被套餐挡的账号, 该 upstream 当前能接单的账号)。
 
         同一个账号可能 cbcn/glm-5.3 有额度、cbcn/xxx 就被套餐挡住 —— 所以不能拿
-        upstream 的账号总数当供给（这里是 20 个，但本模型只有 5 个能卖）。
+        upstream 的账号总数当供给（这里 20 个），也不能拿 175 那种"挂着但没额度"的数。
         """
         rows = [row(pct=80.0, enabledProviderCount=7, planBlockedProviderCount=2,
                     totalProviderCount=20)]
@@ -121,9 +121,9 @@ class TestCycle(unittest.TestCase):
         report = ih.Engine(hub, cfg(), {}, LOG).run(live=False)
         r = report.rows[0]
         self.assertEqual(r.my_model_enabled, 5)                # 7 - 2 被套餐挡住
-        self.assertEqual(r.my_units, 5)                        # 有效供给 = 本模型能卖的
+        self.assertEqual(r.my_units, 3)                        # min(5, 当前能接单 3)
         self.assertEqual(r.my_units_total, 20)                 # upstream 账号总数（仅展示）
-        self.assertEqual(r.routable, 3)                        # 仅展示，不参与比值
+        self.assertEqual(r.routable, 3)
         self.assertEqual(r.rival_units, 25)                    # 30 - 我挂着的 5
 
     def test_only_me_means_no_competition(self):
@@ -134,7 +134,7 @@ class TestCycle(unittest.TestCase):
         r = report.rows[0]
         self.assertIsNone(r.floor)
         self.assertEqual(r.rival_units, 0)
-        self.assertEqual(r.my_units, 7)                        # 有效供给 = 本模型挂着的 7 个
+        self.assertEqual(r.my_units, 3)                        # min(本模型 7, 能接单 3)
         self.assertEqual(r.my_model_enabled, 7)
         self.assertEqual(r.action, "hold")
         self.assertEqual(r.reason, ih.Reason.HOLD_NO_COMPETITION.value)

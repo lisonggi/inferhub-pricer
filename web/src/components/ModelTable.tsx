@@ -173,10 +173,8 @@ export function ModelTable({ snap, busy, dryRun, onRun, onPick }: Props) {
                           <span
                             className="text-primary"
                             title={
-                              `我的有效供给 ${r.myUnits ?? "—"} 个账号 —— 只算这个模型上真能卖的：` +
-                              `本模型挂着 ${r.myModelEnabled ?? "—"} 个，` +
-                              `upstream 当前可接单 ${r.routable ?? "—"} 个，` +
-                              `该 upstream 共 ${r.myUnitsTotal ?? "—"} 个账号`
+                              `我的有效供给 ${r.myUnits ?? "—"} = min(本模型挂着 ${r.myModelEnabled ?? "—"}, ` +
+                              `当前能接单 ${r.routable ?? "—"})；该 upstream 共 ${r.myUnitsTotal ?? "—"} 个账号`
                             }
                           >
                             {r.myUnits ?? "—"}

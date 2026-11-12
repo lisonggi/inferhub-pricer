@@ -203,10 +203,13 @@ docker run -d --name ih-pricer -p 8787:8787 \
 | 50 家 | 40 家 | 1.25× | 同价（数量差不多） |
 | 100 家 | 40 家 | 2.50× | 让一格 |
 
-> 供给侧的数只看**这个模型**：`我的有效供给` = 该模型上我挂着、且没被套餐挡住的账号数
-> （`enabledProviderCount − planBlockedProviderCount`）。upstream 的账号总数（175 之类）
-> **不再**拿来当供给——同一个账号 `glm-5.3` 有额度、`deepseek-v4.1-flash` 可能就没额度。
+> 供给侧的数只看**这个模型**：`我的有效供给` = `min(本模型启用的账号数, 当前能接单的账号数)`
+> - 本模型启用的账号数 = `enabledProviderCount − planBlockedProviderCount`（同一个账号
+>   `glm-5.3` 有额度、`deepseek-v4.1-flash` 可能就没额度，这层按模型区分）
+> - 当前能接单的账号数 = `/publisher/pool` 里该 upstream 的 `routable`（有额度、没冷却）
+>
 > 你自己挂在最低价那一档的账号会从「对手供给」里**剔除**，不会被当成对手。
+> 平台**没有**「按模型 × 按账号」的额度接口，能做到的最细粒度就是上面这两层。
 
 ### 高级（不确定就别动）
 | 参数 | 默认 | 说明 |

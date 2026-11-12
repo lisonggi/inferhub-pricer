@@ -2,6 +2,31 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.1.2] - 2026-11-12
+
+### 我的「有效供给」按平台能查到的粒度重新定义
+
+用户问「有没有接口能拿到我的有效供给」—— 有，实测三个（都只读）：
+
+| 接口 | 给什么 | 成本 |
+|---|---|---|
+| `GET /publisher/upstreams/{slug}/asks` | 每个模型：`enabledProviderCount`（本模型启用的账号）、`planBlockedProviderCount`（被套餐挡住）、`totalProviderCount` | **1 次覆盖该 upstream 全部模型** |
+| `GET /publisher/pool` | 该 upstream `routable`（当前有额度、能接单的账号数）、`drained`、`withQuota` | 1 次覆盖全部 upstream |
+| `GET /publisher/providers/usage-windows` | 每个账号的 `remainingPct`（逐窗口） | 1 次覆盖全部账号 |
+
+平台**没有**「按模型 × 按账号」的额度接口（`/publisher/providers/{id}/asks` 能拿到单账号
+× 全部模型，但要 175 次请求，不划算），所以最细粒度就是两层相乘：
+
+```
+我的有效供给 = min( 本模型启用的账号数 , 该 upstream 当前能接单的账号数 )
+```
+
+- 前一项解决「同一账号 `glm-5.3` 有额度、`deepseek-v4.1-flash` 没额度」
+- 后一项解决「账号挂着但已经抽干（drained）」
+- 剔除自己仍按「本模型挂着的账号数」剔（那是 `pricePointsIn` 数的东西），不会把自己的号算成对手
+- 决策说明里直接写出来源：`对手 540 家 / 我 55 家（本模型启用 175 / 当前能接单 55）= 9.82×`
+- 请求数不变：`usage-windows` 不需要调用（用 `pool.routable` 就够），每轮仍是 4~5 次读
+
 ## [2.1.1] - 2026-11-12
 
 ### 修复：改价后界面不跟着变（要等下一轮才刷新）
