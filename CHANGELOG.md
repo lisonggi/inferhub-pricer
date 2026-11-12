@@ -2,6 +2,26 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.0.1] - 2026-11-12
+
+### 修复：「打包出来的无法运行」
+
+- **Windows 启动脚本彻底重写**（`run.bat` / `run-web.bat` / `run-web-demo.bat`）：
+  改为**纯 ASCII + CRLF + 无 BOM**，不再在 bat 里 `chcp 65001`（切代码页会让 cmd
+  的文件读取指针错位，后续中文行被当成命令执行，`cd /d "%~dp0"` 也失效，最终报
+  `ModuleNotFoundError: No module named 'inferhub_pricer'`）；`run.bat` 原来还带 UTF-8 BOM，
+  首行 `@echo off` 直接非法。
+- 启动脚本现在会：先 `cd /d "%~dp0"`、探测 `python` / `py -3`、把当前目录塞进
+  `PYTHONPATH`、出错时 `pause` 并把真实原因留在窗口里；额外参数可透传
+  （`run-web.bat --port 8799`）。
+- **发布 zip 改为「解压即用」**：旧包只有 wheel + `web/dist`，没有源码树，双击 bat 必然失败。
+  现在包含 `inferhub_pricer/` 源码 + `web/dist` + `config.example.json` + `QUICKSTART.txt`
+  + 三个 bat + `README.md`/`LICENSE`，并在 CI 里解压后跑冒烟测试。
+- **构建顺序修正**：Release/CI 先 `npm run build` 再 `python -m build`，
+  否则 wheel 里没有前端产物；并断言 `web_dist/index.html` 确实在 wheel 内。
+- 新增 `tests/test_bats.py`：把「bat 必须纯 ASCII / 无 BOM / CRLF / 不切代码页 /
+  先切目录再启动 python」变成回归测试。
+
 ## [2.0.0] - 2026-11-12
 
 ### 全新的分层架构（不兼容旧版脚本）

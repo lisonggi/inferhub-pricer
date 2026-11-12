@@ -1,18 +1,22 @@
 name: Release
 
-# 打 tag 即发布：v2.0.0 -> 构建 wheel/sdist + 前端产物 + 一体化 zip + Docker 镜像（ghcr.io）
+# 打 tag 即发布：v2.0.1 -> wheel/sdist + 「解压即用」zip + Docker 镜像（ghcr.io）
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
       tag:
-        description: "手动发布用的 tag（例如 v2.0.0）"
+        description: "手动发布用的 tag（例如 v2.0.1）"
         required: true
 
 permissions:
   contents: write      # 创建 Release
   packages: write      # 推送 ghcr.io 镜像
+
+env:
+  PYTHON_VERSION: "3.13"
+  NODE_VERSION: "22"
 
 jobs:
   artifacts:
@@ -23,40 +27,64 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
-
-      - name: 构建 Python 包
-        run: |
-          python -m pip install --upgrade build
-          python -m build
-          ls -l dist/
+          python-version: ${{ env.PYTHON_VERSION }}
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: web/package-lock.json
 
+      # 必须先构建前端：wheel 的构建钩子（hatch_build.py）会把它塞进包里
       - name: 构建前端
         working-directory: web
         run: |
           npm ci
           npm run build
 
-      - name: 打一体化压缩包（前端 + 示例配置 + 启动脚本）
+      - name: 构建 Python 包（wheel 内含前端产物）
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          mkdir -p out/inferhub-pricer
-          cp -r web/dist out/inferhub-pricer/dist
-          cp config.example.json README.md LICENSE run.bat run-web.bat run-web-demo.bat out/inferhub-pricer/
-          python -m build --wheel --outdir out/inferhub-pricer/dist-py
-          cd out && zip -qr "inferhub-pricer-${VERSION}-web.zip" inferhub-pricer
+          python -m pip install --upgrade build twine
+          # 分开构建：`python -m build` 会从 sdist 重建 wheel，那时钩子找不到 web/dist
+          python -m build --sdist
+          python -m build --wheel
+          python -m twine check dist/*
+          python - <<'PY'
+          import glob, zipfile
+          whl = glob.glob("dist/*.whl")[0]
+          names = zipfile.ZipFile(whl).namelist()
+          ui = [n for n in names if "web_dist/" in n]
+          assert any(n.endswith("web_dist/index.html") for n in ui), "wheel 没包含前端产物"
+          print(f"ok: {whl}  前端文件 {len(ui)} 个")
+          PY
+
+      - name: 打「解压即用」压缩包（源码 + 前端产物 + 启动脚本）
+        run: |
+          set -euo pipefail
+          VERSION="$(python -c "from inferhub_pricer.__about__ import __version__ as v; print(v)")"
+          NAME="inferhub-pricer-$VERSION"
+          OUT="out/$NAME"
+          mkdir -p "$OUT/web"
+          cp -r inferhub_pricer "$OUT/"
+          rm -rf "$OUT/inferhub_pricer/__pycache__" "$OUT/inferhub_pricer/web_dist"
+          cp -r web/dist "$OUT/web/dist"
+          cp config.example.json README.md LICENSE QUICKSTART.txt \
+             run.bat run-web.bat run-web-demo.bat "$OUT/"
+          cd out && zip -qr "$NAME.zip" "$NAME"
+          echo "--- 压缩包内容 ---"
+          unzip -l "$NAME.zip"
+          echo "--- 解压后冒烟测试（等价于双击 run-web.bat）---"
+          unzip -q "$NAME.zip" -d /tmp/smoke
+          cd "/tmp/smoke/$NAME"
+          python -m inferhub_pricer.webapp --help
+          test -f web/dist/index.html && test -d inferhub_pricer && echo "布局 OK"
 
       - uses: actions/upload-artifact@v4
         with:
           name: release-files
           path: |
-            dist/*
+            dist/*.whl
+            dist/*.tar.gz
             out/*.zip
 
       - name: 创建 GitHub Release
@@ -64,8 +92,18 @@ jobs:
         with:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
           generate_release_notes: true
+          body: |
+            ## 下载哪个？
+
+            | 文件 | 用途 |
+            |---|---|
+            | `inferhub-pricer-<版本>.zip` | **Windows 用户选这个**：解压 -> 双击 `run-web-demo.bat` 先看界面 -> 填好 `config.json` 里的 api_key -> 双击 `run-web.bat` |
+            | `inferhub_pricer-<版本>-py3-none-any.whl` | `pip install` 安装（已内置前端，装完 `inferhub-pricer-web` 直接有界面） |
+            | `inferhub_pricer-<版本>.tar.gz` | sdist（源码构建用） |
+            | `ghcr.io/lisonggi/inferhub-pricer` | Docker 镜像 |
           files: |
-            dist/*
+            dist/*.whl
+            dist/*.tar.gz
             out/*.zip
 
   docker:

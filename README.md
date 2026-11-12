@@ -139,6 +139,10 @@ npm run dev        # 开发模式（端口 5273，已代理 /api 到 8787）
 
 Windows 双击版：`run-web.bat`（控制台）、`run-web-demo.bat`（假数据）、`run.bat`（命令行一轮）。
 
+> 从 [Releases](https://github.com/lisonggi/inferhub-pricer/releases) 下载 `inferhub-pricer-<版本>.zip`
+> 就是**解压即用**的完整包（源码 + 已构建前端 + 示例配置 + 启动脚本），只需本机有 Python 3.10+。
+> 解压后先双击 `run-web-demo.bat` 熟悉界面，详见包内 `QUICKSTART.txt`。
+
 也可以用 pip 装成一个命令：
 
 ```bash
@@ -146,6 +150,17 @@ pip install .
 inferhub-pricer --selftest          # 命令行
 inferhub-pricer-web --open          # Web 控制台
 ```
+
+自建发布物：
+
+```bash
+cd web && npm ci && npm run build && cd ..   # 先构建前端
+python -m build --sdist                      # 源码包
+python -m build --wheel                      # wheel（构建钩子会把 web/dist 打进包里）
+```
+
+> 别用 `python -m build` 一把梭：它会先做 sdist、再从 sdist 重建 wheel，
+> 此时源码目录里的 `web/dist` 已不在，wheel 就会**丢掉前端界面**。
 
 ### Docker
 
@@ -222,13 +237,19 @@ docker run -d --name ih-pricer -p 8787:8787 \
 7. **`/api/market`、`/v1/models` 慢（6~25s）且有 TLS 握手失败** → 后台刷新 + stale-while-revalidate
    + urllib→curl 自动回退；一轮跑不完也不会让前端请求超时（异步 job + 轮询）。
 8. **改价不生效却以为成功** → 回读校验，不一致就告警。
+9. **Windows 启动脚本乱码 + `ModuleNotFoundError`**（v2.0.0 事故）：`.bat` 存成 UTF-8 还带 BOM，
+   又在中文行之前 `chcp 65001` → cmd 的文件指针按旧代码页错位，后面的中文行被当成命令执行，
+   `cd /d "%~dp0"` 也失效，于是找不到包。现在 bat **纯 ASCII + CRLF + 无 BOM + 不切代码页**，
+   中文提示交给 Python 打印，`tests/test_bats.py` 盯着这条不变量。
+10. **发布 zip 里没有源码树** → 双击 bat 必定失败。现在 zip = 源码 + 已构建前端 + 配置模板 +
+    启动脚本，CI 会解压后跑冒烟测试。
 
 ---
 
 ## 八、测试
 
 ```bash
-python -m unittest discover -s tests -t .      # 137 个测试
+python -m unittest discover -s tests -t .      # 144 个测试
 python -m inferhub_pricer.cli --selftest       # 决策分支离线自检
 ```
 
@@ -276,14 +297,16 @@ git tag v2.0.0 && git push origin v2.0.0
 │   ├── cli.py                # 命令行
 │   └── __about__.py          # 版本号（单一真源）
 ├── web/                      # React + Vite + Tailwind 前端
-├── tests/                    # 137 个测试 + fake_platform.py（闭环仿真）
+├── tests/                    # 144 个测试 + fake_platform.py（闭环仿真）
 ├── docs/                     # 平台 API 规范（openapi）
 ├── .github/workflows/        # CI / Release
 ├── Dockerfile
+├── hatch_build.py            # 打包钩子：把 web/dist 塞进 wheel
 ├── pyproject.toml
 ├── config.example.json
+├── QUICKSTART.txt            # 解压即用包里的中文上手指南
 ├── server.py                 # 兼容壳（= python -m inferhub_pricer.webapp）
-└── run*.bat                  # Windows 双击启动
+└── run*.bat                  # Windows 双击启动（纯 ASCII，见 tests/test_bats.py）
 ```
 
 | 文件 | 说明 |

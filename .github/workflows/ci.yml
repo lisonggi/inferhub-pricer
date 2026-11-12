@@ -61,9 +61,40 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # 前端必须先构建：wheel 的构建钩子会把 web/dist 打进包里
+      - name: 构建前端
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
       - run: python -m pip install --upgrade build twine
-      - run: python -m build
+      # 注意：不能用 `python -m build` —— 它会「先 sdist 再拿 sdist 重建 wheel」，
+      # 那时 web/dist 不在 sdist 里，构建钩子抓不到前端产物（v2.0.0 的坑）。
+      - run: python -m build --sdist
+      - run: python -m build --wheel
       - run: python -m twine check dist/*
+      - name: 校验 wheel 与 sdist 内容完整
+        run: |
+          python - <<'PY'
+          import glob, tarfile, zipfile
+
+          whl = glob.glob("dist/*.whl")[0]
+          names = zipfile.ZipFile(whl).namelist()
+          assert any(n.endswith("web_dist/index.html") for n in names), "wheel 缺前端产物"
+          assert any(n.endswith("inferhub_pricer/webapp.py") for n in names), "wheel 缺包代码"
+          print(f"wheel ok: {whl}")
+
+          sdist = glob.glob("dist/*.tar.gz")[0]
+          members = tarfile.open(sdist).getnames()
+          for need in ("hatch_build.py", "pyproject.toml", "inferhub_pricer/webapp.py"):
+              assert any(m.endswith(need) for m in members), f"sdist 缺 {need}"
+          print(f"sdist ok: {sdist}")
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: python-dist

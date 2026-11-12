@@ -43,6 +43,10 @@ path = "inferhub_pricer/__about__.py"
 [tool.hatch.build.targets.wheel]
 packages = ["inferhub_pricer"]
 
+# 前端已构建时一起打进 wheel（见 hatch_build.py）
+[tool.hatch.build.targets.wheel.hooks.custom]
+path = "hatch_build.py"
+
 [tool.hatch.build.targets.sdist]
 include = [
   "/inferhub_pricer",
@@ -52,8 +56,17 @@ include = [
   "/web/index.html",
   "/web/package.json",
   "/web/package-lock.json",
+  "/web/tsconfig.json",
+  "/web/tsconfig.app.json",
+  "/web/tsconfig.node.json",
+  "/web/vite.config.ts",
   "/config.example.json",
+  "/hatch_build.py",
   "/server.py",
+  "/run.bat",
+  "/run-web.bat",
+  "/run-web-demo.bat",
+  "/QUICKSTART.txt",
   "/README.md",
   "/CHANGELOG.md",
   "/LICENSE",
