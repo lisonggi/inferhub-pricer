@@ -71,9 +71,13 @@ class Context:
     my_price: Optional[float] = None             # 当前挂单价
     comp_prices: Tuple[float, ...] = ()          # 竞品挂单价（升序、已剔除我）
     rival_units: Optional[int] = None            # 最低价档上还有几个「对手」（已剔除我）
-    my_units: Optional[int] = None               # 我这个模型的有效供给（启用且当前能接单的账号数）
-    my_model_enabled: Optional[int] = None       # 该模型上我启用的账号数（未按额度折算）
+    my_units: Optional[int] = None               # 我这个模型的有效供给（有实证的能卖账号数）
+    my_model_enabled: Optional[int] = None       # 该模型上我启用的账号数（upstream 级口径，仅供参考）
     my_capacity: Optional[int] = None            # 该 upstream 当前能接单的账号数（额度折算用）
+    my_units_source: str = "estimate"            # sweep / sweep-no-quota / estimate
+    swept_accounts: int = 0                      # 巡场抽查到多少个账号
+    alive_accounts: int = 0                      # 其中在这个模型上真成交过的账号数
+    cheap_rounds: int = 0                        # 连续多少轮「我已是最便宜」仍没成交
     supply_units: Optional[int] = None           # 这个模型一共有几个对手卖家（已剔除我）
     market_min: Optional[float] = None           # /api/market 的最低价（可含我，用于交叉校验）
     max_ask_price: Optional[float] = None        # 平台允许的最高挂单价
@@ -185,6 +189,8 @@ def decide(ctx: Context, p: dict) -> Decision:
     base = replace(base, floor=floor, second=second, depth=len(tied), supply=supply,
                    rival_units=rival_units, my_units=my_units, rival_heavy=heavy)
     supply_note = _supply_note(rival_units, my_units, over_pct, heavy,
+                               source=ctx.my_units_source, swept=ctx.swept_accounts,
+                               alive=ctx.alive_accounts,
                                enabled=ctx.my_model_enabled, capacity=ctx.my_capacity)
 
     # ---- 情况 1：最低价低得离谱（恶意砸价 / 亏本甩卖 / 僵尸挂单）----------
@@ -220,7 +226,7 @@ def decide(ctx: Context, p: dict) -> Decision:
         if my_units <= 0:
             # 让价是为了抢单；我一个能卖的账号都没有，抢来也接不住
             return replace(base, action=HOLD, reason=Reason.HOLD_NO_MODEL_CAPACITY,
-                           note=_join(supply_note, "这个模型我没有能卖的账号，让价没意义"))
+                           note=_join(supply_note, "→ 让价没意义，保持现价"))
         target_price, reason = floor * (1.0 - uc), Reason.UNDERCUT_RIVAL_HEAVY
     else:
         target_price, reason = floor, Reason.MATCH_RIVAL_BALANCED
@@ -300,14 +306,27 @@ def rival_heavier(rival_units: int, my_units: int, over_pct: float) -> bool:
 
 
 def _supply_note(rival_units: int, my_units: Optional[int], over_pct: float, heavy: bool,
+                 source: str = "estimate", swept: int = 0, alive: int = 0,
                  enabled: Optional[int] = None, capacity: Optional[int] = None) -> str:
-    """一句话说清楚这次为什么让价 / 为什么同价。"""
+    """一句话说清楚这次为什么让价 / 为什么同价，以及「我的供给」是怎么来的。"""
     threshold = 1.0 + max(0.0, float(over_pct)) / 100.0
     if my_units is None:
         return f"对手 {rival_units} 家 / 我的有效供给未知，保守同价"
-    detail = ""
-    if enabled is not None and capacity is not None and enabled > capacity:
-        detail = f"（本模型启用 {enabled} / 当前能接单 {capacity}）"
+
+    if source == "sweep-no-quota":
+        return (f"对手 {rival_units} 家 / 我 0 家 —— 我已是最便宜仍连续零成交，"
+                f"巡场 {swept} 个账号在这个模型上一个都没卖出去且别人在卖 → "
+                f"判定是额度问题（不是价格问题）")
+
+    if source == "sweep":
+        detail = f"（巡场 {swept} 个账号，其中 {alive} 个真成交过）"
+    else:  # estimate：证据不足，不能归因额度
+        detail = (f"（供给为估算值：只巡场 {swept} 个账号，样本还不够"
+                  f"{f'，其中 {alive} 个成交过' if alive else '，一个都没成交过'}；"
+                  f"还不能断定是额度问题）")
+        if enabled is not None and capacity is not None and enabled > capacity:
+            detail = detail[:-1] + f"，本模型启用 {enabled} / 当前能接单 {capacity}）"
+
     if my_units > 0:
         ratio = rival_units / my_units
         head = f"对手 {rival_units} 家 / 我 {my_units} 家{detail} = {ratio:.2f}×（阈值 {threshold:.2f}×）"

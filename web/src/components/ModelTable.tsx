@@ -41,6 +41,22 @@ function Off({
   )
 }
 
+/** 我的有效供给这一格的说明：这里既有数，也有来源（是巡场实证还是估算）。 */
+function supplyTitle(r: Row): string {
+  const base =
+    r.myUnitsSource === "sweep-no-quota"
+      ? `我 0 家：我已是最便宜仍连续 ${r.cheapRounds ?? 0} 轮零成交，` +
+        `巡场 ${r.sweptAccounts ?? 0} 个账号在这个模型上一个都没卖出去，而别人在卖 ` +
+        `→ 判定是额度问题（不是价格问题）`
+      : r.myUnitsSource === "sweep"
+        ? `我 ${r.myUnits ?? "—"} 家：巡场 ${r.sweptAccounts ?? 0} 个账号，` +
+          `其中 ${r.aliveAccounts ?? 0} 个在这个模型上真成交过，按比例外推`
+        : `我 ≈${r.myUnits ?? "—"} 家（估算）：巡场 ${r.sweptAccounts ?? 0} 个账号证据还不够` +
+          `（其中 ${r.aliveAccounts ?? 0} 个成交过），价格也可能还没到位 —— 不能断定是额度问题`
+  return `${base}；供参考：该模型挂着 ${r.myModelEnabled ?? "—"} 个账号、` +
+    `upstream 当前能接单 ${r.routable ?? "—"} 个、共 ${r.myUnitsTotal ?? "—"} 个账号`
+}
+
 /** 我的折扣 - 对手折扣：正 = 我便宜几格，负 = 我贵几格。 */
 function Gap({ mine, rival }: { mine: number | null; rival: number | null }) {
   if (mine === null || rival === null) return <span className="text-muted-foreground">—</span>
@@ -172,12 +188,10 @@ export function ModelTable({ snap, busy, dryRun, onRun, onPick }: Props) {
                           <span className="text-muted-foreground/50"> / </span>
                           <span
                             className="text-primary"
-                            title={
-                              `我的有效供给 ${r.myUnits ?? "—"} = min(本模型挂着 ${r.myModelEnabled ?? "—"}, ` +
-                              `当前能接单 ${r.routable ?? "—"})；该 upstream 共 ${r.myUnitsTotal ?? "—"} 个账号`
-                            }
+                            title={supplyTitle(r)}
                           >
-                            {r.myUnits ?? "—"}
+                            {r.myUnitsSource === "estimate" ? "≈" : ""}
+                            {r.myUnitsSource === "sweep-no-quota" ? "0（无额度）" : (r.myUnits ?? "—")}
                           </span>
                         </span>
                         <span className="tabular text-[10px] text-muted-foreground">

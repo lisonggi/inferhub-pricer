@@ -21,6 +21,7 @@
   "cooldown_seconds_per_model": 180,
   "max_writes_per_cycle": 6,
   "max_requests_per_minute": 25,
+  "supply_sweep_per_round": 8,
   "price_basis": "input",
   "manage_unlisted": false,
   "skip_when_no_capacity": true,

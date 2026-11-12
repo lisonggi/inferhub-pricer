@@ -482,5 +482,98 @@ class TestConvergence(unittest.TestCase):
         self.assertGreaterEqual(mine, 0.05 - 1e-9)
 
 
+class TestSupplySweep(unittest.TestCase):
+    """供给巡场 + 「价格问题 / 额度问题」归因。"""
+
+    @staticmethod
+    def accounts(n, prefix="cc"):
+        return [{"id": f"p{i}", "upstreamPrefix": prefix, "displayName": f"#{i}"} for i in range(n)]
+
+    @staticmethod
+    def per_model(**req):
+        """{模型: 成交次数} -> 单账号的 provider asks 行。"""
+        return [{"upstreamModelId": m, "totalTokenRequests": c, "enabled": True,
+                 "modelStatus": "available"} for m, c in req.items()]
+
+    def test_sweep_merges_accounts_per_model(self):
+        """巡场按「账号 × 模型」累计：这个账号在这个模型上有没有真成交。"""
+        accts = self.accounts(3)
+        hub = FakeHub(pool=pool(), accounts=accts, provider_asks={
+            "p0": self.per_model(m1=126, m2=0),
+            "p1": self.per_model(m1=0, m2=0),
+            "p2": self.per_model(m1=0, m2=7),
+        })
+        eng = ih.Engine(hub, cfg(), {}, LOG)
+        agg = eng._sweep_supply(8)
+        self.assertEqual(agg["cc/m1"], {"alive": 1, "swept": 3, "ts": agg["cc/m1"]["ts"]})
+        self.assertEqual(agg["cc/m2"]["alive"], 1)
+        self.assertEqual(agg["cc/m2"]["swept"], 3)
+        # 第二轮不该重复扫同一批账号（按最近巡访时间轮转）
+        again = eng._sweep_supply(8)
+        self.assertEqual(again["cc/m1"]["swept"], 3)
+
+    def test_evidence_gate(self):
+        """证据不够 -> estimate（不能凭空断定没额度）；够了但成交过 -> sweep 外推。"""
+        eu = ih.engine._effective_units
+        # 只巡到 5 个账号、都零成交 -> 证据不足，退回名义估算
+        self.assertEqual(eu({"swept": 5, "alive": 0}, listed=7, capacity=3,
+                            accounts_total=175, others_selling=900, cheap_rounds=99),
+                         (3, "estimate", 5, 0))
+        # 巡够 20 个、其中 4 个真成交过 -> 按比例外推到全部账号，且不超过当前能接单数
+        units, src, swept, alive = eu({"swept": 20, "alive": 4}, listed=175, capacity=54,
+                                      accounts_total=175, others_selling=900, cheap_rounds=0)
+        self.assertEqual((src, swept, alive), ("sweep", 20, 4))
+        self.assertLessEqual(units, 54)
+        self.assertGreater(units, 0)
+
+    def test_zero_without_cheapest_rounds_is_not_quota(self):
+        """我还没最便宜（= 价格问题）时，零成交**不能**归因成没额度。"""
+        eu = ih.engine._effective_units
+        self.assertEqual(eu({"swept": 30, "alive": 0}, listed=175, capacity=54,
+                            accounts_total=175, others_selling=900, cheap_rounds=2)[1],
+                         "estimate")
+        # 别人今天在这个模型上也没成交 -> 模型本身冷，别冤枉自己
+        self.assertEqual(eu({"swept": 30, "alive": 0}, listed=175, capacity=54,
+                            accounts_total=175, others_selling=3, cheap_rounds=9)[1],
+                         "estimate")
+
+    def test_quota_attribution_end_to_end(self):
+        """连续 3 轮「我已是最便宜 + 够多账号零成交 + 别人在卖」-> 判无额度、不让价。"""
+        accts = self.accounts(21)
+        zero = self.per_model(m1=0)
+        hub = FakeHub(market={}, cards=[card([[2.0, 50], [3.0, 5]])], pool=pool(),
+                      asks=asks(rows=[row(pct=80.0, marketEarningProvidersToday=900)]),
+                      accounts=accts,
+                      provider_asks={a["id"]: zero for a in accts})
+        state: dict = {}
+        c = cfg(supply_sweep_per_round=25)
+        notes = []
+        for _ in range(3):
+            report = ih.Engine(hub, c, state, LOG).run(live=False)
+            notes.append(report.rows[0])
+        last = notes[-1]
+        self.assertEqual(last.my_units, 0)
+        self.assertEqual(last.my_units_source, "sweep-no-quota")
+        self.assertEqual(last.action, "hold")
+        self.assertEqual(last.reason, ih.Reason.HOLD_NO_MODEL_CAPACITY.value)
+        self.assertIn("额度", last.note)
+        self.assertGreaterEqual(last.swept_accounts, 20)
+        # 前两轮还不能下这个结论（否则就是拿价格问题当额度问题）
+        self.assertEqual(notes[0].my_units_source, "estimate")
+        self.assertEqual(notes[1].my_units_source, "estimate")
+
+    def test_cheapest_counter_resets_when_not_cheapest(self):
+        """一旦我比人贵（价格问题），连续最便宜计数立刻归零。"""
+        hub = FakeHub(market={}, cards=[card([[1.0, 5]])], pool=pool(),
+                      asks=asks(rows=[row(pct=60.0)]),          # 我 4.0 比最低 1.0 贵
+                      accounts=self.accounts(2),
+                      provider_asks={"p0": self.per_model(m1=0), "p1": self.per_model(m1=0)})
+        state: dict = {}
+        c = cfg(supply_sweep_per_round=5)
+        for _ in range(2):
+            ih.Engine(hub, c, state, LOG).run(live=False)
+        self.assertEqual((state["supply"]["cheap"]).get("cc/m1"), 0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

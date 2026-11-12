@@ -22,7 +22,7 @@ from .decide import HOLD, SET, SKIP, Context, Reason, decide
 from .engine import Engine
 from .fsutil import atomic_write_json, read_json
 from .log import Log
-from .params import resolve
+from .params import fill_defaults, prune, resolve
 from .price import fmt
 from .transport import RateLimiter
 
@@ -124,7 +124,8 @@ def load_config(path: str) -> dict:
     if cfg is None:
         raise SystemExit(f"找不到配置文件 {path}（可以从 config.example.json 复制一份）")
     cfg["api_key"] = cfg.get("api_key") or os.environ.get("INFERHUB_API_KEY") or ""
-    return cfg
+    cfg, _stale = prune(cfg)             # 老版本残留的参数直接丢掉
+    return fill_defaults(cfg)            # 新版本新增的参数缺失时给默认值
 
 
 def main(argv: Optional[list] = None) -> int:

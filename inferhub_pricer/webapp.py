@@ -36,7 +36,7 @@ from .api import PUBLIC_CATALOG_URL, ApiError, Hub, get_public_json
 from .engine import Engine
 from .fsutil import atomic_write_json, read_json
 from .log import Log
-from .params import SPECS, prune, resolve, schema, validate_patch
+from .params import SPECS, fill_defaults, prune, resolve, schema, validate_patch
 from .price import PCT_MAX, PCT_MIN, TICK_PP
 from .transport import RateLimiter
 
@@ -336,6 +336,7 @@ class Console:
         cfg["api_key"] = cfg.get("api_key") or os.environ.get("INFERHUB_API_KEY") or ""
         cfg.setdefault("auto_run", False)
         cfg, stale = prune(cfg)              # 老版本残留的参数直接丢掉
+        cfg = fill_defaults(cfg)             # 新版本新增的参数缺失时给默认值
         self._stale_keys = stale
         return cfg
 

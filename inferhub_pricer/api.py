@@ -126,7 +126,24 @@ class Hub:
         return self.request("GET", "/publisher/pool") or {}
 
     def upstream_asks(self, slug: str) -> dict:
+        """我自己的报价（整个 upstream，按模型）：/publisher/upstreams/{slug}/asks。
+
+        注意：这里的 enabledProviderCount / totalProviderCount 是 **upstream 级**的 ——
+        21 个模型都返回同一个数字（连图像模型也是 175），不能当"这个模型的供给"用。
+        """
         return self.request("GET", f"/publisher/upstreams/{slug}/asks") or {}
+
+    def provider_asks(self, provider_id: str) -> list:
+        """单个账号 × 全部模型的报价与实际用量：/publisher/providers/{id}/asks。
+
+        `totalTokenRequests` / `totalPromptTokens` 是该账号在该模型上的**真实成交**：
+        为 0 说明这个账号的额度从来没在该模型上用过（用户说的"每个模型都有自己的额度"）。
+        """
+        return self.request("GET", f"/publisher/providers/{provider_id}/asks") or []
+
+    def providers(self, page: int = 1, page_size: int = 100) -> dict:
+        """我的账号列表（分页）：/publisher/providers。"""
+        return self.request("GET", f"/publisher/providers?page={page}&pageSize={page_size}") or {}
 
     def set_ask(self, slug: str, model_uuid: str, pct_off: float) -> bool:
         self.request("PUT", f"/publisher/upstreams/{slug}/asks/{model_uuid}",

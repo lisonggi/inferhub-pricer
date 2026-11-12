@@ -29,6 +29,31 @@ def ctx(**kw) -> Context:
     return Context(model="cc/demo", official=kw.pop("official", OFFICIAL), **kw)
 
 
+class TestSupplySourceNotes(unittest.TestCase):
+    """说明文字必须写清「这个供给数是怎么来的」，以及是价格问题还是额度问题。"""
+
+    def test_estimate_does_not_blame_quota(self):
+        d = decide(ctx(comp_prices=(2.0,), rival_units=50, my_units=50,
+                       my_units_source="estimate", swept_accounts=6, alive_accounts=0),
+                   P(max_step_pp=50.0))
+        self.assertIn("估算", d.note)
+        self.assertIn("不能断定是额度问题", d.note)
+
+    def test_no_quota_says_quota_not_price(self):
+        d = decide(ctx(comp_prices=(2.0,), rival_units=50, my_units=0,
+                       my_units_source="sweep-no-quota", swept_accounts=21),
+                   P(max_step_pp=50.0))
+        self.assertEqual(d.reason, Reason.HOLD_NO_MODEL_CAPACITY)
+        self.assertIn("额度问题（不是价格问题）", d.note)
+
+    def test_sweep_note_shows_evidence(self):
+        d = decide(ctx(comp_prices=(2.0,), rival_units=50, my_units=20,
+                       my_units_source="sweep", swept_accounts=21, alive_accounts=5),
+                   P(max_step_pp=50.0))
+        self.assertIn("巡场 21 个账号", d.note)
+        self.assertIn("5 个真成交过", d.note)
+
+
 class TestNoCompetition(unittest.TestCase):
     def test_hold_by_default(self):
         """没有竞品时默认不动：平台 defaultDiscountPct 实测是 100（白送），不能当目标。"""

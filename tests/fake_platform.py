@@ -41,7 +41,8 @@ def price_of_unit(item) -> float:
 class FakeHub:
     """Hub 替身：读取返回内存数据，写入记到 writes。source 不为空时每次都从 source 取快照。"""
 
-    def __init__(self, market=None, cards=None, pool=None, asks=None, source=None):
+    def __init__(self, market=None, cards=None, pool=None, asks=None, source=None,
+                 accounts=None, provider_asks=None):
         self.calls = 0
         self.market_data = market if market is not None else {}
         self.cards_data = cards if cards is not None else []
@@ -49,6 +50,8 @@ class FakeHub:
         self.asks_data = asks if asks is not None else {}
         self.source = source
         self.writes: List[tuple] = []
+        self.accounts_data = accounts or []            # [{"id": .., "upstreamPrefix": ..}]
+        self.provider_asks_data = provider_asks or {}   # {pid: [ {upstreamModelId, totalTokenRequests} ]}
         self.fail_market: Optional[Exception] = None
         self.fail_catalog: Optional[Exception] = None
         self.fail_pool: Optional[Exception] = None
@@ -89,6 +92,18 @@ class FakeHub:
         self.calls += 1
         self.writes.append((slug, model_uuid, round(float(pct_off), 1)))
         return True
+
+    def providers(self, page=1, page_size=100):
+        """我的账号列表（供给巡场用）。"""
+        self.calls += 1
+        start = max(0, (int(page) - 1) * int(page_size))
+        rows = copy.deepcopy(self.accounts_data[start:start + int(page_size)])
+        return {"rows": rows, "total": len(self.accounts_data), "pageSize": int(page_size)}
+
+    def provider_asks(self, provider_id):  # noqa: N802
+        """单个账号 × 全部模型的成交计数（totalTokenRequests = 真在这个模型上卖过）。"""
+        self.calls += 1
+        return copy.deepcopy(self.provider_asks_data.get(provider_id) or [])
 
     def me(self):
         return {"id": "u1", "email": "test@local", "roles": ["publisher"]}

@@ -18,6 +18,11 @@ from .log import Log
 from .params import model_selected, resolve
 from .price import fmt, pct_of, price_of
 
+SWEEP_ACCOUNT_TTL = 12 * 3600     # 账号 id 列表缓存多久
+SWEEP_MIN_EVIDENCE = 20           # 一个模型要巡到这么多账号，才敢下"我卖不了"的结论
+SWEEP_OTHERS_MIN = 50             # 别人今天有多少家在这个模型上成交（少于此数说明模型本身冷）
+SWEEP_MIN_CHEAP_ROUNDS = 3        # 连续这么多轮"我已经是最低价（或并列）"仍无成交，才归因额度
+
 
 # ---------------------------------------------------------------------------
 # 采集：把三份 API 数据拼成决策上下文
@@ -59,7 +64,10 @@ def pick_basis(row: dict, basis: str) -> Tuple[Optional[float], Optional[float],
 
 def build_context(row: dict, card_model: Optional[dict], market_row: Optional[dict],
                   model_key: str, p: dict, quota_remaining: Optional[float],
-                  manage_unlisted: bool, routable: Optional[int] = None) -> Optional[Context]:
+                  manage_unlisted: bool, routable: Optional[int] = None,
+                  supply_slot: Optional[dict] = None,
+                  accounts_total: Optional[int] = None,
+                  cheap_rounds: int = 0) -> Optional[Context]:
     basis = str(p.get("price_basis") or "input")
     official, my_ask_price, _side = pick_basis(row, basis)
     if official is None or official <= 0:
@@ -72,15 +80,11 @@ def build_context(row: dict, card_model: Optional[dict], market_row: Optional[di
     # blended 价 = in 价 × (0.8 + 0.2 × 官方 out/in)。用 in 档位 × 系数即可，数学等价。
     factor = {"input": 1.0, "output": ratio}.get(basis, 0.8 + 0.2 * ratio)
 
-    # ---- 我的「有效供给」：必须是这个模型上真能卖的账号数 ----
-    # 平台是按「账号 × 模型」授权额度的：同一个账号 cbcn/glm-5.3 有额度，
-    # cbcn/deepseek-v4.1-flash 可能就是没额度的。所以不能拿 upstream 的账号总数当供给。
+    # ---- 我在这个模型上"挂着的账号数"（用于从阶梯里剔除自己）----
     enabled = _i(row.get("enabledProviderCount")) if row.get("enabled") else 0
     blocked = _i(row.get("planBlockedProviderCount")) or 0
-    listed = max(0, int(enabled or 0) - int(blocked))     # 这个模型上我挂着、没被套餐挡住的账号
+    listed = max(0, int(enabled or 0) - int(blocked))
     capacity = None if routable is None else max(0, int(routable))
-    # 再按"当前真有额度、能接单"折算：账号被抽干时这条供给是不存在的
-    mine = listed if capacity is None else min(listed, capacity)
 
     my_ask_in = _f(row.get("askInputPerMtok"))
     if my_ask_in is None and my_pct is not None and o_in:
@@ -89,6 +93,19 @@ def build_context(row: dict, card_model: Optional[dict], market_row: Optional[di
     # 从竞品阶梯里剔除我：按「这个模型上我挂着的账号数」剔（pricePointsIn 数的就是挂单账号）
     ladder = build_ladder(card_model, my_ask_in, listed, side="in")
     comp_prices = ladder.scaled(factor).prices
+
+    # ---- 归因：我是"比人贵所以没成交"，还是"已经最便宜还没成交" ----
+    # 只有后者才可能是额度问题；前者不能拿来当"我没额度"的证据。
+    floor_in = ladder.floor
+    cheapest_now = (my_ask_in is not None and floor_in is not None
+                    and my_ask_in <= floor_in * (1 + 1e-9))
+    rounds = (int(cheap_rounds) + 1) if cheapest_now else 0
+
+    # ---- 我的「有效供给」：只信"这个账号真在这个模型上卖过"的实证 ----
+    units, source, swept, alive = _effective_units(
+        supply_slot, listed=listed, capacity=capacity, accounts_total=accounts_total,
+        others_selling=_i(row.get("marketEarningProvidersToday")) or 0,
+        cheap_rounds=rounds)
 
     if basis == "output":
         max_ask = _f(row.get("maxAskOut"))
@@ -120,7 +137,7 @@ def build_context(row: dict, card_model: Optional[dict], market_row: Optional[di
         my_price=my_price,
         comp_prices=comp_prices,
         rival_units=ladder.floor_units if ladder else None,
-        my_units=mine,
+        my_units=units,
         my_model_enabled=listed,
         my_capacity=capacity,
         supply_units=ladder.supply_units if ladder else None,
@@ -129,7 +146,54 @@ def build_context(row: dict, card_model: Optional[dict], market_row: Optional[di
         default_pct_off=_f(row.get("defaultDiscountPct")),
         quota_remaining=quota_remaining,
         manage_unlisted=manage_unlisted,
+        my_units_source=source,
+        swept_accounts=swept,
+        alive_accounts=alive,
+        cheap_rounds=rounds,
     )
+
+
+def _effective_units(slot: Optional[dict], listed: int, capacity: Optional[int],
+                     accounts_total: Optional[int], others_selling: int,
+                     cheap_rounds: int = 0):
+    """算「我这个模型的有效供给」，并且**分清是价格问题还是额度问题**。
+
+    平台没有任何"按模型的剩余额度"字段（`enabledProviderCount` 是 upstream 级的，21 个模型
+    都是同一个数），所以只能看**这个账号在这个模型上到底有没有成交**
+    （`/publisher/providers/{id}/asks` 里的 `totalTokenRequests`），滚动巡场、按比例外推。
+
+    但"没成交"有两种完全不同的原因，必须分开：
+
+        价格问题：我比最低价贵      -> 没成交是正常的，**不能**说"没额度"
+        额度问题：我已经最便宜还 0 成交（连续 N 轮 + 巡场够多 + 别人在卖）-> 才是没额度
+
+    返回 (units, source, swept, alive)，source：
+        sweep           巡到过真成交，按比例外推
+        sweep-no-quota  最便宜仍零成交 + 证据充分 -> 判定这个模型我卖不了
+        estimate        证据不足（还没巡够，或价格还没到位）-> 名义估算
+    """
+    swept = int((slot or {}).get("swept") or 0)
+    alive = int((slot or {}).get("alive") or 0)
+    nominal = listed if capacity is None else min(listed, capacity)
+
+    if swept >= SWEEP_MIN_EVIDENCE and alive > 0:
+        total = max(swept, int(accounts_total or swept))
+        units = max(1, round(alive * total / swept))
+        if capacity is not None:
+            units = min(units, max(1, capacity))
+        return units, "sweep", swept, alive
+
+    # 巡到的账号一个都没成交：先看是不是"价格还没到位"
+    quota_problem = (swept >= SWEEP_MIN_EVIDENCE
+                     and cheap_rounds >= SWEEP_MIN_CHEAP_ROUNDS
+                     and others_selling >= SWEEP_OTHERS_MIN)
+    if quota_problem:
+        return 0, "sweep-no-quota", swept, alive
+    return nominal, "estimate", swept, alive
+
+
+def _slot_for(slot: Optional[dict], model_key: str) -> Optional[dict]:
+    return (slot or {}).get(model_key)
 
 
 # ---------------------------------------------------------------------------
@@ -152,9 +216,13 @@ class ModelResult:
     second: Optional[float] = None
     depth: int = 0
     supply: Optional[int] = None            # 该模型全部档位的对手总数
-    my_model_enabled: Optional[int] = None  # 该模型上我启用的账号数（未按额度折算）
+    my_model_enabled: Optional[int] = None  # 该模型上我启用的账号数（upstream 级口径，仅供参考）
     my_units_total: Optional[int] = None    # 该 upstream 下我的账号总数
     routable: Optional[int] = None          # 该 upstream 当前可接单的账号数
+    my_units_source: str = "estimate"       # sweep / sweep-no-quota / estimate
+    swept_accounts: int = 0                 # 巡场抽查到多少个账号
+    alive_accounts: int = 0                 # 其中在这个模型上真成交过的账号数
+    cheap_rounds: int = 0                   # 连续多少轮「我已是最便宜」仍零成交
     rival_heavy: bool = False               # 对手是否明显比我多（决定让价 / 同价）
     market_min: Optional[float] = None
     last_rate: Optional[float] = None
@@ -190,6 +258,8 @@ class ModelResult:
             "depth": self.depth, "supply": self.supply,
             "myUnits": self.my_units, "myModelEnabled": self.my_model_enabled,
             "myUnitsTotal": self.my_units_total, "routable": self.routable,
+            "myUnitsSource": self.my_units_source, "sweptAccounts": self.swept_accounts,
+            "aliveAccounts": self.alive_accounts, "cheapRounds": self.cheap_rounds,
             "rivalOver": self.rival_over, "rivalHeavy": self.rival_heavy,
             "marketMin": self.market_min, "marketMinPctOff": as_pct(self.market_min),
             "lastRate": self.last_rate, "lastRatePctOff": as_pct(self.last_rate),
@@ -256,6 +326,97 @@ class Engine:
         self.log = log or Log(None, verbose=False)
         self.on_progress = on_progress          # 每处理完一个模型就回调一次（前端实时刷新）
 
+    # -- 供给巡场：这个账号到底能不能卖这个模型 -----------------------------
+    def _list_accounts(self) -> Tuple[List[str], Dict[str, str]]:
+        """我的账号 id 列表 + 各自所属 upstream 前缀（分页，最多 5 页）。"""
+        ids: List[str] = []
+        prefixes: Dict[str, str] = {}
+        page = 1
+        while page <= 5:
+            data = self.hub.providers(page=page, page_size=100)
+            rows = data.get("rows") or []
+            for r in rows:
+                pid = r.get("id")
+                if not pid:
+                    continue
+                ids.append(pid)
+                if r.get("upstreamPrefix"):
+                    prefixes[pid] = str(r["upstreamPrefix"])
+            total = int(data.get("total") or 0)
+            size = int(data.get("pageSize") or 100) or 100
+            if not rows or page * size >= total:
+                break
+            page += 1
+        return ids, prefixes
+
+    def _sweep_supply(self, budget: int) -> Dict[str, dict]:
+        """滚动巡场：每轮抽查几个账号，记录「这个账号在这个模型上有没有真卖出去」。
+
+        数据源是 `/publisher/providers/{id}/asks` 里的 `totalTokenRequests` —— 这是唯一
+        能证明"该账号的额度确实能用在该模型上"的证据。平台没有按模型的剩余额度字段，
+        所以不写死、靠轮转持续刷新：额度刷新后，下一轮巡到就自动跟上。
+
+        返回 {model_key: {"alive": 有成交的账号数, "swept": 巡到的账号数, "ts": 最近一次}},
+        存在 state["supply"] 里跨轮累积（进程重启也不丢）。
+        """
+        store = self.state.setdefault("supply", {})
+        meta = store.setdefault("accounts", {})
+        if budget <= 0:
+            return store.get("agg") or {}
+
+        ids = store.get("ids") or []
+        if not ids or time.time() - float(store.get("ids_ts") or 0) > SWEEP_ACCOUNT_TTL:
+            ids, prefixes = self._list_accounts()
+            if ids:
+                store["ids"], store["ids_ts"], store["prefixes"] = ids, time.time(), prefixes
+                self.log.info(f"供给巡场：拿到 {len(ids)} 个账号，按轮分组走访")
+        prefixes = store.get("prefixes") or {}
+        if not ids:
+            return store.get("agg") or {}
+
+        def last_ts(pid: str) -> float:
+            return float((meta.get(pid) or {}).get("ts") or 0.0)
+
+        todo = sorted(ids, key=last_ts)[:budget]
+        ok = 0
+        for pid in todo:
+            try:
+                rows = self.hub.provider_asks(pid)
+            except Exception as e:  # noqa: BLE001
+                self.log.warn(f"巡场读账号 {pid[:8]} 失败: {e}")
+                continue
+            models: Dict[str, dict] = {}
+            for r in rows or []:
+                mid = r.get("upstreamModelId")
+                if not mid:
+                    continue
+                models[mid] = {
+                    "status": r.get("modelStatus"),
+                    "enabled": bool(r.get("enabled")),
+                    "req": _i(r.get("totalTokenRequests")) or 0,
+                }
+            meta[pid] = {"ts": time.time(), "models": models}
+            ok += 1
+
+        agg: Dict[str, dict] = {}
+        for pid, m in meta.items():
+            prefix = prefixes.get(pid)
+            if not prefix:
+                continue
+            for mid, info in (m.get("models") or {}).items():
+                key = f"{prefix}/{mid}"
+                slot = agg.setdefault(key, {"alive": 0, "swept": 0, "ts": 0.0})
+                slot["swept"] += 1
+                slot["ts"] = max(slot["ts"], float(m.get("ts") or 0))
+                if (info.get("req") or 0) > 0:
+                    slot["alive"] += 1
+        store["agg"] = agg
+        if ok:
+            dead = sum(1 for s in agg.values() if s["alive"] == 0)
+            self.log.info(f"供给巡场：本轮扫了 {ok} 个账号（累计 {len(meta)}/{len(ids)}），"
+                          f"{len(agg)} 个模型里有 {dead} 个从没在我这里成交过")
+        return agg
+
     # -- 有哪些 upstream 是我真正有账号的 -----------------------------------
     def upstreams(self, cards: List[dict], pool: dict) -> Dict[str, dict]:
         prefixes = {c["slug"]: c.get("prefix") for c in cards or []
@@ -310,6 +471,7 @@ class Engine:
             return CycleReport(duration=time.time() - t0, dry_run=not live,
                                calls=self.hub.calls - calls0)
         reads = self.hub.calls - calls0         # 采集阶段已用掉的请求（与模型数无关）
+        supply = self._sweep_supply(int(cfg.get("supply_sweep_per_round") or 0))
         by_uuid, by_upid = self._card_index(cards)
         report = CycleReport(dry_run=not live, upstreams=sorted(upstreams))
         written: Dict[str, Dict[str, Tuple[str, float]]] = {}
@@ -356,7 +518,9 @@ class Engine:
 
             for row in rows:
                 result = self._handle_row(row, slug, prefix, by_uuid, by_upid, market, quota,
-                                          routable, report, written, cooldown, cap, live)
+                                          routable, report, written, cooldown, cap, live,
+                                          supply=supply,
+                                          accounts_total=_i(tab.get("providerCount")))
                 if result is not None:
                     report.rows.append(result)
                     self._progress(report)
@@ -385,7 +549,9 @@ class Engine:
     # -- 单个模型 -----------------------------------------------------------
     def _handle_row(self, row: dict, slug: str, prefix: str, by_uuid: dict, by_upid: dict,
                     market: dict, quota, routable, report: CycleReport, written: dict,
-                    cooldown: float, cap: Optional[int], live: bool) -> Optional[ModelResult]:
+                    cooldown: float, cap: Optional[int], live: bool,
+                    supply: Optional[dict] = None,
+                    accounts_total: Optional[int] = None) -> Optional[ModelResult]:
         upid, uuid = row.get("upstreamModelId"), row.get("upstreamCatalogModelId")
         if not upid or not uuid:
             return None
@@ -399,20 +565,33 @@ class Engine:
         override = (self.cfg.get("model_overrides") or {}).get(model_key) or {}
         p = resolve(self.cfg, model_key, override)
         card = by_uuid.get(uuid) or by_upid.get(upid)
+        # 「连续最便宜却零成交」的轮数必须跨轮累计，否则永远分不清价格问题和额度问题
+        cheap = self.state.setdefault("supply", {}).setdefault("cheap", {})
         ctx = build_context(row, card, market.get(model_key), model_key, p, quota,
-                            manage_unlisted, routable)
+                            manage_unlisted, routable,
+                            supply_slot=_slot_for(supply, model_key),
+                            accounts_total=accounts_total,
+                            cheap_rounds=int(cheap.get(model_key) or 0))
         if ctx is None:
             return None
+        if cheap.get(model_key) != ctx.cheap_rounds:
+            cheap[model_key] = ctx.cheap_rounds
 
         report.examined += 1
         d = decide(ctx, p)
         market_row = market.get(model_key)
         result = _to_result(d, market_row, row, slug, uuid, upid, routable)
+        result.my_units_source = ctx.my_units_source
+        result.swept_accounts = ctx.swept_accounts
+        result.alive_accounts = ctx.alive_accounts
+        result.cheap_rounds = ctx.cheap_rounds
         self.log.decision({
             "model": model_key, "action": d.action, "reason": d.reason.value, "note": d.note,
             "official": ctx.official, "my_pct_off": d.my_pct_off, "my_price": d.my_price,
             "floor": d.floor, "rival_units": d.rival_units, "my_units": d.my_units,
-            "rival_over": result.rival_over, "rival_heavy": d.rival_heavy, "supply": d.supply,
+            "my_units_source": ctx.my_units_source, "swept": ctx.swept_accounts,
+            "alive": ctx.alive_accounts, "rival_over": result.rival_over,
+            "rival_heavy": d.rival_heavy, "supply": d.supply,
             "my_model_enabled": result.my_model_enabled, "second": d.second,
             "market_min": ctx.market_min, "last_rate": result.last_rate,
             "target_pct_off": d.target_pct_off, "target_price": d.target_price,
