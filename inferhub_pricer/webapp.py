@@ -533,6 +533,8 @@ class Console:
             next_in = max(0, int(interval - (time.time() - self._last_attempt))) if self._last_attempt else 0
         return {
             "ok": True, "version": VERSION, "demo": self.demo,
+            "configPath": str(self.config_path.resolve()),
+            "dataDir": str(DATA_DIR.resolve()),
             "hasKey": bool(self.cfg.get("api_key")) or self.demo,
             "keyMasked": mask_key(self.cfg.get("api_key")),
             "dryRun": bool(self.cfg.get("dry_run", True)),

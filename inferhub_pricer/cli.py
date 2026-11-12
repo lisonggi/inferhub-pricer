@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
 """命令行入口。
 
-    python -m ih.cli --selftest         离线自检（不联网）
-    python -m ih.cli --dump             只读：打印竞价阶梯与决策
-    python -m ih.cli --once             跑一轮（默认 dry-run，只打印不下发）
-    python -m ih.cli --once --live      真的改价
-    python -m ih.cli                    常驻循环（按 interval_seconds）
+    python -m inferhub_pricer.cli --selftest         离线自检（不联网）
+    python -m inferhub_pricer.cli --dump             只读：打印竞价阶梯与决策
+    python -m inferhub_pricer.cli --once             跑一轮（默认 dry-run，只打印不下发）
+    python -m inferhub_pricer.cli --once --live      真的改价
+    python -m inferhub_pricer.cli                    常驻循环（按 interval_seconds）
+
+配置文件默认读「当前工作目录 / config.json」，可用 --config 指定相对或绝对路径。
 """
 from __future__ import annotations
 
@@ -111,8 +113,9 @@ def load_config(path: str) -> dict:
 
 
 def main(argv: Optional[list] = None) -> int:
-    ap = argparse.ArgumentParser(prog="ih", description="InferHub 自动比价调价机器人")
-    ap.add_argument("--config", default="config.json")
+    ap = argparse.ArgumentParser(prog="inferhub-pricer", description="InferHub 自动比价调价机器人")
+    ap.add_argument("--config", default="config.json",
+                    help="配置文件路径（默认：当前工作目录下的 config.json）")
     ap.add_argument("--once", action="store_true", help="只跑一轮")
     ap.add_argument("--live", action="store_true", help="真的下发改价（默认 dry-run）")
     ap.add_argument("--dry-run", action="store_true", help="强制 dry-run")
