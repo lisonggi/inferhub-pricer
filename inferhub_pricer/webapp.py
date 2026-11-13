@@ -572,6 +572,17 @@ class Console:
         return {"ok": True, "applied": len(names), "value": v,
                 "model_max_pct_off": table, "global": self.cfg.get("max_pct_off")}
 
+    def halt_clear(self, models=None) -> dict:
+        """手动解除系统停手：不给模型名就一键全解，给了就只解这些。"""
+        from . import safety
+        out = safety.clear(self.state, models)
+        if out["freed"]:
+            self.log.info(f"手动解除停手：{out['freed']} 个模型"
+                          f"（{'全部' if not models else '、'.join(out['models'][:5])}）")
+        self.save_state()
+        self.bump()
+        return out
+
     def caps_clear(self, models=None) -> dict:
         """清除独立上限：给了模型名就只清这些，不给就一键清掉全部（回到全局值）。"""
         table = dict(self.cfg.get("model_max_pct_off") or {})
@@ -963,6 +974,8 @@ class Handler(BaseHTTPRequestHandler):
                                                    body.get("value")))
             if path == "/api/caps/clear":
                 return self._json(CONSOLE.caps_clear(body.get("models") or []))
+            if path == "/api/halt/clear":
+                return self._json(CONSOLE.halt_clear(body.get("models") or []))
             if path == "/api/accounts/delete-invalid":
                 return self._json(CONSOLE.account_delete_invalid(str(body.get("slug") or "")))
             if path == "/api/auto":

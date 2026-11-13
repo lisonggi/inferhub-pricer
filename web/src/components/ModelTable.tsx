@@ -32,6 +32,8 @@ interface Props {
   onSetCaps?: (models: string[], value: number) => Promise<void>
   /** 清除独立上限：给模型名只清这些，不给就一键清掉全部 */
   onClearCaps?: (models: string[]) => Promise<void>
+  /** 手动解除系统停手：给模型名只解这些，不给就一键全解 */
+  onClearHalt?: (models: string[]) => Promise<void>
 }
 
 /** 折扣是主角：大字显示百分比，价格缩成一行小字。 */
@@ -103,6 +105,7 @@ export function ModelTable({
   modelCaps,
   onSetCaps,
   onClearCaps,
+  onClearHalt,
 }: Props) {
   const [q, setQ] = useState("")
   const [onlyChanges, setOnlyChanges] = useState(false)
@@ -110,6 +113,7 @@ export function ModelTable({
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [capValue, setCapValue] = useState("99.9")
   const [savingCap, setSavingCap] = useState(false)
+  const [clearingHalt, setClearingHalt] = useState(false)
   const running = busy
 
   const rows = useMemo(() => {
@@ -128,10 +132,19 @@ export function ModelTable({
   const sum = snap?.summary
   // 只统计"真的被最高出价挡住"的（capped），安全层熔断的不算 —— 给它们放开上限没有意义
   const blockedCount = rows.filter((r) => r.capped).length
+  const haltedRows = rows.filter((r) => r.reason === "hold_halted")
   const safetyCount = rows.filter(
     (r) => r.reason === "hold_halted" || r.reason === "hold_budget" ||
       r.reason === "hold_absurd"
   ).length
+  const clearHalt = async (models: string[]) => {
+    setClearingHalt(true)
+    try {
+      await onClearHalt?.(models)
+    } finally {
+      setClearingHalt(false)
+    }
+  }
   const toggle = (model: string) =>
     setPicked((prev) => {
       const next = new Set(prev)
@@ -215,8 +228,21 @@ export function ModelTable({
             )}
             <span>耗时 <b className="text-foreground tabular">{sum.duration}s</b></span>
             {safetyCount > 0 && (
-              <span className="text-destructive" title="熔断/让价预算用完/目标价异常：系统自己停手，不需要你做任何事">
-                安全层停手 <b className="tabular">{safetyCount}</b>
+              <span
+                className="flex items-center gap-1.5 text-destructive"
+                title="连续往便宜里调 / 今日让价额度用完 / 算出的价格异常：系统自己停手"
+              >
+                系统自己停手 <b className="tabular">{safetyCount}</b> 个
+                {haltedRows.length > 0 && (
+                  <button
+                    className="rounded-md border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-destructive hover:bg-destructive/20"
+                    disabled={clearingHalt}
+                    title="把所有模型的停手状态清掉，下一轮立刻恢复改价"
+                    onClick={() => void clearHalt([])}
+                  >
+                    全部解除（{haltedRows.length}）
+                  </button>
+                )}
               </span>
             )}
             {blockedCount > 0 && (
@@ -437,6 +463,16 @@ export function ModelTable({
                           >
                             {r.reasonText || reasonLabel(r.reason)}
                           </Badge>
+                          {r.reason === "hold_halted" && (
+                            <button
+                              className="w-fit text-[10px] text-destructive underline-offset-2 hover:underline disabled:opacity-50"
+                              disabled={clearingHalt}
+                              title="只解除这个模型的停手"
+                              onClick={() => void clearHalt([r.model])}
+                            >
+                              解除这个
+                            </button>
+                          )}
                           {r.written && (
                             <span className="text-[10px] text-success">
                               已下发{r.prevPctOff != null ? `（${fmtPct(r.prevPctOff)} → ${fmtPct(r.targetPctOff)}）` : ""}

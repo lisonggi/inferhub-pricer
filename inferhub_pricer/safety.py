@@ -10,6 +10,7 @@
       Niekum, Topcu, "Safe Reinforcement Learning via Shielding", AAAI 2018
       —— 在学习/控制器外面套一层屏蔽器，危险动作直接不可选，而不是事后惩罚
     - 熔断器（circuit breaker）：工程上的标准容错模式（Nygard, Release It!, 2007）
+      —— 熔断**按模型**记，且可以手动解除（`clear()`）；只拦让价、不拦涨价
     - 变点监管（连续同向变动 = 可疑）：同变化点检测思路，Page 1954
 
 这一层只有内部常数，没有用户设置。用户不该为了让系统别自杀而去配参数。
@@ -56,13 +57,6 @@ def screen(decision, state: dict, now: Optional[float] = None):
         store["cut_ticks"] = 0
         store["models"] = {}
 
-    halted = float(store.get("halted_until") or 0)
-    if halted > now:                                   # 熔断中：一切改价都不许
-        left = int(halted - now)
-        return _hold(decision, Reason.HOLD_HALTED,
-                     f"连着好几轮往同一个方向改价，系统自己停手了："
-                     f"还有 {left // 60} 分 {left % 60} 秒恢复，不用你操作"), "halted"
-
     my_pct = decision.my_pct_off
     target = float(decision.target_pct_off)
     if my_pct is None:
@@ -76,6 +70,19 @@ def screen(decision, state: dict, now: Optional[float] = None):
     # 持续流失的是"一直比最低价更便宜"，所以预算只按"低于最低价多深"来记。
     floor_pct = pct_of(float(decision.official or 0.0), float(floor)) if floor else None
     depth = 0.0 if floor_pct is None else max(0.0, target - float(floor_pct))
+    is_cut = (delta > 0 and depth > 1e-9)      # 真的往便宜方向走（pctOff 变大 = 更便宜）
+
+    # ---- 熔断：只拦让价，绝不拦涨价 --------------------------------------
+    # 涨价永远不亏钱，拦它 = 白少赚。之前这条检查放在最前面，把"该抬价"的行
+    # 也一起拦下来，界面上就出现"明明该涨价，却说系统自己停手了"的矛盾。
+    # 停手是**按模型**记的：某个模型连续让价不该把别的模型一起冻住。
+    halts = store.setdefault("halted", {})
+    until = float(halts.get(decision.model) or 0)
+    if until > now and is_cut:
+        left = int(until - now)
+        return _hold(decision, Reason.HOLD_HALTED,
+                     f"这个模型连着好几轮往便宜里调，系统自己停手了："
+                     f"还有 {left // 60} 分 {left % 60} 秒恢复（也可以一键解除）"), "halted"
 
     models = store.setdefault("models", {})
     rec = models.get(decision.model) or {"cut_ticks": 0, "day": day}
@@ -97,24 +104,47 @@ def screen(decision, state: dict, now: Optional[float] = None):
         store["cut_ticks"] = spent_total + depth
         models[decision.model] = rec
 
-    # 连续同向变动过多 -> 停手（防住"两边抖"或"我们自己在往下推"）
-    direction = 1 if depth > 1e-9 else 0
-    if direction == 0:
-        store["streak"] = 0
-        store["last_dir"] = 0
+    # 连续往便宜里调太多轮 -> 这个模型停手（防住"两边抖"或"我们自己在往下推"）
+    # 抬价不算：它不烧预算、也不亏钱，不该被计入熔断
+    streaks = store.setdefault("streaks", {})
+    if not is_cut:
+        streaks[decision.model] = 0
         return decision, ""
-    if store.get("last_dir") == direction:
-        store["streak"] = int(store.get("streak") or 0) + 1
-    else:
-        store["streak"] = 1
-        store["last_dir"] = direction
-    if int(store.get("streak") or 0) >= MAX_DIRECTION_STREAK:
-        store["halted_until"] = now + HALT_SECONDS
-        store["streak"] = 0
+    streak = int(streaks.get(decision.model) or 0) + 1
+    streaks[decision.model] = streak
+    if streak >= MAX_DIRECTION_STREAK:
+        halts[decision.model] = now + HALT_SECONDS
+        streaks[decision.model] = 0
         return _hold(decision, Reason.HOLD_HALTED,
-                     f"连着 {MAX_DIRECTION_STREAK} 轮往同一个方向改价，系统自己停手 "
-                     f"{HALT_SECONDS // 60} 分钟，到点自动恢复"), "streak"
+                     f"这个模型连着 {MAX_DIRECTION_STREAK} 轮往便宜里调，系统自己停手 "
+                     f"{HALT_SECONDS // 60} 分钟（可以一键解除）"), "streak"
     return decision, ""
+
+
+def clear(state: dict, models=None, now: Optional[float] = None) -> dict:
+    """手动解除停手：给了模型名就只解这些，不给就全解。
+
+    用户的期望很直接：系统自己停手了，我要能一键放开，也能只放开某一个。
+    解除只清「停手 + 连续计数」，**不动**让价额度（那是当天真金白银花掉的账）。
+    """
+    store = state.setdefault("safety", {})
+    halts = store.get("halted") or {}
+    streaks = store.get("streaks") or {}
+    names = [str(m).strip() for m in (models or []) if str(m).strip()]
+    if names:
+        freed = [n for n in names if float(halts.get(n) or 0) > 0]
+        for n in names:
+            halts.pop(n, None)
+            streaks.pop(n, None)
+    else:
+        freed = [n for n, ts in halts.items() if float(ts or 0) > 0]
+        halts.clear()
+        streaks.clear()
+    store["halted"] = halts
+    store["streaks"] = streaks
+    store.pop("halted_until", None)      # 老版本留下的全局开关，顺手清掉
+    store.pop("streak", None)
+    return {"ok": True, "freed": len(freed), "models": freed}
 
 
 def _hold(decision, reason, message: str):

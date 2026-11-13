@@ -438,6 +438,31 @@ class TestSnapshotRevision(ServerTestBase):
             return e.code, e.read().decode("utf-8")
 
 
+class TestHaltClear(ServerTestBase):
+    """手动解除系统停手：一键全解 / 只解点名的。"""
+
+    def setUp(self):
+        self.console.state.setdefault("safety", {})["halted"] = {
+            "cc/a": 9e9, "cc/b": 9e9}
+        self.console.state["safety"]["streaks"] = {"cc/a": 5, "cc/b": 11}
+
+    def test_clear_all(self):
+        out = self.post("/api/halt/clear", {"models": []})
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["freed"], 2)
+        self.assertEqual(self.console.state["safety"]["halted"], {})
+
+    def test_clear_one(self):
+        out = self.post("/api/halt/clear", {"models": ["cc/a"]})
+        self.assertEqual(out["freed"], 1)
+        self.assertEqual(list(self.console.state["safety"]["halted"]), ["cc/b"])
+
+    def test_clear_unknown_is_noop(self):
+        out = self.post("/api/halt/clear", {"models": ["cc/nope"]})
+        self.assertEqual(out["freed"], 0)
+        self.assertEqual(len(self.console.state["safety"]["halted"]), 2)
+
+
 class TestCaps(ServerTestBase):
     """单模型最高出价：批量设置 / 一键清除 / 看得见当前生效值。"""
 

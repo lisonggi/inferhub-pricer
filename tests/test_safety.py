@@ -125,28 +125,82 @@ class TestBudget(unittest.TestCase):
 
 
 class TestHalt(unittest.TestCase):
-    """熔断：连续多轮往同一个方向改 -> 停手 30 分钟，之后自己恢复。"""
+    """熔断：某个模型连着往便宜里调 -> 它自己停手 30 分钟，到点恢复。"""
 
-    def test_streak_halts_and_recovers(self):
-        state = {}
+    def _halt_one(self, state):
+        """把这个模型连续让价直到它被停手。"""
         d = cut()
-        streaks = 0
         for _ in range(MAX_DIRECTION_STREAK):
             out, why = screen(d, state, now=NOW)
             if why == "streak":
-                streaks += 1
-                break
+                return d
             self.assertEqual(out.action, SET)
-        self.assertEqual(streaks, 1, "连续同向改价必须触发熔断")
-        self.assertGreater(state["safety"]["halted_until"], NOW)
+        self.fail("连续同向改价必须触发熔断")
+
+    def test_streak_halts_and_recovers(self):
+        state = {}
+        d = self._halt_one(state)
+        self.assertGreater(state["safety"]["halted"][d.model], NOW)
 
         out, why = screen(d, state, now=NOW + 60)
         self.assertEqual((out.action, why), (HOLD, "halted"))
         self.assertEqual(out.reason, Reason.HOLD_HALTED)
-        self.assertIn("不用你操作", out.reason_text)      # 明确告诉用户不需要做什么
+        self.assertIn("一键解除", out.reason_text)        # 告诉用户能手动解除
 
         out, why = screen(d, state, now=NOW + HALT_SECONDS + 1)
-        self.assertEqual((out.action, why), (SET, ""))   # 冷却结束，自己恢复
+        self.assertEqual((out.action, why), (SET, ""))   # 到点自己恢复
+
+    def test_halt_is_per_model(self):
+        """一个模型被停手，不能把别的模型一起冻住。"""
+        state = {}
+        d = self._halt_one(state)
+        other = raise_()                                 # 另一个模型的抬价
+        out, why = screen(other, state, now=NOW + 60)
+        self.assertEqual((out.action, why), (SET, ""))
+        # 另一个模型自己的让价也不受影响
+        state["safety"]["halted"].pop(d.model)
+        other_cut = cut()
+        other_cut.model = "cc/m2"
+        out, why = screen(other_cut, state, now=NOW + 60)
+        self.assertEqual((out.action, why), (SET, ""))
+
+    def test_manual_clear_all(self):
+        """一键解除：所有模型的停手都放掉，连续计数也清零。"""
+        from inferhub_pricer.safety import clear
+        state = {}
+        d = self._halt_one(state)
+        state["safety"]["halted"]["cc/other"] = NOW + 600
+        out = clear(state)
+        self.assertEqual(out["freed"], 2)
+        self.assertEqual(state["safety"]["halted"], {})
+        self.assertEqual(state["safety"]["streaks"], {})
+        self.assertEqual(screen(d, state, now=NOW + 60)[1], "")   # 立刻能改
+
+    def test_manual_clear_single(self):
+        """单个解除：只放掉点名的那个模型。"""
+        from inferhub_pricer.safety import clear
+        state = {}
+        d = self._halt_one(state)
+        state["safety"]["halted"]["cc/other"] = NOW + 600
+        out = clear(state, [d.model])
+        self.assertEqual(out["freed"], 1)
+        self.assertNotIn(d.model, state["safety"]["halted"])
+        self.assertIn("cc/other", state["safety"]["halted"])
+        # 被点名解除的那个能改价了，没点名的仍然停着
+        self.assertEqual(screen(d, state, now=NOW + 60)[1], "")
+        other_cut = cut()
+        other_cut.model = "cc/other"
+        self.assertEqual(screen(other_cut, state, now=NOW + 60)[1], "halted")
+
+    def test_clear_never_refunds_todays_budget(self):
+        """解除停手只清停手状态，不退还已经花掉的让价额度。"""
+        from inferhub_pricer.safety import clear
+        state = {}
+        self._halt_one(state)
+        spent = state["safety"]["cut_ticks"]
+        self.assertGreater(spent, 0)
+        clear(state)
+        self.assertEqual(state["safety"]["cut_ticks"], spent)
 
     def test_halt_does_not_touch_holds(self):
         """本来就是 HOLD 的行不该去碰熔断状态。"""

@@ -332,6 +332,22 @@ export default function App() {
   }, [])
 
   /** 单模型最高出价：批量设置 / 清除（空数组 = 一键清掉全部，回落全局值） */
+  const clearHalt = useCallback(
+    async (models: string[]) => {
+      try {
+        const out = await api.clearHalt(models)
+        toast.success(
+          out.freed ? `已解除 ${out.freed} 个模型的停手` : "没有需要解除的停手",
+          { description: out.freed ? "下一轮就会自动恢复改价" : undefined }
+        )
+      } catch (e) {
+        toast.error("解除失败", { description: (e as Error).message })
+      }
+      await refreshLive()
+    },
+    [refreshLive]
+  )
+
   const applyCaps = useCallback(
     async (table: Record<string, number>, msg: string) => {
       if (!cfg) return
@@ -501,6 +517,7 @@ export default function App() {
                 modelCaps={(cfg?.model_max_pct_off as Record<string, number>) || {}}
                 onSetCaps={setCaps}
                 onClearCaps={clearCaps}
+        onClearHalt={clearHalt}
               />
             ) : (
               <MarketTable market={market} loading={marketLoading} onRefresh={(f) => void loadMarket(f)} />

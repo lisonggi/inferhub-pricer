@@ -53,6 +53,12 @@ export const api = {
       body: JSON.stringify(patch),
     }),
   /** rev = 前端已知的版本号：服务端没变化就回 304（省掉 26KB 与整棵表格重渲染） */
+  /** 手动解除系统停手：给模型名只解这些，不给就一键全解 */
+  clearHalt: (models: string[]) =>
+    req<{ ok: boolean; freed: number; models: string[] }>("/api/halt/clear", {
+      method: "POST",
+      body: JSON.stringify({ models }),
+    }),
   snapshot: (rev?: number) =>
     req<Snapshot>(rev ? `/api/snapshot?rev=${rev}` : "/api/snapshot"),
   run: (opts: { live?: boolean; dry?: boolean } = {}) =>
