@@ -35,6 +35,7 @@ from .__about__ import __version__ as VERSION
 from .api import PUBLIC_CATALOG_URL, ApiError, Hub, get_public_json
 from . import bounds as bounds_mod
 from . import ladder, market as market_mod, rowview, sensing
+from .store import ModelRecord, Store
 from . import pause as pause_mod
 from .engine import Engine
 from .fsutil import atomic_write_json, read_json
@@ -888,8 +889,9 @@ class Console:
         if not dry:
             self.get_hub().set_ask(slug, uuid, pct)
             with self.lock:
-                self.state.setdefault("models", {})[f"{slug}/{uuid}"] = {
-                    "pct_off": pct, "ts": time.time(), "reason": "manual", "slug": slug, "uuid": uuid}
+                Store(self.state).put_model(ModelRecord(
+                    f"{slug}/{uuid}", pct_off=pct, price=None, since=time.time(),
+                    reason="manual", slug=slug, uuid=uuid))
                 self.save_state()
         self.log.info(f"手动改价 {slug}/{uuid} -> pctOff {pct}" + ("（dry-run 未下发）" if dry else " 已下发"))
         if not dry:

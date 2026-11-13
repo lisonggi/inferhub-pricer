@@ -12,6 +12,7 @@
     estimate    估计层：在线统计量（成交速率 / 份额 / 产能 / 对手跟随 / 变化点）
     control     控制层：纯函数，给定事实 + 估计 -> 结论（七段式，先护栏后赚钱）
     pause       停售：记录 + 恢复判定 + 停售行（「回升一格就恢复」全系统只此一份）
+    store       跨轮记忆的类型化记录（供给实测 / 改价观测 / 流水 / 轮次），含集中过期清理
     safety      安全层：动作屏蔽 + 熔断（危险改价直接不许下发）
     transport   HTTP 传输（urllib -> 自动回退 curl）、限速
     api         平台端点封装（管理 API + 公开目录）
@@ -33,8 +34,9 @@ from .ladder import Ladder, build_ladder, parse_price_points
 from .log import Log
 from .params import (DEFAULTS, GROUPS, SPECS, Spec, defaults, model_selected,
                      resolve, schema, validate_patch)
-from .bounds import Bounds, bounds
+from .bounds import Bounds
 from .pause import PauseRecord, PauseStore, should_resume
+from .store import Ledger, ModelRecord, NobookRecord, RecheckRecord, SlotRecord, Store, SwapRecord
 from .price import (PCT_MAX, PCT_MIN, TICK_PP, finalize_pct, pct_of, price_of,
                     close_price, fmt, snap_down, snap_up)
 from .sensing import ModelFacts
@@ -50,8 +52,10 @@ __all__ = [
     "Log",
     "DEFAULTS", "GROUPS", "SPECS", "Spec", "defaults", "model_selected",
     "resolve", "schema", "validate_patch",
-    "Bounds", "bounds",
+    "Bounds",
     "PauseRecord", "PauseStore", "should_resume",
+    "Ledger", "ModelRecord", "NobookRecord", "RecheckRecord", "SlotRecord", "Store",
+    "SwapRecord",
     "PCT_MAX", "PCT_MIN", "TICK_PP", "finalize_pct", "pct_of", "price_of",
     "close_price", "fmt", "snap_down", "snap_up",
     "RateLimiter", "http_json", "http_request",

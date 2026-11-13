@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import dataclasses
 import sys
 import unittest
 from pathlib import Path
@@ -253,6 +254,35 @@ class TestPersistence(unittest.TestCase):
         est = ModelEstimate.from_state("cc/m1", {"buckets": ["nope"], "rate": "x"})
         self.assertEqual(est.buckets, {})
         self.assertIsNone(est.rate)
+
+    def test_state_contains_exactly_the_dataclass_fields(self):
+        """加一个字段就必须自动进 state —— 手写清单漏一个键就在静默丢学习状态。"""
+        keys = set(ModelEstimate(model="cc/m1").to_state())
+        names = {f.name for f in dataclasses.fields(ModelEstimate)} - {"model"}
+        self.assertEqual(keys, names)
+
+    def test_every_field_survives_a_round_trip(self):
+        est = ModelEstimate(
+            model="cc/m1",
+            buckets={"943": {"n": 3, "rate": 1.5, "at": 100.0}},
+            rate=1.25, rate_prev=1.0, share=0.375, util=0.5, follow=0.25,
+            cum=42.0, trial={"ts": 100.0, "pct": 94.3, "kind": "cut"}, rollback=True,
+            anchor_pct=94.0, recover_to=94.1, revert_to=94.2,
+            raise_ban_until=200.0, ban_until=300.0,
+            ph_mean=0.5, ph_var=0.25, ph_sum=1.5, ph_min=-1.0, ph_max=2.0, ph_n=7,
+            shift_ts=150.0, updated=160.0, notes={"why": "test"},
+        )
+        back = ModelEstimate.from_state("cc/m1", est.to_state())
+        self.assertEqual(back, est)
+
+    def test_zero_rate_reads_back_as_unknown(self):
+        """老口径：Optional[float] 的 0 当作"没有"（不能因为一次 0 就把速率钉死）。"""
+        est = ModelEstimate(model="cc/m1", rate=0.0)
+        self.assertIsNone(ModelEstimate.from_state("cc/m1", est.to_state()).rate)
+
+    def test_non_dict_buckets_are_dropped(self):
+        est = ModelEstimate.from_state("cc/m1", {"buckets": {"a": {"n": 1}, "b": "x"}})
+        self.assertEqual(est.buckets, {"a": {"n": 1}})
 
 
 if __name__ == "__main__":

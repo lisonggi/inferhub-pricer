@@ -27,10 +27,11 @@
 """
 from __future__ import annotations
 
+import dataclasses
 import math
 import time
 from dataclasses import dataclass, field
-from typing import Dict, Optional
+from typing import Dict, Optional, Any
 
 from .price import pct_of as _pct_of
 
@@ -135,39 +136,46 @@ class ModelEstimate:
 
     # -- 存 / 取 -------------------------------------------------------------
     def to_state(self) -> dict:
-        return {
-            "buckets": self.buckets, "rate": self.rate, "rate_prev": self.rate_prev,
-            "share": self.share, "util": self.util, "follow": self.follow,
-            "cum": self.cum, "trial": self.trial, "rollback": self.rollback,
-            "anchor_pct": self.anchor_pct, "recover_to": self.recover_to,
-            "revert_to": self.revert_to, "raise_ban_until": self.raise_ban_until,
-            "ban_until": self.ban_until, "ph_mean": self.ph_mean, "ph_var": self.ph_var,
-            "ph_sum": self.ph_sum, "ph_min": self.ph_min, "ph_max": self.ph_max,
-            "ph_n": self.ph_n, "shift_ts": self.shift_ts,
-            "updated": self.updated, "notes": self.notes,
-        }
+        """按 dataclass 字段自动导出。
+
+        以前是一张手写的 23 键清单 —— 加了字段忘了写进来，学习状态就静默丢掉，
+        而且没有任何测试会失败。现在字段就是清单。
+        """
+        return {f.name: getattr(self, f.name)
+                for f in dataclasses.fields(self) if f.name != "model"}
 
     @classmethod
     def from_state(cls, model: str, rec: Optional[dict]) -> "ModelEstimate":
         rec = rec if isinstance(rec, dict) else {}
         est = cls(model=model)
-        zero_ok = ("cum", "ban_until", "raise_ban_until", "ph_mean", "ph_var", "ph_sum", "ph_min", "ph_max",
-                   "shift_ts", "updated")
-        for key in ("rate", "rate_prev", "share", "util", "follow", "cum", "ban_until",
-                    "ph_mean", "ph_var", "ph_sum", "ph_min", "ph_max", "shift_ts",
-                    "raise_ban_until", "updated"):
-            setattr(est, key, _f(rec.get(key)) or (0.0 if key in zero_ok else None))
-        est.ph_n = int(rec.get("ph_n") or 0)
-        est.rollback = bool(rec.get("rollback"))
-        est.revert_to = _f(rec.get("revert_to"))
-        est.anchor_pct = _f(rec.get("anchor_pct"))
-        est.recover_to = _f(rec.get("recover_to"))
-        est.trial = rec.get("trial") if isinstance(rec.get("trial"), dict) else None
-        est.notes = rec.get("notes") if isinstance(rec.get("notes"), dict) else {}
-        buckets = rec.get("buckets")
-        if isinstance(buckets, dict):
-            est.buckets = {k: v for k, v in buckets.items() if isinstance(v, dict)}
+        for f in dataclasses.fields(cls):
+            if f.name == "model":
+                continue
+            setattr(est, f.name, _coerce(rec.get(f.name), f.name, f.type))
         return est
+
+
+def _coerce(value, name: str, kind) -> Any:
+    """把 state 里读回来的值收敛回声明的类型（缺键 -> 字段默认值）。"""
+    text = str(kind)
+    optional = "Optional" in text
+    if optional and "float" in text:
+        return _f(value) or None               # 0 也当"没有"（和老口径一致）
+    if optional and "dict" in text:
+        return value if isinstance(value, dict) else None
+    if "bool" in text:
+        return bool(value)
+    if "int" in text:
+        return int(_f(value) or 0)
+    if "float" in text:
+        return float(_f(value) or 0.0)
+    if "dict" in text.lower():
+        if not isinstance(value, dict):
+            return {}
+        if name == "buckets":
+            return {k: v for k, v in value.items() if isinstance(v, dict)}
+        return value
+    return value
 
 
 # ---------------------------------------------------------------------------

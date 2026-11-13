@@ -173,6 +173,7 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 | `inferhub_pricer/ladder.py` | 撮合簿 `[(价位, 卖家数)]`、剔自己 | **不能去重**：最低价那档的家数才是"货多不多" |
 | `inferhub_pricer/price.py` | pctOff ↔ 价格、0.1 格取整、`finalize_pct`（夹进区间 + 吸附） | 所有价格必须落回 0.1 网格 |
 | `inferhub_pricer/pause.py` | 停售：`PauseRecord`/`PauseStore`/`should_resume`/`status_text`/`row_fields` | **「回升一格就恢复」只此一份**；引擎与控制台都只调它 |
+| `inferhub_pricer/store.py` | **跨轮记忆的记录**：`SlotRecord`/`SwapRecord`/`NobookRecord`/`ModelRecord`/`RecheckRecord`/`Ledger` + `Store(state)` + `prune()` | 记录形状与过期规则只在这里；引擎里不许再 `setdefault(...)` 摸 state |
 | `inferhub_pricer/bounds.py` | **价格护栏唯一真源**：`bounds()` → `Bounds.lo/.hi` + `clamp`/`fits`/`explain` | 决策与手动改价共用；前端网格读 `/api/schema` 的 `grid` |
 | `inferhub_pricer/rowview.py` | **行契约单一真源**：`FIELDS` 字段表、`project()`、`patch()`、契约文件 | 加一列只改这张表；`tests/golden/row_contract.json` 与 `types.ts` 都被测试对账 |
 | `inferhub_pricer/market.py` | **市场价唯一算法**：`tick_of`/`collapse`/`view`，同价容差、零星档、主力价、砸价判定 | 撮合簿与公开挂单两条管线都走它；**不许**再各写一份 |

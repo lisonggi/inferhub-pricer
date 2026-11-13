@@ -11,22 +11,23 @@ import copy
 import json
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from .api import Hub
 from . import bounds as bounds_mod
 from . import control, estimate, market as market_mod, pause as pause_mod, rowview, safety, sensing
+from .store import (ModelRecord, NobookRecord, RecheckRecord, SlotRecord,
+                    Store, SwapRecord)
 from .control import Decision, Reason
 from .ladder import build_ladder, parse_price_points
 from .log import Log
 from .params import effective_max_pct, model_selected, resolve
 from .price import close_price, fmt, pct_of, price_of
 from . import ladder as ladder_map
-from .sensing import SWAP_TTL, f as _f, i as _i
+from .sensing import f as _f, i as _i
 
 SALES_WINDOW = 30 * 60            # 成交流水窗口：最近这么久内有这个模型的成交才算"卖得掉"
 BOOK_MIN_ROUNDS = 2               # 连续这么多轮"撮合簿里没我"才下结论（躲开改价后的目录延迟）
-NOBOOK_TTL = 6 * 3600             # "没挂出去"的记忆最多保留这么久（长时间无法确认就退回正常比价）
 LEDGER_KEEP = 4000                # 流水时间戳最多留这么多条（约 = 最近几千笔）
 LEDGER_MAX_PAGES = 3              # 一轮最多翻几页成交流水（平台一页最多 100 行）
 
@@ -154,6 +155,29 @@ class ModelResult:
         return rowview.project(self)
 
 
+class RowContext(NamedTuple):
+    """一轮里所有行共享的东西。
+
+    以前 `_handle_row` 有 14 个参数（slug / prefix / by_uuid / by_upid / market /
+    routable / report / written / cooldown / live / sales / capacity …），
+    调用方要按位置数着传。它们本来就一起旅行，所以打包成一个类型。
+    """
+
+    slug: str
+    prefix: str
+    by_uuid: dict
+    by_upid: dict
+    market: dict
+    routable: Optional[int]
+    report: "CycleReport"
+    written: dict
+    cooldown: float
+    live: bool
+    sales: dict
+    capacity: dict
+    store: Store
+
+
 @dataclass
 class CycleReport:
     rows: List[ModelResult] = field(default_factory=list)
@@ -221,12 +245,10 @@ class Engine:
         中间绝大部分成交。所以按时间戳水位**往前翻**，翻到已知数据或者翻页上限为止；
         正常情况下只需 1 次请求，成交很密集时才多花 1~2 次。
         """
-        store = self.state.setdefault("supply", {})
-        by_model: Dict[str, float] = {k: float(v) for k, v in (store.get("sales") or {}).items()}
-        counts: Dict[str, int] = {k: int(v) for k, v in (store.get("sales_count") or {}).items()}
-        recent = [[float(t), str(m)] for t, m in (store.get("sales_recent") or [])
-                  if isinstance(t, (int, float)) and m]
-        watermark = float(store.get("sales_watermark") or 0.0)
+        store = Store(self.state)
+        ledger = store.ledger()
+        by_model, counts = ledger.by_model, ledger.counts
+        watermark = ledger.watermark
 
         fresh = 0
         new_by_model: Dict[str, int] = {}
@@ -247,10 +269,8 @@ class Engine:
                 oldest = ts if oldest is None else min(oldest, ts)
                 if not model or ts <= watermark:
                     continue
-                by_model[model] = max(by_model.get(model, 0.0), ts)
-                counts[model] = counts.get(model, 0) + 1
+                ledger.add(ts, model)          # 最后一次成交时间 / 累计笔数 / 水位
                 new_by_model[model] = new_by_model.get(model, 0) + 1
-                recent.append([ts, model])
                 fresh += 1
             # 已经翻到手头已知的旧数据（或没更多数据）就不再浪费请求
             if oldest is None or oldest <= watermark or not data.get("hasMore"):
@@ -258,15 +278,10 @@ class Engine:
 
         now = time.time()
         if fresh:
-            watermark = max([watermark] + [t for t, _ in recent])
-            recent.sort()
-            recent = recent[-LEDGER_KEEP:]
-            store["sales"], store["sales_count"] = by_model, counts
-            store["sales_recent"], store["sales_watermark"] = recent, watermark
-        window_by_model: Dict[str, int] = {}
-        for ts, model in recent:
-            if now - ts <= SALES_WINDOW:
-                window_by_model[model] = window_by_model.get(model, 0) + 1
+            ledger.trim(LEDGER_KEEP)               # 只留最近 LEDGER_KEEP 笔
+            store.put_ledger(ledger)
+            watermark = ledger.watermark
+        window_by_model = ledger.window(now, SALES_WINDOW)
         window_total = sum(window_by_model.values())
         if fresh:
             self.log.info(f"成交流水：新增 {fresh} 笔，最近 {SALES_WINDOW // 60} 分钟我共成交 {window_total} 笔")
@@ -307,19 +322,18 @@ class Engine:
     # -- 主流程 -------------------------------------------------------------
     def run(self, live: bool = False) -> CycleReport:
         t0 = time.time()
+        store = Store(self.state)          # 跨轮记忆的类型化视图（一次 run 复用一个）
         calls0 = self.hub.calls
         cfg = self.cfg
 
         # /market 只用于"目录是否滞后"的交叉校验和展示，不参与定价核心 ->
         # 每 3 轮取一次就够（省 2/3 的调用），拿不到也不影响决策。
-        meta = self.state.setdefault("meta", {})
-        round_no = int(meta.get("round_no") or 0) + 1
-        meta["round_no"] = round_no
-        market = meta.get("market_cache") or {}
+        round_no = store.bump_round()
+        market = store.market_cache()
         if round_no % 3 == 1 or not market:
             try:
                 market = self.hub.market() or {}
-                meta["market_cache"] = market
+                store.put_market_cache(market)
             except Exception as e:  # noqa: BLE001
                 self.log.warn(f"拉取 /market 失败（继续，只用目录卡里的挂单）: {e}")
                 market = {}
@@ -386,14 +400,19 @@ class Engine:
                           f"[{slug}] 账号 {tab.get('providerCount', '?')} 个, 模型 {len(rows)} 行")
 
             for row in rows:
-                result = self._handle_row(row, slug, prefix, by_uuid, by_upid, market,
-                                          routable, report, written, cooldown,
-                                          live and not no_capacity, sales=sales,
-                                          capacity=meta)
+                ctx = RowContext(
+                    slug=slug, prefix=prefix, by_uuid=by_uuid, by_upid=by_upid,
+                    market=market, routable=routable, report=report, written=written,
+                    cooldown=cooldown, live=live and not no_capacity,
+                    sales=sales, capacity=meta, store=store)
+                result = self._handle_row(row, ctx)
                 if result is not None:
                     report.rows.append(result)
                     self._progress(report)
 
+        dropped = store.prune(time.time())        # 过期记录集中在这里清，状态文件不会越滚越大
+        if dropped:
+            self.log.info(f"清掉 {dropped} 条过期的跨轮记录（供给实测 / 改价观测 / 没挂出去）")
         report.verify = self._verify(written, live)
         report.changed = sum(1 for r in report.rows if r.written)
         report.calls = self.hub.calls - calls0
@@ -416,11 +435,7 @@ class Engine:
             pass
 
     # -- 单个模型 -----------------------------------------------------------
-    def _handle_row(self, row: dict, slug: str, prefix: str, by_uuid: dict, by_upid: dict,
-                    market: dict, routable, report: CycleReport, written: dict,
-                    cooldown: float, live: bool,
-                    sales: Optional[dict] = None,
-                    capacity: Optional[dict] = None) -> Optional[ModelResult]:
+    def _handle_row(self, row: dict, ctx: "RowContext") -> Optional[ModelResult]:
         """一个模型的一轮：感知 -> 估计 -> 控制 -> 安全 -> 写入 -> 记账。
 
         这一版把"读事实"和"做判断"彻底分开（v2.5 之前是揉在一起的）：
@@ -428,7 +443,13 @@ class Engine:
             estimate.update 维护这个模型的在线统计量（成交速率 / 份额 / 跟随倾向）
             control.decide  纯函数：给定事实 + 估计 -> 该干什么
             safety.screen   动作屏蔽 + 熔断：控制层想干的，这里决定允不允许
+
+        跨轮记忆全部走 ctx.store 的类型化记录（store.py）：记录形状与过期规则只有那里知道。
         """
+        (slug, prefix, by_uuid, by_upid) = (ctx.slug, ctx.prefix, ctx.by_uuid, ctx.by_upid)
+        (market, routable, report) = (ctx.market, ctx.routable, ctx.report)
+        (written, cooldown, live) = (ctx.written, ctx.cooldown, ctx.live)
+        (sales, capacity, store) = (ctx.sales, ctx.capacity, ctx.store)
         upid, uuid = row.get("upstreamModelId"), row.get("upstreamCatalogModelId")
         if not upid or not uuid:
             return None
@@ -442,8 +463,8 @@ class Engine:
             card = by_uuid.get(uuid) or by_upid.get(upid)
             official = _f(row.get("officialInputPerMtok")) or 0.0
             pct = _f(row.get("pctOff"))
-            store = pause_mod.PauseStore(self.state)
-            rec = store.get(model_key)
+            pause_store = pause_mod.PauseStore(self.state)
+            rec = pause_store.get(model_key)
             ref_pct, ref_units, floor_pct = self._market_snapshot(card, official)
             resume, why = self._resume_decision(rec, model_key, slug, uuid,
                                                 ref_pct, now, live)
@@ -474,60 +495,49 @@ class Engine:
         sales = sales or {}
         capacity = capacity or {}
 
-        supply_store = self.state.setdefault("supply", {})
-        nobook_store = supply_store.setdefault("nobook", {})
-        slot_store = supply_store.setdefault("slots", {})
-        swap_store = supply_store.setdefault("swap", {})
-        zero_store = supply_store.setdefault("zero", {})
-        est_store = self.state.setdefault("estimate", {})
-
         # 「簿里没我」+「我到底有几家」都要跨轮记忆：单轮观测会被自己的改价弄瞎
-        nb = nobook_store.get(model_key) or {}
-        prev_on = bool(nb.get("on"))
-        if prev_on and now - float(nb.get("ts") or 0) > NOBOOK_TTL:
-            prev_on, prev_streak = False, 0        # 太久没确认过 -> 退回正常比价
-        else:
-            prev_streak = int(nb.get("streak") or 0)
-        swap_rec = swap_store.get(model_key)
-        if swap_rec and now - float(swap_rec.get("ts") or 0) > SWAP_TTL:
-            swap_store.pop(model_key, None)
-            swap_rec = None
+        nb = store.nobook(model_key, now)          # 过期自动退回正常比价
+        prev_on, prev_streak = nb.on, nb.streak
+        swap_rec = store.swap(model_key, now)      # 过期自动丢掉
+        slot_rec = store.slot(model_key, now)
 
         # ---- 感知层 ------------------------------------------------------
         facts = sensing.build(row, card, market.get(model_key), model_key,
                               routable=routable,
                               drained_ratio=capacity.get("drained_ratio"),
                               remaining_pct=capacity.get("remaining_pct"),
-                              sales=sales, slot_rec=slot_store.get(model_key),
-                              swap=swap_rec, prev_nobook=prev_on, streak=prev_streak)
+                              sales=sales,
+                              slot_rec=(slot_rec.to_dict() if slot_rec else None),
+                              swap=(swap_rec.to_dict() if swap_rec else None),
+                              prev_nobook=prev_on, streak=prev_streak)
         if facts is None:
             return None
-        nobook_store[model_key] = {"on": facts.unlisted, "streak": facts.unlisted_rounds,
-                                   "ts": now}
+        store.put_nobook(NobookRecord(model_key, on=facts.unlisted,
+                                      streak=facts.unlisted_rounds, since=now))
 
         # ---- 落盘实测结果 -------------------------------------------------
         sup = facts.supply or {}
         if sup.get("new") is not None:
-            slot_store[model_key] = {"k": int(sup["new"]), "cnt": int(facts.tier_units),
-                                     "ts": now, "method": "swap"}
-            swap_store.pop(model_key, None)
-            zero_store.pop(model_key, None)
+            store.put_slot(SlotRecord(model_key, k=int(sup["new"]),
+                                      tier_units=int(facts.tier_units), since=now,
+                                      method="swap"))
+            store.drop_swap(model_key)
+            store.drop_zero(model_key)
         elif sup.get("zero_strike"):
             # 两条等式都在 0 上对上：可能真 0，也可能簿还没刷新 -> 连续攒够才算
-            strikes = int((zero_store.get(model_key) or {}).get("n") or 0) + 1
-            zero_store[model_key] = {"n": strikes, "ts": now}
-            swap_store.pop(model_key, None)
+            strikes = store.bump_zero(model_key, now)
+            store.drop_swap(model_key)
             if strikes >= sensing.SLOT_ZERO_STRIKES:
-                slot_store[model_key] = {"k": 0, "cnt": int(facts.tier_units),
-                                         "ts": now, "method": "swap-zero"}
-                zero_store.pop(model_key, None)
+                store.put_slot(SlotRecord(model_key, k=0, tier_units=int(facts.tier_units),
+                                          since=now, method="swap-zero"))
+                store.drop_zero(model_key)
         elif sup.get("evaluated"):
-            swap_store.pop(model_key, None)      # 对不上（对手也在动价）-> 样本作废
+            store.drop_swap(model_key)           # 对不上（对手也在动价）-> 样本作废
 
         report.examined += 1
 
         # ---- 估计层 ------------------------------------------------------
-        est_prev = estimate.ModelEstimate.from_state(model_key, est_store.get(model_key))
+        est_prev = estimate.ModelEstimate.from_state(model_key, store.estimate_raw(model_key))
         est = estimate.update(
             est_prev, facts,
             new_sales=int((sales.get("new_by_model") or {}).get(model_key) or 0),
@@ -597,15 +607,15 @@ class Engine:
                           f"（官方 {fmt(facts.official)}），已拒绝跟随")
 
         # 估计结果先落盘（无论这一轮改不改价），下一轮才有连续性
-        est_store[model_key] = est.to_state()
+        store.put_estimate(model_key, est.to_state())
 
         if d.action != control.SET or d.target_pct_off is None:
             return result
 
         target = d.target_pct_off
-        prev = (self.state.get("models") or {}).get(model_key) or {}
-        if cooldown and prev.get("ts") and now - prev["ts"] < cooldown:
-            left = int(cooldown - (now - prev["ts"]))
+        prev = store.model(model_key)
+        left = prev.cooldown_left(now, cooldown) if prev is not None else 0
+        if left:
             self.log.info(f"  {model_key}: 冷却中（{left}s），目标 pctOff {fmt(target, 1)} 顺延")
             result.action = "hold"
             result.reason = Reason.HOLD_COOLDOWN.value
@@ -635,25 +645,22 @@ class Engine:
         # 记下这次改价的「改前簿」：下一轮拿到「改后簿」就能用双向差分把
         # 「我这个模型到底挂出了几家」精确算出来（k = 旧档少了几家 = 新档多了几家）。
         if facts.my_price:
-            swap_store[model_key] = {
-                "p0": float(facts.my_price), "p1": float(d.target_price or 0.0),
-                "c00": sensing.count_at(facts.book_raw, facts.my_price),
-                "c10": sensing.count_at(facts.book_raw, d.target_price),
-                "ts": now,
-            }
+            store.put_swap(SwapRecord(
+                model_key, p0=float(facts.my_price), p1=float(d.target_price or 0.0),
+                c00=sensing.count_at(facts.book_raw, facts.my_price),
+                c10=sensing.count_at(facts.book_raw, d.target_price), since=now))
         # 降价要开一个"试次"：观察窗结束后用成交笔数判断这次降价到底有没有用
         est = estimate.start_trial(est, facts, target, now)
-        est_store[model_key] = est.to_state()
+        store.put_estimate(model_key, est.to_state())
 
-        self.state.setdefault("models", {})[model_key] = {
-            "pct_off": target, "price": d.target_price, "ts": now,
-            "reason": d.reason.value, "slug": slug, "uuid": uuid,
-        }
+        store.put_model(ModelRecord(model_key, pct_off=target, price=d.target_price,
+                                    since=now, reason=d.reason.value, slug=slug, uuid=uuid))
         self.log.info(line + "   [已下发]", sse=False)
         return result
 
     # -- 回读校验 -----------------------------------------------------------
     def _verify(self, written: dict, live: bool) -> dict:
+        store = Store(self.state)
         out = {"checked": 0, "ok": 0, "mismatch": [], "skipped": True}
         if not live or not written or not self.cfg.get("verify_writes", True):
             return out
@@ -671,23 +678,16 @@ class Engine:
                 got = _f(live_pct.get(uuid))
                 if got is not None and abs(got - round(float(target), 1)) < 0.05:
                     out["ok"] += 1
-                    rec = (self.state.get("models") or {}).get(model_key)
-                    if rec:
-                        rec.pop("verify_fail", None)
+                    store.verify_ok(model_key)
                 else:
                     out["mismatch"].append({"model": model_key, "want": round(float(target), 1),
                                             "got": got})
                     self.log.warn(f"  ⚠ 回读不一致 {model_key}: 期望 pctOff {fmt(target, 1)}, "
                                   f"平台显示 {fmt(got, 1)}（下一轮立刻重试）")
                     # 平台没收下这次改价 -> 清掉冷却时间戳，下一轮别被冷却挡住
-                    rec = (self.state.get("models") or {}).get(model_key)
-                    if rec:
-                        rec["verify_fail"] = time.time()
-                        rec["ts"] = 0
+                    store.verify_failed(model_key, time.time())
                     # 这次改价没生效 -> 改前/改后那对簿不能用来校准（会把 0 当成真值）
-                    swap_all = (self.state.get("supply") or {}).get("swap")
-                    if isinstance(swap_all, dict):
-                        swap_all.pop(model_key, None)
+                    store.drop_swap(model_key)
         if out["checked"] and out["ok"] == out["checked"]:
             self.log.info(f"回读校验通过：{out['ok']}/{out['checked']} 个模型的价格已生效")
         elif out["mismatch"]:
@@ -712,8 +712,7 @@ class Engine:
 
         会真的改价！所以 live=False 时只演练（读一遍簿、算出要改成什么，不写）。
         """
-        supply_store = self.state.setdefault("supply", {})
-        slot_store = supply_store.setdefault("slots", {})
+        store = Store(self.state)
         report = {"ok": False, "live": live, "models": {}, "restored": None}
         slug = slug or self._pick_upstream()
         if not slug:
@@ -817,8 +816,9 @@ class Engine:
             report["models"][mid] = {"k": k1 if agree else None, "old": k1, "new": k2,
                                      "tier": g["c00"], "agree": bool(agree)}
             if agree:
-                slot_store[f"{prefix}/{mid}"] = {"k": int(k1), "cnt": int(g["c00"]),
-                                                 "ts": time.time(), "method": "probe"}
+                store.put_slot(SlotRecord(f"{prefix}/{mid}", k=int(k1),
+                                          tier_units=int(g["c00"]),
+                                          since=time.time(), method="probe"))
         good = sum(1 for v in report["models"].values() if v["agree"])
         report["ok"] = True
         report["agreed"] = f"{good}/{len(plan)}"
@@ -861,11 +861,10 @@ class Engine:
         out["ok"] = not out.get("error")
         if out["batches"]:
             # 只有真的打通过才记账（失败了下一轮重试，别等半小时）
-            prev = (self.state.get("recheck") or {}).get(slug) or {}
-            idle = 0 if out["recovered"] else int(prev.get("idle") or 0) + 1
-            self.state.setdefault("recheck", {})[slug] = {
-                "ts": time.time(), "target": target, "probed": out["probed"],
-                "recovered": out["recovered"], "idle": idle}
+            store = Store(self.state)
+            prev = store.recheck(slug) or RecheckRecord(slug)
+            store.put_recheck(prev.next(recovered=out["recovered"], probed=out["probed"],
+                                        ts=time.time(), target=target))
             self.log.info(f"已让平台重新检查账号（{slug}：{out['probed']} 个 / "
                           f"{out['batches']} 批，恢复 {out['recovered']}）")
         return out
@@ -884,13 +883,10 @@ class Engine:
         minutes = float(self.cfg.get("recheck_minutes") or 0)
         if minutes <= 0:
             return False
-        recs = [v for v in (self.state.get("recheck") or {}).values() if isinstance(v, dict)]
-        if not recs:
+        last = Store(self.state).recheck_last()
+        if last is None:
             return True
-        last = max(recs, key=lambda v: float(v.get("ts") or 0))
-        idle = int(last.get("idle") or 0)
-        every = minutes * 60 * min(4.0, 2.0 ** min(2, idle))
-        return (time.time() - float(last.get("ts") or 0)) >= every
+        return last.due(time.time(), minutes)
 
     @staticmethod
     def _market_snapshot(card: Optional[dict], official: float):

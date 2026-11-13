@@ -2,6 +2,40 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [3.11.0] - 2026-11-14
+
+### 重构：`state.json` 从九个无主命名空间变成有名字的记录（架构评审第 7 项）
+
+之前 `state.json` 里躺着九个没有主人的命名空间（`supply.slots` / `supply.swap` /
+`supply.zero` / `supply.nobook` / `supply.sales*` / `models` / `recheck` / `meta` /
+`estimate`），形状靠约定、过期规则散在三个文件里（`NOBOOK_TTL` / `SWAP_TTL` / `SLOT_TTL`），
+引擎里十几处 `setdefault(...).get(...)` 手工搬字典。`_handle_row` 因此有 **14 个参数**。
+
+现在 `inferhub_pricer/store.py` 给每条记录起了名字，它自己知道怎么序列化、什么时候过期：
+
+| 记录 | 是什么 | 过期 |
+|---|---|---|
+| `SlotRecord` | 我到底挂出了几家（双向差分实测） | `SLOT_TTL` 标记陈旧，`SLOT_MAX_TTL` 丢弃 |
+| `SwapRecord` | 一次改价的改前/改后簿（差分原料） | 太早读不了（`SWAP_MIN_AGE`），`SWAP_TTL` 作废 |
+| `NobookRecord` | 连续几轮"簿里没我" | `NOBOOK_TTL` 后退回正常比价 |
+| `ModelRecord` | 我上次下发的价（冷却 + 回读校验） | 冷却剩余秒数由记录算 |
+| `RecheckRecord` | 让平台重探账号的节奏 | 空转一次退避翻倍（最多 4 倍） |
+| `Ledger` | 我自己的成交流水（append-only） | 只留最近 `LEDGER_KEEP` 笔 |
+
+| 之前 | 现在 |
+|---|---|
+| `_handle_row(row, slug, prefix, by_uuid, by_upid, market, routable, report, written, cooldown, live, sales, capacity)` | `_handle_row(row, ctx)`：12 个参数打包成 `RowContext` |
+| 5 个 `setdefault("supply")...` 命名空间手工搬 | `store.slot() / .swap() / .nobook() / .bump_zero()` |
+| 过期规则散在引擎、sensing 两处 | 记录的 `expired(now)` / `stale(now)` / `readable(now)` |
+| 过期记录永远留在 state.json 里 | 每轮 `store.prune(now)` 集中清理（日志会说清掉几条） |
+| `ModelEstimate.to_state()` 手写 23 键清单，加字段就静默丢学习状态 | `dataclasses.fields` 自动导出；新测试断言"字段集合 == state 键集合" |
+
+兼容性：`Ledger` 沿用历史键名（`sales` / `sales_count` / `sales_recent` /
+`sales_watermark`）—— 换布局会让线上已有的几万条流水作废（水位归零、重复计数）。
+`paused` 仍归 `pause.PauseStore`，`safety` 仍归 `safety.py`，没有第三份。
+
+测试：395 条全绿（新增 `tests/test_store.py` 33 条 + `test_estimate` 里 4 条状态往返）。
+
 ## [3.10.0] - 2026-11-14
 
 ### 重构：「这个价允不允许」只有一个定义（架构评审第 5 项）
