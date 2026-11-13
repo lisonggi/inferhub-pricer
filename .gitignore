@@ -11,6 +11,13 @@ state.json.tmp*
 pricing.log.jsonl
 pricing.log.jsonl.1
 demo.log.jsonl
+data/
+data.bak.*
+
+# ===== ä¸€æ¬¡æ€§è¿ç»´ / æ¢æµ‹è„šæœ¬ï¼šç”¨å®Œå³åˆ ï¼Œç¦æ­¢å…¥åº“ =====
+_*.sh
+_*.py
+pricer.tgz
 
 # ===== Python =====
 __pycache__/
@@ -37,7 +44,3 @@ web/.vite/
 .vscode/
 .DS_Store
 Thumbs.db
-
-# ===== Ò»´ÎĞÔÔËÎ¬/Ì½²â½Å±¾£ºÓÃÍê¼´É¾£¬½ûÖ¹Èë¿â =====
-_*.sh
-_*.py
