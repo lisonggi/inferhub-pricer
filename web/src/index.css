@@ -2,63 +2,96 @@
 @tailwind components;
 @tailwind utilities;
 
+/*
+  出价台（price desk）设计系统
+  ------------------------------------------------------------------
+  深色为主、黄铜一点点。颜色只有三种职责：
+    · 黄铜 primary  = "我 / 当前操作"，全站只有这一个强调色
+    · up / down     = 价格的两种方向（抬价 = 绿，让价 = 红），只用在数据上
+    · 其余全是灰阶，靠 hairline 和字重分层，不靠阴影和圆角
+  数字一律等宽 + tabular-nums，右对齐；行高 30px，一屏能看 20 行以上。
+*/
 @layer base {
   :root {
-    --background: 0 0% 100%;
-    --foreground: 222 47% 11%;
+    --font-ui: "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC",
+      "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+    --font-num: "Cascadia Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo,
+      Consolas, monospace;
+
+    --background: 210 22% 97%;
+    --foreground: 216 30% 12%;
     --card: 0 0% 100%;
-    --card-foreground: 222 47% 11%;
+    --card-foreground: 216 30% 12%;
     --popover: 0 0% 100%;
-    --popover-foreground: 222 47% 11%;
-    --primary: 221 83% 53%;
-    --primary-foreground: 210 40% 98%;
-    --secondary: 210 40% 96%;
-    --secondary-foreground: 222 47% 11%;
-    --muted: 210 40% 96%;
-    --muted-foreground: 215 16% 47%;
-    --accent: 210 40% 96%;
-    --accent-foreground: 222 47% 11%;
-    --destructive: 0 72% 51%;
-    --destructive-foreground: 210 40% 98%;
-    --success: 142 71% 45%;
-    --warning: 38 92% 50%;
-    --border: 214 32% 91%;
-    --input: 214 32% 91%;
-    --ring: 221 83% 53%;
-    --radius: 0.65rem;
+    --popover-foreground: 216 30% 12%;
+    --primary: 40 72% 32%;
+    --primary-foreground: 42 60% 97%;
+    --secondary: 214 20% 93%;
+    --secondary-foreground: 216 30% 16%;
+    --muted: 214 20% 94%;
+    --muted-foreground: 215 12% 42%;
+    --accent: 214 22% 90%;
+    --accent-foreground: 216 30% 14%;
+    --destructive: 4 62% 44%;
+    --destructive-foreground: 0 0% 100%;
+    --success: 152 52% 30%;
+    --warning: 32 82% 38%;
+    --border: 214 18% 86%;
+    --input: 214 18% 82%;
+    --ring: 40 72% 42%;
+    --radius: 0.25rem;
   }
 
   .dark {
-    --background: 222 47% 7%;
-    --foreground: 210 40% 96%;
-    --card: 222 40% 10%;
-    --card-foreground: 210 40% 96%;
-    --popover: 222 40% 10%;
-    --popover-foreground: 210 40% 96%;
-    --primary: 217 91% 60%;
-    --primary-foreground: 222 47% 11%;
-    --secondary: 217 33% 17%;
-    --secondary-foreground: 210 40% 96%;
-    --muted: 217 33% 15%;
-    --muted-foreground: 215 20% 65%;
-    --accent: 217 33% 18%;
-    --accent-foreground: 210 40% 96%;
-    --destructive: 0 63% 45%;
-    --destructive-foreground: 210 40% 98%;
-    --success: 142 70% 45%;
-    --warning: 38 92% 52%;
-    --border: 217 33% 20%;
-    --input: 217 33% 22%;
-    --ring: 217 91% 60%;
+    --background: 216 26% 6%;
+    --foreground: 214 16% 90%;
+    --card: 216 22% 9%;
+    --card-foreground: 214 16% 92%;
+    --popover: 216 22% 10%;
+    --popover-foreground: 214 16% 92%;
+    --primary: 42 64% 52%;
+    --primary-foreground: 216 30% 8%;
+    --secondary: 216 18% 15%;
+    --secondary-foreground: 214 16% 90%;
+    --muted: 216 18% 13%;
+    --muted-foreground: 214 11% 60%;
+    --accent: 216 18% 17%;
+    --accent-foreground: 214 16% 92%;
+    --destructive: 6 58% 56%;
+    --destructive-foreground: 216 30% 8%;
+    --success: 152 40% 50%;
+    --warning: 38 74% 56%;
+    --border: 216 15% 17%;
+    --input: 216 15% 20%;
+    --ring: 42 64% 52%;
   }
 
   * {
     @apply border-border;
   }
 
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
   body {
     @apply bg-background text-foreground antialiased;
-    font-feature-settings: "rlig" 1, "calt" 1;
+    font-family: var(--font-ui);
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* 键盘可用：焦点永远是清楚的黄铜环 */
+  :focus-visible {
+    outline: 2px solid hsl(var(--ring));
+    outline-offset: 1px;
+  }
+
+  ::selection {
+    background: hsl(var(--primary) / 0.28);
   }
 
   ::-webkit-scrollbar {
@@ -69,15 +102,54 @@
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    @apply rounded-full bg-border;
+    background: hsl(var(--border));
+    border-radius: 6px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    @apply bg-muted-foreground/40;
+    background: hsl(var(--muted-foreground) / 0.5);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.001ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.001ms !important;
+    }
   }
 }
 
 @layer utilities {
+  /* 所有数字：等宽 + 等宽数字，纵向对齐 */
+  .num {
+    font-family: var(--font-num);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
+  }
   .tabular {
     font-variant-numeric: tabular-nums;
+  }
+  /* 台面线：比 border 更轻的一根，用来分栏而不制造卡片 */
+  .hairline {
+    border-color: hsl(var(--border));
+  }
+  /* 表格粘性表头下的细影，滚动时也不糊 */
+  .desk-head {
+    background: hsl(var(--card));
+    box-shadow: inset 0 -1px 0 hsl(var(--border));
+  }
+  .desk-row-selected {
+    background: hsl(var(--primary) / 0.1);
+    box-shadow: inset 2px 0 0 hsl(var(--primary));
+  }
+  .brass {
+    color: hsl(var(--primary));
+  }
+  .text-up {
+    color: hsl(var(--success));
+  }
+  .text-down {
+    color: hsl(var(--destructive));
   }
 }

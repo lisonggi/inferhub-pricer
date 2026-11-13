@@ -1,18 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
-import { KeyRound, LineChart, Sparkles, Wallet } from "lucide-react"
 
-import { LogPanel } from "@/components/LogPanel"
-import { MarketTable } from "@/components/MarketTable"
-import { ModelTable } from "@/components/ModelTable"
-import { ParamsPanel } from "@/components/ParamsPanel"
-import { PriceDialog } from "@/components/PriceDialog"
 import { AccountsDialog } from "@/components/AccountsDialog"
-import { StatsRow } from "@/components/StatsRow"
-import { TopBar } from "@/components/TopBar"
-import { Badge } from "@/components/ui/badge"
+import { DeskTable } from "@/components/DeskTable"
+import { Inspector } from "@/components/Inspector"
+import { LogStream } from "@/components/LogStream"
+import { MarketBook } from "@/components/MarketBook"
+import { RangeDialog } from "@/components/RangeDialog"
+import { SettingsPanel } from "@/components/SettingsPanel"
+import { StatusRail, type View } from "@/components/StatusRail"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent } from "@/components/ui/card"
 import {
   Dialog,
   DialogContent,
@@ -22,7 +19,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Toaster } from "@/components/ui/sonner"
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { api, withToken } from "@/lib/api"
 import { applyTheme, getTheme, watchSystemTheme, type Theme } from "@/lib/theme"
 import type {
@@ -37,17 +33,17 @@ export default function App() {
   const [snap, setSnap] = useState<Snapshot | null>(null)
   const [market, setMarket] = useState<MarketSnapshot | null>(null)
   const [account, setAccount] = useState<AccountInfo | null>(null)
-  const [view, setView] = useState<"mine" | "market">("market")
+  const [view, setView] = useState<View>("desk")
   const [marketLoading, setMarketLoading] = useState(false)
   const [logs, setLogs] = useState<LogLine[]>([])
   const [busy, setBusy] = useState(false)
   const [saving, setSaving] = useState(false)
   const [dirty, setDirty] = useState(false)
-  const [picked, setPicked] = useState<Row | null>(null)
+  const [pickedModel, setPickedModel] = useState<string | null>(null)
+  const [priceRow, setPriceRow] = useState<Row | null>(null)
   const [accountsOpen, setAccountsOpen] = useState(false)
   const [confirmLive, setConfirmLive] = useState(false)
   const [theme, setTheme] = useState<Theme>(() => getTheme())
-  const sseRef = useRef<EventSource | null>(null)
   const seqRef = useRef(0)
   const revRef = useRef(0)
 
@@ -85,9 +81,7 @@ export default function App() {
     ])
     if (st.status === "fulfilled") {
       setStatus(st.value)
-      if (typeof st.value.rev === "number") {
-        revRef.current = Math.max(revRef.current, st.value.rev)
-      }
+      if (typeof st.value.rev === "number") revRef.current = Math.max(revRef.current, st.value.rev)
     }
     if (sn.status === "fulfilled" && sn.value) {
       setSnap(sn.value)
@@ -103,10 +97,7 @@ export default function App() {
       api.schema(),
       fetch(withToken("/api/logs?since=0")).then((r) => r.json()),
     ])
-    if (st.status === "fulfilled") {
-      setStatus(st.value)
-      if (st.value.hasKey) setView("mine")
-    }
+    if (st.status === "fulfilled") setStatus(st.value)
     if (cf.status === "fulfilled") {
       setCfg(cf.value)
       setOrig(cf.value)
@@ -122,9 +113,8 @@ export default function App() {
   useEffect(() => {
     void loadAll()
     // 状态靠 SSE 推送；这里兜底：漏事件、页面被挂起后恢复、SSE 断线期间。
-    // 自动运行开着的时候刷新要更勤（否则改完价要等半分钟才看见）。
     // 每 2 秒问一次 status（几百字节）；rev 一变就拉整份快照 ——
-    // 不管 SSE 有没有被代理挡住，界面最多 2 秒就同步（这是"操作完立刻能看到"的兜底）
+    // 不管 SSE 有没有被代理挡住，界面最多 2 秒就同步（"操作完立刻能看到"的兜底）
     const t = setInterval(async () => {
       try {
         const st = await api.status()
@@ -153,9 +143,9 @@ export default function App() {
     void loadMarket(false)
   }, [loadMarket])
 
-  // 停在「全市场行情」页时定时问一次（后端 stale-while-revalidate，自己决定要不要真刷新）
+  // 停在「全市场」页时定时问一次（后端 stale-while-revalidate，自己决定要不要真刷新）
   useEffect(() => {
-    if (view !== "market") return
+    if (view !== "book") return
     const t = setInterval(() => void loadMarket(false), 30000)
     return () => clearInterval(t)
   }, [view, loadMarket])
@@ -180,7 +170,6 @@ export default function App() {
         withToken(`/api/events?since=${seqRef.current}&rev=${revRef.current}`)
       )
       es = es2
-      sseRef.current = es2
       es2.onmessage = (ev) => {
         let data: { seq?: number; rev?: number; lines?: LogLine[] }
         try {
@@ -188,9 +177,7 @@ export default function App() {
         } catch {
           return
         }
-        if (typeof data.seq === "number") {
-          seqRef.current = Math.max(seqRef.current, data.seq)
-        }
+        if (typeof data.seq === "number") seqRef.current = Math.max(seqRef.current, data.seq)
         if (data.lines?.length) {
           setLogs((prev) => {
             const seen = new Set(prev.map((l) => l.seq))
@@ -217,7 +204,6 @@ export default function App() {
       closed = true
       if (timer) window.clearTimeout(timer)
       es?.close()
-      sseRef.current = null
     }
   }, [refreshLive])
 
@@ -263,7 +249,7 @@ export default function App() {
         }
         toast.success(
           real
-            ? `已执行：检查 ${s?.examined} 个模型，改价 ${s?.changed} 个${s?.verified ? `，回读校验 ${s.verified} 个通过` : ""}`
+            ? `检查 ${s?.examined} 个模型，改价 ${s?.changed} 个${s?.verified ? `，回读校验 ${s.verified} 个通过` : ""}`
             : `演练完成：${s?.would_change} 个模型需要调整`,
           {
             id: t,
@@ -272,14 +258,14 @@ export default function App() {
             }${s?.mismatch ? ` · ⚠ ${s.mismatch} 个回读不一致` : ""}`,
           }
         )
-        await refreshLive(true)          // 写完/回读校验后的最终快照，别再让用户手动刷新
+        await refreshLive(true)
       } catch (e) {
         toast.error("运行失败", { description: (e as Error).message, id: t })
       } finally {
         setBusy(false)
       }
     },
-    [cfg?.dry_run, refreshLive]
+    [cfg, refreshLive]
   )
 
   const patch = useCallback((p: Partial<Config>) => {
@@ -304,7 +290,6 @@ export default function App() {
             toast.success("API key 有效", {
               description: `${acc.email ?? ""} ${acc.roles?.join("/") ?? ""}`,
             })
-            setView("mine")
           } catch (e) {
             setAccount(null)
             toast.error("API key 校验失败", { description: (e as Error).message })
@@ -327,7 +312,7 @@ export default function App() {
         return
       }
       await saveCfg({ dry_run: true } as Partial<Config>)
-      toast.info("已切换回 DRY-RUN（演练模式）")
+      toast.info("已切回演练模式（不改价）")
     },
     [saveCfg]
   )
@@ -347,7 +332,6 @@ export default function App() {
     }
   }, [])
 
-  /** 单模型最高出价：批量设置 / 清除（空数组 = 一键清掉全部，回落全局值） */
   const clearHalt = useCallback(
     async (models: string[]) => {
       try {
@@ -384,9 +368,7 @@ export default function App() {
           }
         )
         if (out.failed?.length) {
-          toast.error(`${out.failed.length} 个没成功`, {
-            description: out.failed.slice(0, 3).join("、"),
-          })
+          toast.error(`${out.failed.length} 个没成功`, { description: out.failed.slice(0, 3).join("、") })
         }
       } catch (e) {
         toast.error("停售/恢复失败", { description: (e as Error).message })
@@ -406,9 +388,7 @@ export default function App() {
         setDirty(false)
         toast.success(msg, {
           description:
-            Object.keys(table).length === 0
-              ? `全部回落到全局上限 ${res.config.max_pct_off}%`
-              : `下一轮决策即生效`,
+            Object.keys(table).length === 0 ? `全部回落到全局 ${res.config.max_pct_off}%` : "下一轮决策即生效",
         })
       } catch (e) {
         toast.error("保存失败", { description: (e as Error).message })
@@ -421,7 +401,7 @@ export default function App() {
     async (models: string[], value: number) => {
       const table = { ...((cfg?.model_max_pct_off as Record<string, number>) || {}) }
       for (const m of models) table[m] = value
-      await applyCaps(table, `${models.length} 个模型的最高出价已设为 ${value}%`)
+      await applyCaps(table, `${models.length} 个模型的最高折扣已设为 ${value}%`)
     },
     [cfg, applyCaps]
   )
@@ -451,132 +431,112 @@ export default function App() {
 
   const submitAsk = useCallback(
     async (pctOff: number, force: boolean) => {
-      if (!picked) return
+      if (!priceRow) return
       try {
-        const out = await api.ask({ slug: picked.slug, uuid: picked.uuid, pctOff, force })
-        if (out.applied) toast.success(`${picked.model} 已设为折扣 ${out.pctOff}%`)
-        else toast.info("已模拟（dry-run 未下发）", { description: "切到「实盘」或勾选强制下发才会真正改价" })
+        const out = await api.ask({ slug: priceRow.slug, uuid: priceRow.uuid, pctOff, force })
+        if (out.applied) toast.success(`${priceRow.model} 已设为折扣 ${out.pctOff}%`)
+        else toast.info("已模拟（演练模式未下发）", { description: "切到实盘或勾选强制下发才会真正改价" })
+        setPriceRow(null)
         setSnap(await api.snapshot())
       } catch (e) {
         toast.error("改价失败", { description: (e as Error).message })
       }
     },
-    [picked]
+    [priceRow]
   )
 
+  // 选中的行跟着快照走（每轮都在变，不能存整行）
+  const selectedRow = useMemo(
+    () => (snap?.rows ?? []).find((r) => r.model === pickedModel) ?? null,
+    [snap, pickedModel]
+  )
+  const modelCaps = (cfg?.model_max_pct_off as Record<string, number>) || {}
+
   return (
-    <div className="min-h-screen">
-      <TopBar
+    <div className="flex h-full min-h-screen flex-col">
+      <StatusRail
         status={status}
-        busy={busy || !!status?.running}
+        snap={snap}
+        busy={busy}
         theme={theme}
-        onThemeChange={setTheme}
+        view={view}
+        onView={setView}
         onRun={() => void runCycle()}
-        onRefresh={() => void runCycle({ live: false })}
+        onDryRun={() => void runCycle({ live: false })}
         onToggleAuto={(v) => void toggleAuto(v)}
-        onToggleMode={(live) => void toggleMode(live)}
+        onMode={(live) => void toggleMode(live)}
+        onTheme={setTheme}
+        onAccounts={() => setAccountsOpen(true)}
+        onCalibrate={() => void calibrate()}
       />
 
-      <main className="mx-auto max-w-[1600px] space-y-4 px-4 py-4">
-        {status && !status.hasKey && (
-          <Card className="border-primary/30 bg-primary/[0.06]">
-            <CardContent className="flex flex-wrap items-center gap-3 p-4">
-              <KeyRound className="h-5 w-5 text-primary" />
-              <div className="min-w-[280px] flex-1">
-                <div className="text-sm font-medium">当前显示的是真实公开行情（不需要 key）</div>
-                <p className="text-xs text-muted-foreground">
-                  要看到<b>你自己的挂单</b>、拿到<b>完整决策</b>并<b>真实改价</b>，需要一把 config 类型的 key：
-                  dashboard → API Keys → 新建 → kind 选 <b>config</b>（可读价、可改价；不能花钱、不能提现）。
-                  粘贴到右侧「参数 → API Key」，会自动校验并切到你的账户视图。
-                </p>
-              </div>
-              <Button size="sm" variant="secondary" onClick={() => void loadMarket(true)}>
-                刷新公开行情
-              </Button>
-            </CardContent>
-          </Card>
-        )}
+      {/* 没有 key / 已连接：两条细带，不占地方 */}
+      {status && !status.hasKey && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-primary/[0.06] px-3 py-1 text-[11px]">
+          <span className="font-medium">现在看到的是公开行情</span>
+          <span className="text-muted-foreground">
+            要看自己的挂单、拿到完整决策并真实改价，需要在「参数」里填一把 config 类型的 key
+            （dashboard → API Keys → kind 选 config）。
+          </span>
+          <Button size="sm" variant="ghost" className="ml-auto h-6 px-2 text-[11px]" onClick={() => setView("settings")}>
+            去填 key
+          </Button>
+        </div>
+      )}
+      {account && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-3 py-1 text-[11px] text-muted-foreground">
+          <span className="text-up">●</span>
+          <span className="text-foreground">{account.email ?? account.id}</span>
+          <span>{account.status ?? "active"}</span>
+          {(account.roles ?? []).map((r) => (
+            <span key={r} className="rounded-sm border border-border px-1 text-[10px]">{r}</span>
+          ))}
+          {account.balances && Object.keys(account.balances).length > 0 && (
+            <span className="num">
+              {Object.entries(account.balances).map(([k, v]) => `${k} ${v}`).join(" · ")}
+            </span>
+          )}
+          <span className="num ml-auto">{status?.keyMasked}</span>
+        </div>
+      )}
 
-        {account && (
-          <Card className="border-success/30 bg-success/[0.05]">
-            <CardContent className="flex flex-wrap items-center gap-3 p-3 text-xs">
-              <Wallet className="h-4 w-4 text-success" />
-              <span className="font-medium">已连接：{account.email ?? account.id}</span>
-              <Badge variant="secondary">{account.status ?? "active"}</Badge>
-              {(account.roles ?? []).map((r) => (
-                <Badge key={r} variant="outline">{r}</Badge>
-              ))}
-              {account.balances && Object.keys(account.balances).length > 0 && (
-                <span className="text-muted-foreground">
-                  {Object.entries(account.balances).map(([k, v]) => `${k}: ${v}`).join(" · ")}
-                </span>
-              )}
-            </CardContent>
-          </Card>
-        )}
-
-        <StatsRow status={status} snap={snap} market={market} view={view} />
-
-        <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <Tabs value={view} onValueChange={(v) => setView(v as "mine" | "market")}>
-                <TabsList>
-                  <TabsTrigger value="mine" className="gap-1.5 text-xs">
-                    <Wallet className="h-3.5 w-3.5" /> 我的挂单 &amp; 决策
-                  </TabsTrigger>
-                  <TabsTrigger value="market" className="gap-1.5 text-xs">
-                    <LineChart className="h-3.5 w-3.5" /> 全市场行情
-                  </TabsTrigger>
-                </TabsList>
-              </Tabs>
-              <div className="flex items-center gap-2">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setAccountsOpen(true)}
-                  disabled={!status?.hasKey}
-                  title="新增/删除/启停账号；账号更新后要点里面的「重新检查账号」才会生效"
-                >
-                  账号管理
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => void calibrate()}
-                  disabled={busy || !status?.hasKey}
-                  title="短暂把价格抬高 2pp 量一次「我在每个模型到底挂出了几家」，随后自动还原"
-                >
-                  校准有效挂出
-                </Button>
-                {view === "mine" && !status?.hasKey && (
-                  <span className="text-[11px] text-muted-foreground">需要先配置 API key</span>
-                )}
-              </div>
-            </div>
-
-            {view === "mine" ? (
-              <ModelTable
+      <div className="flex min-h-0 flex-1 xl:flex-row">
+        <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {view === "desk" && (
+            <>
+              <DeskTable
                 snap={snap}
                 busy={busy}
                 dryRun={!!cfg?.dry_run}
-                onRun={() => void runCycle()}
-                onPick={setPicked}
-                modelCaps={(cfg?.model_max_pct_off as Record<string, number>) || {}}
+                selected={pickedModel}
+                onSelect={(r) => setPickedModel(r.model)}
+                modelCaps={modelCaps}
+                onOpenPrice={setPriceRow}
                 onSetCaps={setCaps}
                 onClearCaps={clearCaps}
-        onClearHalt={clearHalt}
-        onSetSell={setSell}
-        sellJob={status?.sell}
+                onClearHalt={clearHalt}
+                onSetSell={setSell}
+                sellJob={status?.sell}
               />
-            ) : (
-              <MarketTable market={market} loading={marketLoading} onRefresh={(f) => void loadMarket(f)} />
-            )}
-            <LogPanel logs={logs} onClear={() => setLogs([])} />
-          </div>
-
-          <div className="xl:sticky xl:top-[68px] xl:max-h-[calc(100vh-84px)]">
-            <ParamsPanel
+              <div className="border-t border-border xl:hidden">
+                <Inspector
+                  row={selectedRow}
+                  busy={busy}
+                  modelCaps={modelCaps}
+                  globalMax={cfg?.max_pct_off}
+                  onOpenPrice={setPriceRow}
+                  onSetSell={setSell}
+                  onClearHalt={clearHalt}
+                  onClearCap={clearCaps}
+                />
+              </div>
+            </>
+          )}
+          {view === "book" && (
+            <MarketBook market={market} loading={marketLoading} onRefresh={(f) => void loadMarket(f)} />
+          )}
+          {view === "settings" && (
+            <SettingsPanel
               cfg={cfg}
               schema={schema}
               dirty={dirty}
@@ -589,36 +549,42 @@ export default function App() {
               }}
               onSetKey={(k) => void saveCfg({ api_key: k } as Partial<Config>)}
             />
+          )}
+          <LogStream logs={logs} onClear={() => setLogs([])} />
+        </main>
+
+        {view === "desk" && (
+          <div className="hidden min-h-0 xl:block">
+            <Inspector
+              row={selectedRow}
+              busy={busy}
+              modelCaps={modelCaps}
+              globalMax={cfg?.max_pct_off}
+              onOpenPrice={setPriceRow}
+              onSetSell={setSell}
+              onClearHalt={clearHalt}
+              onClearCap={clearCaps}
+            />
           </div>
-        </div>
+        )}
+      </div>
 
-        <footer className="flex items-center justify-center gap-2 pb-6 pt-2 text-center text-[11px] text-muted-foreground">
-          <Sparkles className="h-3 w-3 shrink-0" />
-          报价旋钮只有 pctOff（相对官方价的折扣，数值越大越便宜）；挂单价 = 官方价 × (1 − pctOff/100)
-        </footer>
-      </main>
-
-      <PriceDialog
-        row={picked}
+      <RangeDialog
+        key={priceRow?.model ?? "closed"}
+        row={priceRow}
         dryRun={!!cfg?.dry_run}
-        onClose={() => setPicked(null)}
-        onSubmit={submitAsk}
-        maxPctOff={
-          (cfg?.model_max_pct_off as Record<string, number> | undefined)?.[picked?.model ?? ""] ??
-          cfg?.max_pct_off
-        }
         grid={schema?.grid}
-        maxSource={picked?.maxPctOffSource ?? "global"}
+        maxPctOff={modelCaps[priceRow?.model ?? ""] ?? cfg?.max_pct_off}
+        maxSource={priceRow?.maxPctOffSource ?? "global"}
         globalMax={cfg?.max_pct_off}
+        onClose={() => setPriceRow(null)}
+        onSubmit={submitAsk}
         onSaveMax={async (model, value) => {
-          const table = { ...((cfg?.model_max_pct_off as Record<string, number>) || {}), [model]: value }
-          await saveCfg({ model_max_pct_off: table } as Partial<Config>)
-          toast.success(`${model} 的最高出价已设为 ${value}%`)
+          await setCaps([model], value)
+          toast.success(`${model} 的最高折扣已设为 ${value}%`)
         }}
         onClearMax={async (model) => {
-          const table = { ...((cfg?.model_max_pct_off as Record<string, number>) || {}) }
-          delete table[model]
-          await saveCfg({ model_max_pct_off: table } as Partial<Config>)
+          await clearCaps([model])
           toast.success(`${model} 已回落到全局上限 ${cfg?.max_pct_off ?? "—"}%`)
         }}
       />
@@ -632,29 +598,29 @@ export default function App() {
       <Dialog open={confirmLive} onOpenChange={setConfirmLive}>
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>切换到实盘（LIVE）？</DialogTitle>
-            <DialogDescription>
-              之后的每一轮都会<b>真实修改你在 InferHub 上的挂单折扣</b>（pctOff），并按平台规则换算成实际成交价。
-              正在进行的会话会在空闲 5 分钟（最多 30 分钟）后按新价计费。
+            <DialogTitle>切到实盘（LIVE）？</DialogTitle>
+            <DialogDescription className="text-[12px]">
+              之后的每一轮都会<b>真实修改你在 InferHub 上的挂单折扣</b>（pctOff），
+              并按平台规则换算成实际成交价。正在进行的会话会在空闲 5 分钟（最多 30 分钟）后按新价计费。
             </DialogDescription>
           </DialogHeader>
-          <div className="rounded-lg border bg-muted/40 p-3 text-xs text-muted-foreground">
-            建议确认：① 折扣上限 <b>max_pct_off</b> 与底价已设好；② 用 only_models 白名单先小范围试；
-            ③ 已跑过至少一轮演练并核对了目标折扣。
+          <div className="rounded-sm border border-border bg-muted/40 p-2.5 text-[11px] text-muted-foreground">
+            建议先确认：① 最高折扣与绝对底价已设好；② 想小范围试就先在 only_models 里填白名单；
+            ③ 已经跑过一轮演练并核对了目标折扣。
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setConfirmLive(false)}>
+            <Button variant="ghost" size="sm" onClick={() => setConfirmLive(false)}>
               再想想
             </Button>
             <Button
-              variant="destructive"
+              size="sm"
               onClick={async () => {
                 setConfirmLive(false)
                 await saveCfg({ dry_run: false } as Partial<Config>)
-                toast.warning("已切换到实盘：下一轮将真实改价")
+                toast.warning("已切到实盘：下一轮将真实改价")
               }}
             >
-              我确认，切换到实盘
+              确认切到实盘
             </Button>
           </DialogFooter>
         </DialogContent>

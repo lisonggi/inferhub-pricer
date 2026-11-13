@@ -1,0 +1,276 @@
+/**
+ * 决策台：选中一行后，右边把「为什么是这个价、系统接下来想干什么」摊开。
+ *
+ * 不弹窗 —— 看盘的时候要能一边看行、一边看理由。
+ */
+import { useEffect, useState } from "react"
+import { Power, SlidersHorizontal } from "lucide-react"
+
+import { PriceRuler } from "@/components/PriceRuler"
+import { Button } from "@/components/ui/button"
+import { cn, fmtPct, fmtPrice } from "@/lib/utils"
+import type { Row } from "@/types"
+
+interface Props {
+  row: Row | null
+  busy: boolean
+  modelCaps: Record<string, number>
+  globalMax: number | undefined
+  onOpenPrice: (row: Row) => void
+  onSetSell: (models: string[], enabled: boolean, minutes?: number) => Promise<void>
+  onClearHalt: (models: string[]) => Promise<void>
+  onClearCap: (models: string[]) => Promise<void>
+}
+
+function Field({ label, value, tone, title }: { label: string; value: React.ReactNode; tone?: string; title?: string }) {
+  return (
+    <div className="flex items-baseline justify-between gap-2 border-b border-border/60 py-1" title={title}>
+      <span className="text-[10px] text-muted-foreground">{label}</span>
+      <span className={cn("num text-right text-[11px]", tone ?? "text-foreground")}>{value}</span>
+    </div>
+  )
+}
+
+function ago(seconds: number | null): string {
+  if (seconds === null || seconds === undefined) return "最近没有"
+  if (seconds < 60) return `${Math.round(seconds)} 秒前`
+  if (seconds < 3600) return `${Math.round(seconds / 60)} 分钟前`
+  return `${(seconds / 3600).toFixed(1)} 小时前`
+}
+
+/** 每秒走一次的时钟（停售倒计时要活着，也别在 render 里读 Date.now）。 */
+function useNow(): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [])
+  return now
+}
+
+export function Inspector(props: Props) {
+  const { row, busy, modelCaps, globalMax } = props
+  const [pauseMin, setPauseMin] = useState("3")
+  const [working, setWorking] = useState(false)
+  const now = useNow()
+
+  if (!row) {
+    return (
+      <aside className="hidden w-[380px] shrink-0 border-l border-border px-4 py-6 text-[12px] text-muted-foreground xl:block">
+        点左边任意一行，这里会摊开它的决策依据：市场主力价、我的供给、为什么不动或动多少。
+      </aside>
+    )
+  }
+
+  const off = row.modelEnabled === false
+  const lead = row.myPctOff !== null && row.refPctOff !== null ? row.myPctOff - row.refPctOff : null
+  const upper = modelCaps[row.model]
+
+  const run = async (fn: () => Promise<void>) => {
+    setWorking(true)
+    try {
+      await fn()
+    } finally {
+      setWorking(false)
+    }
+  }
+
+  const doSell = () =>
+    run(async () => {
+      const n = pauseMin === "custom" ? Number(window.prompt("停售多少分钟？0 = 一直停", "8")) : Number(pauseMin)
+      if (!Number.isFinite(n) || n < 0) return
+      await props.onSetSell([row.model], false, Math.round(n))
+    })
+
+  return (
+    <aside className="w-full shrink-0 border-t border-border px-3 py-3 xl:w-[380px] xl:border-l xl:border-t-0">
+      {/* 标题 */}
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="truncate text-[14px] font-semibold" title={row.model}>{row.model}</div>
+          <div className="num text-[10px] text-muted-foreground">
+            {row.slug} · {row.uuid || "—"}
+          </div>
+        </div>
+        {off && (
+          <span className="shrink-0 rounded-sm border border-destructive/50 bg-destructive/[0.12] px-1.5 py-px text-[10px] text-destructive">
+            停售中
+          </span>
+        )}
+      </div>
+
+      {/* 三个价并排 */}
+      <div className="mt-3 grid grid-cols-3 gap-2">
+        <div>
+          <div className="text-[10px] text-muted-foreground">我的折扣</div>
+          <div className={cn("num text-[22px] font-semibold leading-tight", off ? "text-muted-foreground line-through decoration-1" : "brass")}>
+            {off ? "—" : fmtPct(row.myPctOff)}
+          </div>
+          <div className="num text-[10px] text-muted-foreground">${fmtPrice(row.myPrice)}</div>
+        </div>
+        <div>
+          <div className="text-[10px] text-muted-foreground">市场主力</div>
+          <div className="num text-[22px] font-semibold leading-tight">{fmtPct(row.refPctOff)}</div>
+          <div className="num text-[10px] text-muted-foreground">{row.refUnits || 0} 家</div>
+        </div>
+        <div>
+          <div className="text-[10px] text-muted-foreground">最低</div>
+          <div className="num text-[22px] font-semibold leading-tight text-muted-foreground">{fmtPct(row.floorPctOff)}</div>
+          <div className="num text-[10px] text-muted-foreground">{row.rivalUnits ?? 0} 家</div>
+        </div>
+      </div>
+
+      <div className="mt-2 rounded-sm border border-border bg-card px-2 pb-1 pt-3">
+        <PriceRuler my={row.myPctOff} ref={row.refPctOff} floor={row.floorPctOff} paused={off} size="lg" />
+      </div>
+
+      {lead !== null && !off && (
+        <div className="mt-1.5 text-[11px] text-muted-foreground">
+          我{lead > 0 ? `比主力便宜 ${lead.toFixed(1)}pp` : lead < 0 ? `比主力贵 ${Math.abs(lead).toFixed(1)}pp` : "和主力同价"}
+          {row.thinUnits ? ` · 有 ${row.thinUnits} 家零星挂得比我便宜（不算市场）` : ""}
+        </div>
+      )}
+
+      {/* 决策理由 */}
+      <div className="mt-3">
+        <div className="text-[10px] text-muted-foreground">这一轮</div>
+        <p className="mt-0.5 text-[12px] leading-snug">{row.reasonText || "—"}</p>
+        {row.note && <p className="mt-1 text-[10px] leading-snug text-muted-foreground">{row.note}</p>}
+        {row.writeError && (
+          <p className="mt-1 text-[11px] text-destructive">下发失败：{row.writeError}</p>
+        )}
+      </div>
+
+      {/* 停售详情 */}
+      {off && (
+        <div className="mt-3 rounded-sm border border-destructive/40 bg-destructive/[0.06] p-2 text-[11px]">
+          <div className="flex items-center justify-between">
+            <span className="text-muted-foreground">停售时的主力价</span>
+            <span className="num">{fmtPct(row.pauseRefPct)}</span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-muted-foreground">市场回升</span>
+            <span className={cn("num", (row.pauseGainedPp ?? 0) > 0 ? "text-up" : "text-muted-foreground")}>
+              {row.pauseGainedPp === null ? "—" : `${row.pauseGainedPp.toFixed(1)}pp`}
+            </span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-muted-foreground">还差</span>
+            <span className="num">{row.pauseReady ? "够了，正在恢复" : `${(row.pauseNeedPp ?? 0).toFixed(1)}pp`}</span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-muted-foreground">剩余</span>
+            <span className="num">
+              {row.pauseUntil
+                ? `${Math.max(0, Math.floor((row.pauseUntil - now / 1000) / 60))} 分 ${Math.max(0, Math.round(row.pauseUntil - now / 1000) % 60)} 秒`
+                : "一直停"}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* 动作 */}
+      <div className="mt-3 flex flex-wrap items-center gap-1.5">
+        <Button size="sm" className="h-7 px-2 text-[11px]" onClick={() => props.onOpenPrice(row)}>
+          改价
+        </Button>
+        {off ? (
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 px-2 text-[11px]"
+            disabled={busy || working}
+            onClick={() => void run(() => props.onSetSell([row.model], true))}
+          >
+            恢复竞价
+          </Button>
+        ) : (
+          <div className="flex items-center gap-1">
+            <select
+              value={pauseMin}
+              onChange={(e) => setPauseMin(e.target.value)}
+              className="h-7 rounded-sm border border-input bg-background px-1 text-[11px] outline-none"
+              aria-label="停售时长"
+            >
+              <option value="1">1 分钟</option>
+              <option value="3">3 分钟</option>
+              <option value="5">5 分钟</option>
+              <option value="0">一直停</option>
+              <option value="custom">自定义…</option>
+            </select>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 px-2 text-[11px] text-destructive hover:text-destructive"
+              disabled={busy || working}
+              onClick={() => void doSell()}
+              title="在平台上真的关掉这个模型（不派单）"
+            >
+              <Power className="h-3 w-3" />
+              停售
+            </Button>
+          </div>
+        )}
+        {row.reasonKind === "safety" && (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 px-2 text-[11px] text-destructive"
+            disabled={busy || working}
+            onClick={() => void run(() => props.onClearHalt([row.model]))}
+            title="解除系统对这一个模型的停手"
+          >
+            解除停手
+          </Button>
+        )}
+        {upper !== undefined && (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 px-2 text-[11px]"
+            disabled={working}
+            onClick={() => void run(() => props.onClearCap([row.model]))}
+            title={`清除这个模型的独立上限，回落到全局 ${globalMax ?? "—"}%`}
+          >
+            <SlidersHorizontal className="h-3 w-3" />
+            清上限
+          </Button>
+        )}
+      </div>
+
+      {/* 全部字段 */}
+      <div className="mt-3">
+        <Field label="官方价" value={`$${fmtPrice(row.official, 4)}`} />
+        <Field label="我的挂单价" value={`$${fmtPrice(row.myPrice)}`} />
+        <Field
+          label="这一轮想挂"
+          value={row.targetPctOff === null ? "—" : `${fmtPct(row.targetPctOff)} · $${fmtPrice(row.targetPrice)}`}
+        />
+        <Field label="跳了多少" value={row.deltaPp === null ? "—" : `${row.deltaPp.toFixed(1)}pp`} />
+        <Field label="改价前" value={row.prevPctOff === null ? "—" : fmtPct(row.prevPctOff)} />
+        <Field label="已下发" value={row.written ? "是" : "否"} />
+        <Field
+          label="最高折扣"
+          value={`${fmtPct(row.maxPctOff)}${row.maxPctOffSource === "model" ? " · 单模型" : " · 全局"}`}
+        />
+        <Field label="我的有效供给" value={`${row.myUnits ?? "—"} 家（${row.myUnitsSource}）`} />
+        <Field label="同档对手" value={`${row.rivalUnits ?? "—"} 家${row.rivalOver !== null ? ` · ${row.rivalOver}×` : ""}`} />
+        <Field label="总供给" value={`${row.supply ?? "—"} 家`} />
+        <Field label="主力档家数" value={`${row.refUnits ?? 0} 家`} />
+        <Field label="零星更便宜" value={`${row.thinUnits ?? 0} 家`} />
+        <Field label="次低价" value={`${fmtPct(row.secondPctOff)} · $${fmtPrice(row.second)}`} />
+        <Field label="全市场最低成交" value={`${fmtPct(row.marketMinPctOff)} · $${fmtPrice(row.marketMin)}`} />
+        <Field label="最近成交价" value={`${fmtPct(row.lastRatePctOff)} · $${fmtPrice(row.lastRate)}`} />
+        <Field label="我上次成交" value={ago(row.lastSaleAgo)} />
+        <Field label="我 30 分钟成交" value={`${row.farmSales ?? 0} 笔`} />
+        <Field label="成交速率" value={row.salesRate === null ? "—" : `${row.salesRate.toFixed(2)} 笔/分`} />
+        <Field label="产能" value={row.capacityFull ? "吃满" : row.util === null ? "—" : `${Math.round(row.util * 100)}%`} />
+        <Field label="份额" value={row.share === null ? "—" : `${(row.share * 100).toFixed(1)}%`} />
+        <Field label="对手跟降" value={row.follow === null ? "—" : `${Math.round(row.follow * 100)}%`} />
+        <Field label="能接单账号" value={`${row.routable ?? "—"} / ${row.myUnitsTotal ?? "—"}`} />
+        <Field label="供给测法" value={row.slotMethod || "—"} title={`slotCount=${row.slotCount} slotAge=${row.slotAge}`} />
+        {row.trial && <Field label="正在验证" value={row.trial} />}
+      </div>
+    </aside>
+  )
+}

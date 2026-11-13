@@ -1,0 +1,243 @@
+/**
+ * 顶部状态条：一眼看完「现在是什么状态、下一轮什么时候、要不要手动干预」。
+ *
+ * 左侧是身份与模式（LIVE / 演练），中间是本轮计数，右侧是动作。
+ * 只有 LIVE 用黄铜色，演练模式是灰的 —— 免得把"在真花钱"看漏。
+ */
+import { useEffect, useState } from "react"
+import { CircleDot, Loader2, Moon, Play, Sun, Wallet } from "lucide-react"
+
+import { Button } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
+import { resolveTheme, type Theme } from "@/lib/theme"
+import type { Snapshot, Status } from "@/types"
+
+export type View = "desk" | "book" | "settings"
+
+interface Props {
+  status: Status | null
+  snap: Snapshot | null
+  busy: boolean
+  theme: Theme
+  view: View
+  onView: (v: View) => void
+  onRun: () => void
+  onDryRun: () => void
+  onToggleAuto: (v: boolean) => void
+  onMode: (live: boolean) => void
+  onTheme: (t: Theme) => void
+  onAccounts: () => void
+  onCalibrate: () => void
+}
+
+function pad(n: number) {
+  return n < 10 ? `0${n}` : String(n)
+}
+
+function Countdown({ at }: { at: number | null | undefined }) {
+  const [now, setNow] = useState(() => Date.now() / 1000)
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now() / 1000), 1000)
+    return () => clearInterval(t)
+  }, [])
+  if (!at) return <span className="text-muted-foreground">—</span>
+  const left = Math.max(0, Math.round(at - now))
+  return (
+    <span className="num">
+      {pad(Math.floor(left / 60))}:{pad(left % 60)}
+    </span>
+  )
+}
+
+function Counter({
+  label,
+  value,
+  tone,
+  title,
+}: {
+  label: string
+  value: number | string
+  tone?: "up" | "down" | "brass" | "plain"
+  title?: string
+}) {
+  return (
+    <span className="flex items-baseline gap-1" title={title}>
+      <span className="text-[10px] uppercase tracking-wide text-muted-foreground">{label}</span>
+      <span
+        className={cn(
+          "num text-[13px] font-semibold",
+          tone === "up" && "text-up",
+          tone === "down" && "text-down",
+          tone === "brass" && "brass",
+          tone === "plain" && "text-foreground"
+        )}
+      >
+        {value}
+      </span>
+    </span>
+  )
+}
+
+export function StatusRail(props: Props) {
+  const { status, snap, busy, theme, view, onView } = props
+  const live = !!status && status.dryRun === false
+  const running = busy || !!status?.running || status?.job === "running"
+  const sum = snap?.summary ?? status?.lastSummary ?? null
+  const rows = snap?.rows ?? []
+  const paused = rows.filter((r) => r.modelEnabled === false).length
+  const safety = rows.filter((r) => r.reasonKind === "safety").length
+  const capped = rows.filter((r) => r.capped).length
+  const darkNow = resolveTheme(theme) === "dark"
+
+  return (
+    <header className="sticky top-0 z-30 border-b border-border bg-background/95 backdrop-blur">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-3 py-2 lg:flex-nowrap">
+        {/* 身份 */}
+        <div className="flex items-baseline gap-2">
+          <span className="text-[15px] font-semibold tracking-tight">出价台</span>
+          <span className="num text-[10px] text-muted-foreground">
+            {status?.version ?? "—"}
+            {typeof status?.rev === "number" ? ` · rev ${status.rev}` : ""}
+          </span>
+        </div>
+
+        {/* 模式：LIVE 才是黄铜 */}
+        <button
+          type="button"
+          onClick={() => props.onMode(!live)}
+          title={live ? "当前是实盘：点一下回到演练模式" : "当前是演练：点一下切到实盘（会真实改价）"}
+          className={cn(
+            "flex items-center gap-1.5 rounded-sm border px-2 py-[3px] text-[11px] font-medium",
+            live
+              ? "border-primary/60 bg-primary/10 brass"
+              : "border-border bg-muted text-muted-foreground hover:text-foreground"
+          )}
+        >
+          <CircleDot className={cn("h-3 w-3", running && live && "animate-[pulse-dot_1.4s_ease-in-out_infinite]")} />
+          {live ? "实盘" : "演练"}
+        </button>
+
+        {/* 自动 + 倒计时 */}
+        <div className="flex items-center gap-2 text-[11px]">
+          <label className="flex cursor-pointer items-center gap-1.5 text-muted-foreground">
+            <input
+              type="checkbox"
+              className="h-3 w-3 accent-[hsl(var(--primary))]"
+              checked={!!status?.autoRun}
+              onChange={(e) => props.onToggleAuto(e.target.checked)}
+              aria-label="自动轮询"
+            />
+            自动
+          </label>
+          <span className="text-muted-foreground">下一轮</span>
+          <Countdown at={status?.nextRunAt} />
+        </div>
+
+        {/* 本轮计数 */}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-l border-border pl-3 text-[11px]">
+          <Counter label="模型" value={rows.length || "—"} />
+          <Counter label="待改" value={sum?.would_change ?? 0} tone={(sum?.would_change ?? 0) ? "brass" : "plain"} />
+          <Counter label="已改" value={sum?.changed ?? 0} tone="plain" />
+          <Counter
+            label="校验"
+            value={sum?.verified ?? 0}
+            tone={(sum?.mismatch ?? 0) > 0 ? "down" : "up"}
+            title={`回读校验通过 ${sum?.verified ?? 0} 个${sum?.mismatch ? `，不一致 ${sum.mismatch} 个` : ""}`}
+          />
+          {safety > 0 && <Counter label="停手" value={safety} tone="down" title="系统自己停手（需要时可手动解除）" />}
+          {capped > 0 && <Counter label="卡上限" value={capped} tone="plain" title="被最高出价挡住" />}
+          {paused > 0 && <Counter label="停售" value={paused} tone="plain" />}
+          {!!status?.failStreak && (
+            <span className="text-destructive" title="连续失败轮数">连败 {status.failStreak}</span>
+          )}
+          {status?.sell?.state === "running" && (
+            <span className="flex items-center gap-1 brass">
+              <Loader2 className="h-3 w-3 animate-spin" />
+              停售 {status.sell.done}/{status.sell.total}
+            </span>
+          )}
+        </div>
+
+        {/* 动作 */}
+        <div className="ml-auto flex items-center gap-1.5">
+          <nav className="mr-1 hidden items-center gap-0.5 rounded-sm border border-border p-0.5 sm:flex" aria-label="视图">
+            {(
+              [
+                ["desk", "挂单与决策"],
+                ["book", "全市场"],
+                ["settings", "参数"],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                aria-current={view === key}
+                onClick={() => onView(key)}
+                className={cn(
+                  "px-2 py-1 text-[11px] transition-colors",
+                  view === key
+                    ? "bg-accent text-accent-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
+
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 px-2 text-[11px]"
+            onClick={props.onDryRun}
+            disabled={running}
+            title="演练一轮：只算不改"
+          >
+            演练
+          </Button>
+          <Button
+            size="sm"
+            className="h-7 px-2 text-[11px]"
+            onClick={props.onRun}
+            disabled={running}
+            title={live ? "跑一轮并真实改价" : "跑一轮（演练模式下不改价）"}
+          >
+            {running ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
+            跑一轮
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 w-7 p-0"
+            onClick={props.onAccounts}
+            disabled={!status?.hasKey}
+            title="账号管理"
+            aria-label="账号管理"
+          >
+            <Wallet className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 px-2 text-[11px]"
+            onClick={props.onCalibrate}
+            disabled={running || !status?.hasKey}
+            title="把价格临时抬高 2pp 量一次「我在每个模型挂出了几家」，随后自动还原"
+          >
+            校准
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 w-7 p-0"
+            onClick={() => props.onTheme(darkNow ? "light" : "dark")}
+            title={darkNow ? "切到浅色" : "切到深色"}
+            aria-label="切换深浅色"
+          >
+            {darkNow ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+          </Button>
+        </div>
+      </div>
+    </header>
+  )
+}

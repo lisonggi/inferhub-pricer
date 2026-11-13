@@ -179,7 +179,7 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 | `inferhub_pricer/market.py` | **市场价唯一算法**：`tick_of`/`collapse`/`view`，同价容差、零星档、主力价、砸价判定 | 撮合簿与公开挂单两条管线都走它；**不许**再各写一份 |
 | `inferhub_pricer/webapp.py` | 控制台后端（`Console`、SSE、`/api/*`） | `--demo` 必须 `persist=False`，绝不碰真实 config/state |
 | `inferhub_pricer/log.py` | 结构化日志 + 轮转 + SSE sink | 接收器抛异常不能影响调价 |
-| `web/src/**` | 前端（Vite + React + shadcn） | 折扣为主、价格为辅；`types.ts` 的 `Row` 由 `tests/test_rowview.py` 与字段表逐键对账 |
+| `web/src/**` | 前端「出价台」（Vite + React + 少量 shadcn 原语） | 折扣为主、价格为辅；**颜色/字号/间距只用 `index.css` 里的 token**；`types.ts` 的 `Row` 由 `tests/test_rowview.py` 与字段表逐键对账；不许出现原因码字面量（`tests/test_reason_kind.py` 会扫） |
 | `tests/**` | 单元 + 契约测试（`FakeHub` / `SimPlatform`） | 新增行为必须带测试 |
 
 ---

@@ -105,9 +105,9 @@ class TestFrontendGridMatchesTheBackend(unittest.TestCase):
 
     def test_price_dialog_default_matches_price_py(self):
         from inferhub_pricer.price import PCT_MAX, PCT_MIN, TICK_PP
-        src = (ROOT / "web" / "src" / "components" / "PriceDialog.tsx").read_text(encoding="utf-8")
+        src = (ROOT / "web" / "src" / "components" / "RangeDialog.tsx").read_text(encoding="utf-8")
         m = re.search(r"grid = \{ min: ([\d.]+), max: ([\d.]+), tick: ([\d.]+) \}", src)
-        self.assertIsNotNone(m, "PriceDialog 里找不到 grid 兜底默认值")
+        self.assertIsNotNone(m, "RangeDialog 里找不到 grid 兜底默认值")
         self.assertAlmostEqual(float(m.group(1)), PCT_MIN)
         self.assertAlmostEqual(float(m.group(2)), PCT_MAX)
         self.assertAlmostEqual(float(m.group(3)), TICK_PP)
