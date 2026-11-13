@@ -35,9 +35,9 @@ LEDGER_KEEP = 4000                # 流水时间戳最多留这么多条（约 =
 # 更糟的是水位在第 1 页就跳到最新，被截掉的那段**永远不会重扫**（线上 364 次扫描里 235 次
 # 正好报"新增 300 笔"，就是撞上限的签名）。现在按"这轮实际跨了多长时间"估算需要几页，
 # 上限只用来防跑飞：12 页 ≈ 1200 行 ≈ 11 分钟流量，加上一轮其它请求仍远低于 30 次/分钟。
-# 自动重测供给的规则（不加用户参数，全部内部常数）
+# 自动校准的规则（不加用户参数，全部内部常数）
 AUTO_PROBE_IDLE = 30 * 60          # 这么久没卖出去，才值得怀疑"我是不是压根没挂出去"
-AUTO_PROBE_COOLDOWN = 60 * 60      # 同一个模型最多每小时自动重测一次（探针要临时抬价）
+AUTO_PROBE_COOLDOWN = 60 * 60      # 同一个模型最多每小时自动校准一次（探针要临时抬价）
 AUTO_PROBE_PER_ROUND = 1           # 一轮最多自动测一个（限流 30 次/分钟，探针要 10 次上下）
 
 LEDGER_MAX_PAGES = 12
@@ -49,7 +49,7 @@ LEDGER_MIN_PAGES = 2              # 至少翻两页：一页用来测流量密�
 # 我的 k 个账号会整批一起走。于是对同一次改价取"改前/改后"两本簿：
 #     ① k = c(P0)_前 − c(P0)_后      我离开后，原来那一档少了几家
 #     ② k = c(P1)_后 − c(P1)_前      我到达后，新的一档多了几家
-# 两条必须相等才采纳（对手同期也在动价时会对不上，那就丢弃重测）。
+# 两条必须相等才采纳（对手同期也在动价时会对不上，那就丢弃校准）。
 PROBE_STEP_PP = 2.0               # 探针往"更贵"方向挪多少 pp（对手不会跟上来）
 PROBE_FREE_TRIES = 6              # 落点被别人占着时，最多再一格格往上让几次（0.1pp/次）
 PROBE_WAIT = 22.0                 # 探针每次轮询间隔（秒）
@@ -138,7 +138,7 @@ class ModelResult:
     util: Optional[float] = None            # 产能利用率（1 = 全卖光）
     follow: Optional[float] = None          # 对手跟降倾向（0~1）
     sales_rate: Optional[float] = None      # 我这个模型的成交速率（笔/分钟）
-    trial: str = ""                         # 正在验证的降价试次状态
+    trial: str = ""                         # 正在验证的降价试价状态
     capacity_full: bool = False             # 产能是否吃满
     target_pct_off: Optional[float] = None
     target_price: Optional[float] = None
@@ -360,7 +360,7 @@ class Engine:
 
     def auto_probe_candidates(self, rows: Sequence["ModelResult"],
                               now: Optional[float] = None) -> List[str]:
-        """谁该被自动重测一次供给？返回 model_key 列表（最多 AUTO_PROBE_PER_ROUND 个）。
+        """谁该被自动校准一次？返回 model_key 列表（最多 AUTO_PROBE_PER_ROUND 个）。
 
         两种都算"该测"，而且**都要定期复查**：
 
@@ -757,7 +757,7 @@ class Engine:
                 model_key, p0=float(facts.my_price), p1=float(d.target_price or 0.0),
                 c00=sensing.count_at(facts.book_raw, facts.my_price),
                 c10=sensing.count_at(facts.book_raw, d.target_price), since=now))
-        # 降价要开一个"试次"：观察窗结束后用成交笔数判断这次降价到底有没有用
+        # 改价后要开一个"试价"：观察窗（约 20 分钟）结束后用成交笔数判断这次改价到底有没有用
         est = estimate.start_trial(est, facts, target, now)
         store.put_estimate(model_key, est.to_state())
 
@@ -838,7 +838,7 @@ class Engine:
         except Exception as e:  # noqa: BLE001
             report["error"] = f"读取报价/目录失败: {e}"
             return report
-        # 只测指定模型（界面上的「重测这一格」）—— 全量校准是 19 个模型一起挪价，贵且动静大；
+        # 只量指定模型（界面上的「校准这一格」）—— 全量校准是 19 个模型一起挪价，贵且动静大；
         # 单个模型测一次只要 2~8 次请求。models 里的名字可以是 "kimi-k3.1-pro"，
         # 也可以是整行的 "cbcn/kimi-k3.1-pro"（两种都给，省得前端拆字符串）。
         only = set()

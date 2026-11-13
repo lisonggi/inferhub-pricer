@@ -454,11 +454,11 @@ class Store:
     def put_market_cache(self, payload: dict) -> None:
         self._write("meta")["market_cache"] = payload
 
-    # -- 自动重测供给的节奏 ----------------------------------------------
+    # -- 自动校准的节奏 ----------------------------------------------
     PROBE = "probe"
 
     def probe_last(self, model: str) -> float:
-        """这个模型上一次自动重测供给是什么时候（0 = 从没测过）。"""
+        """这个模型上一次自动校准是什么时候（0 = 从没测过）。"""
         return float(_f(self._read(self.PROBE).get(model)) or 0.0)
 
     def put_probe(self, model: str, ts: float) -> None:
@@ -480,7 +480,7 @@ class Store:
             if NobookRecord.from_dict(model, raw.get(model)).expired(now):
                 raw.pop(model, None)
                 removed += 1
-        probes = self._read(self.PROBE)          # 自动重测的节奏记录：一周以前的没用了
+        probes = self._read(self.PROBE)          # 自动校准的节奏记录：一周以前的没用了
         for model in list(probes):
             if float(_f(probes.get(model)) or 0.0) < now - 7 * 24 * 3600:
                 probes.pop(model, None)

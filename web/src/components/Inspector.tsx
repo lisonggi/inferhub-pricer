@@ -22,7 +22,7 @@ interface Props {
   onClearCap: (models: string[]) => Promise<void>
   /** 重新实测这几个模型的"我挂出了几家"（会自动还原价格） */
   onRecalibrate: (models: string[]) => Promise<void>
-  /** 这一格正在被重测 */
+  /** 这一格正在校准 */
   probing?: boolean
 }
 
@@ -99,7 +99,7 @@ export function Inspector(props: Props) {
         {props.probing && (
           <span
             className="flex shrink-0 items-center gap-1 rounded-sm border border-primary/60 bg-primary/10 px-1.5 py-px text-[10px] brass"
-            title="正在重测这一格「我挂出了几家」：临时抬到没人出价的价位，量完自动还原"
+            title="正在校准这一格「我挂出了几家」：临时抬到没人出价的价位，量完自动还原"
           >
             <Loader2 aria-hidden="true" className="h-2.5 w-2.5 animate-spin" />
             校准中
@@ -242,10 +242,10 @@ export function Inspector(props: Props) {
           className="h-7 px-2 text-[11px]"
           disabled={busy || working}
           onClick={() => void run(() => props.onRecalibrate([row.model]))}
-          title="把这个模型的「我挂出了几家」重新量一次：临时抬高 2pp（接不到单但不会亏钱），量完自动还原。约 2~8 次请求"
+          title="校准这一格「我挂出了几家」：临时抬到一个没人出价的价位（接不到单但不会亏钱），量完自动还原。约 2~8 次请求"
         >
           <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
-          重测供给
+          校准这一格
         </Button>
         {upper !== undefined && (
           <Button
@@ -302,17 +302,27 @@ export function Inspector(props: Props) {
         <Field label="对手跟降" value={row.follow === null ? "—" : `${Math.round(row.follow * 100)}%`} />
         <Field label="能接单账号" value={`${row.routable ?? "—"} / ${row.myUnitsTotal ?? "—"}`} />
         <Field
-          label="供给测于"
+          label="上次校准"
           value={
             row.slotAge === null || row.slotAge === undefined
               ? "从没测过"
               : `${ago(row.slotAge)}${row.slotStale ? " · 已过期" : ""}`
           }
           tone={row.slotStale ? "text-warning" : undefined}
-          title="「我挂出了几家」只能用双向差分实测（平台没有这个字段）。45 分钟后算过期，6 小时后作废"
+          title="上次校准「我挂出了几家」是什么时候。这个数只能靠改价 + 对账算出来（平台没有这个字段）；45 分钟后算过期"
         />
-        <Field label="供给测法" value={row.slotMethod || "—"} title={`slotCount=${row.slotCount} slotAge=${row.slotAge}`} />
-        {row.trial && <Field label="正在验证" value={row.trial} />}
+        <Field
+          label="校准方式"
+          value={row.slotMethod || "—"}
+          title={`这一格的供给是怎么量出来的（swap=改价前后对账 / probe=校准探针）；slotCount=${row.slotCount} slotAge=${row.slotAge}`}
+        />
+        {row.trial && (
+          <Field
+            label="试价"
+            value="观察中"
+            title="刚改过一次价，正在观察窗内（约 20 分钟）看成交有没有变；没量会自动退回战前价"
+          />
+        )}
       </div>
     </aside>
   )

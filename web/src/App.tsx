@@ -471,7 +471,7 @@ export default function App() {
     // 全局校准（models 为空）= 每一格都会量，所以整表一起亮「校准中」
     setManualProbe(one ? models : rowsRef.current)
     const t = toast.loading(
-      one ? `正在重测 ${models.length} 个模型的供给…` : "正在量「我在每个模型到底挂出了几家」…",
+      one ? `正在校准 ${models.length} 个模型…` : "正在校准「我在每个模型到底挂出了几家」…",
       {
         description: one
           ? "临时抬高 2pp 量一次（接不到单但不会亏钱），量完自动还原；约 2~8 次请求"
@@ -484,7 +484,7 @@ export default function App() {
       const detail = Object.entries(out.models ?? {})
         .map(([m, v]) => `${m}: 我 ${v.k ?? "?"} 家${v.agree ? "" : "（两条等式没对上，这次没采纳）"}`)
         .join("；")
-      toast.success(one ? "重测完成" : `校准完成：${out.agreed ?? ""} 个模型三条等式一致`, {
+      toast.success(one ? "校准完成" : `校准完成：${out.agreed ?? ""} 个模型三条等式一致`, {
         id: t,
         description: `${detail || ""}${detail ? " · " : ""}已还原 ${out.restored ?? ""}`,
       })
@@ -615,7 +615,7 @@ export default function App() {
     [snap, pickedModel]
   )
   const modelCaps = (cfg?.model_max_pct_off as Record<string, number>) || {}
-  // 正在重测供给的格子：自动重测看服务端 probe_job（一轮一个），手动重测看前端状态（可能一整表）
+  // 正在校准的格子：自动校准看服务端 probe_job（一轮一个），手动校准看前端状态（可能一整表）
   const probing = useMemo(() => {
     const set = new Set<string>(manualProbe)
     if (status?.probe?.state === "running" && status.probe.model) set.add(status.probe.model)

@@ -181,10 +181,10 @@ export function StatusRail(props: Props) {
           {status?.probe?.state === "running" && (
             <span
               className="flex items-center gap-1 brass"
-              title="长时间没卖出去（或判定没号）的格子，正在自动重测「我挂出了几家」：临时抬 2pp，量完自动还原"
+              title="长时间没卖出去（或判定没号）的格子，正在自动校准「我挂出了几家」：临时抬到没人出价的价位，量完自动还原"
             >
               <Loader2 aria-hidden="true" className="h-3 w-3 animate-spin" />
-              重测 {status.probe.model?.split("/").slice(-1)[0] ?? ""}
+              校准 {status.probe.model?.split("/").slice(-1)[0] ?? ""}
             </span>
           )}
           {status?.sell?.state === "running" && (

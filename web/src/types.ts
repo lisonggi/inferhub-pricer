@@ -18,7 +18,7 @@ export interface Status {
   running?: boolean
   job?: "idle" | "running" | "done" | "error"
   failStreak?: number
-  /** 自动重测供给的后台任务（长时间没卖出去 / 判定没号的格子，定期重新量一次） */
+  /** 自动校准的后台任务（长时间没卖出去 / 判定没号的格子，定期重新量一次「我挂出了几家」） */
   probe?: {
     state: "idle" | "running" | "done" | "error"
     model: string | null
@@ -130,7 +130,7 @@ export interface Row {
   follow: number | null
   /** 我这个模型的成交速率（笔/分钟） */
   salesRate: number | null
-  /** 正在验证的降价试次 */
+  /** 试价：刚改过一次价，正在观察窗内（"pending" = 还在观察） */
   trial: string
   /** 产能是否吃满（有号被抽干 / 额度见底） */
   capacityFull: boolean | null

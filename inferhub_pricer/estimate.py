@@ -78,7 +78,7 @@ class ModelEstimate:
     share: Optional[float] = None             # 我的成交 / 市场成交（0~1）
     util: Optional[float] = None              # 产能利用率（0~1，1 = 全卖光）
     follow: Optional[float] = None            # 对手跟随倾向（0~1）
-    cum: float = 0.0                          # 我累计成交笔数（单调递增，试次评估用）
+    cum: float = 0.0                          # 我累计成交笔数（单调递增，试价评估用）
     trial: Optional[dict] = None              # 正在观察的那次改价（降价/涨价都记）
     rollback: bool = False                    # 这次降价被判定"没换来量" -> 该回撤
     anchor_pct: Optional[float] = None        # 价格战前的"合理价格"（真能卖动的折扣）
@@ -235,7 +235,7 @@ def update(prev: Optional[ModelEstimate], facts, new_sales: int = 0,
     if est.util is not None:
         est.util = _clamp(est.util, 0.0, 1.0)
 
-    # ---- 4) 试次评估：降价到底有没有换来量 ---------------------------------
+    # ---- 4) 试价评估：降价到底有没有换来量 ---------------------------------
     _evaluate_trial(est, facts, now)
 
     return est

@@ -79,7 +79,7 @@ export const api = {
     }),
 
   // ---- 供给实测（双向差分，会短暂改价）----
-  /** models 为空 = 全部模型一起测（贵）；给一两个模型名 = 只测这些（界面上的「重测供给」） */
+  /** 校准「我挂出了几家」。models 为空 = 全部模型一起量（贵）；给一两个模型名 = 只量这些 */
   calibrate: (opts: { live?: boolean; dry?: boolean; models?: string[] } = {}) =>
     req<CalibrateResult>("/api/calibrate", { method: "POST", body: JSON.stringify(opts) }),
 

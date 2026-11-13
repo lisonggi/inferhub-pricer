@@ -25,7 +25,7 @@ interface Props {
   onClearHalt: (models: string[]) => Promise<void>
   onSetSell: (models: string[], enabled: boolean, minutes?: number) => Promise<void>
   sellJob?: Status["sell"]
-  /** 正在重测供给的模型（全局校准时是全部行一起亮） */
+  /** 正在校准的模型（量「我挂出了几家」；全局校准时是全部行一起亮） */
   probing?: Set<string>
 }
 
@@ -439,12 +439,17 @@ export function DeskTable(props: Props) {
                         </span>
                       )}
                       {r.trial && (
-                        <span className="num text-[9px] text-warning" title={`正在验证：${r.trial}`}>试次</span>
+                        <span
+                          className="num text-[9px] text-warning"
+                          title="试价：刚改过一次价，正在观察窗内看成交有没有变（没量会自动退回/跟平）"
+                        >
+                          试价中
+                        </span>
                       )}
                       {probing?.has(r.model) && (
                         <span
                           className="flex items-center gap-1 rounded-sm border border-primary/60 bg-primary/10 px-1 text-[9px] brass"
-                          title="正在重测这一格「我挂出了几家」：临时抬到一个没人出价的价位，量完自动还原"
+                          title="正在校准这一格「我挂出了几家」：临时抬到一个没人出价的价位，量完自动还原"
                         >
                           <Loader2 aria-hidden="true" className="h-2.5 w-2.5 animate-spin" />
                           校准中
