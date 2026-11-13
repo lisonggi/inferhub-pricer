@@ -18,6 +18,7 @@ data.bak.*
 _*.sh
 _*.py
 _*.txt
+_*.json
 pricer.tgz
 
 # ===== Python =====

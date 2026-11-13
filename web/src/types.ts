@@ -120,6 +120,8 @@ export interface Row {
   capacityFull: boolean | null
   action: "set" | "hold" | "skip"
   reason: string
+  /** 原因分类：action / safety / paused / capped / info（界面靠它上色，别按码分支） */
+  reasonKind: "action" | "safety" | "paused" | "capped" | "info"
   /** 决策原因的中文整句 —— 界面只显示这个，别显示 reason 代码 */
   reasonText: string
   capped: boolean

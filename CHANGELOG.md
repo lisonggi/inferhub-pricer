@@ -2,6 +2,37 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [3.9.0] - 2026-11-14
+
+### 重构：原因码自带分类，前端不再抄一份影子表（架构评审第 6 项）
+
+后端早就下发 `reasonText`（中文整句），但前端还留着一份 `REASON_LABEL` 标签表
+和一份 `reasonTone` 颜色表——里面的码有的已经不存在（`match_rival_balanced`、
+`enter_market_match_floor`），有的从来没被产出（`undercut` 之外的若干）。
+更麻烦的是：组件靠**匹配三个字面量**（`hold_halted` / `hold_budget` / `hold_absurd`）
+判断"这是不是安全层停手"，加一个原因码就要全局搜字符串。
+
+现在：
+
+| 之前 | 现在 |
+|---|---|
+| 前端 `REASON_LABEL`（26 条中文）+ `reasonLabel()` | 删除，只读后端下发的 `reasonText` |
+| 前端 `reasonTone()` 里 20 多个原因码字面量分支 | `reasonTone(reasonKind, capped, deltaPp)`：5 个分类 |
+| `r.reason === "hold_halted" \|\| … === "hold_budget" \|\| … === "hold_absurd"` | `r.reasonKind === "safety"` |
+| 加一个原因码 = 后端一行 + 前端一张表 | 后端一行（分类由测试强制） |
+
+新的分类（`control.REASON_KIND`，行里以 `reasonKind` 下发）：
+
+- `action` —— 真的改了价（跟价 / 抬价 / 试一格 / 回撤 / 停车…），颜色按 `deltaPp` 分让价/抬价
+- `safety` —— 保护性停手（砸价不跟 / 熔断 / 让价额度用完 / 价格异常），界面给"解除停手"
+- `paused` —— 用户自己停售的
+- `capped` —— 想动但被最高折扣挡住，界面给"放开上限"
+- `info` —— 没参与 / 不需要动
+
+测试：352 条全绿。新增 `tests/test_reason_kind.py` 6 条，其中一条**扫 `web/src` 里
+所有原因码字面量**，前端再有人按码分支就当场失败；另有两条断言每个 `Reason`
+都有中文说明、都有分类（加码不写分类 / 不写中文 = 测试红）。
+
 ## [3.8.0] - 2026-11-14
 
 ### 重构：「市场什么价」只有一个算法（架构评审第 3 项）

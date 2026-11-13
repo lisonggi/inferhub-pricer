@@ -23,6 +23,7 @@ import os
 from collections import namedtuple
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Union
 
+from . import control
 from .price import pct_of
 
 # 一条列的定义：key（给前端的驼峰名）、source（dataclass 属性名 或 派生函数）、
@@ -108,6 +109,8 @@ FIELDS: List[Field] = [
     # -- 决策 --------------------------------------------------------------
     F("action", "action", None, "这一轮的动作：set / hold / skip"),
     F("reason", "reason", None, "决策原因码（界面不显示，显示 reasonText）"),
+    F("reasonKind", lambda row: control.kind_for(row.reason), None,
+      "原因分类：action/safety/paused/capped/info —— 界面靠它上色，别按码字面量分支"),
     F("reasonText", "reason_text", None, "决策原因的中文整句 —— 界面只显示这个"),
     F("note", "note", None, "补充说明（多段用；连接）"),
     F("capped", "capped", None, "目标价是否被最高折扣卡住"),

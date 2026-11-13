@@ -54,6 +54,7 @@
     "maxPctOffSource",
     "action",
     "reason",
+    "reasonKind",
     "reasonText",
     "note",
     "capped",
@@ -332,6 +333,11 @@
       "from": "reason",
       "round": null,
       "note": "决策原因码（界面不显示，显示 reasonText）"
+    },
+    "reasonKind": {
+      "from": "派生",
+      "round": null,
+      "note": "原因分类：action/safety/paused/capped/info —— 界面靠它上色，别按码字面量分支"
     },
     "reasonText": {
       "from": "reason_text",

@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import type { LogLine } from "@/types"
-import { reasonLabel } from "@/lib/api"
+
 import { fmtPrice, pctOffOf } from "@/lib/utils"
 
 const LEVEL_STYLE: Record<string, string> = {
@@ -25,7 +25,7 @@ function lineText(l: LogLine): string {
     const floorPct = pctOffOf(r.floor === null || r.floor === undefined ? null : Number(r.floor), official)
     const bits = [
       String(r.model),
-      String(r.reasonText || reasonLabel(String(r.reason ?? ""))),
+      String(r.reasonText || r.reason || ""),
       `${pct(r.my_pct_off)} → ${pct(r.target_pct_off)}`,
       `对手 ${pct(floorPct)}`,
     ]

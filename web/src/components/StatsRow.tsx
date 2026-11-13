@@ -80,7 +80,7 @@ export function StatsRow({
   const rows = snap?.rows ?? []
   const sum = snap?.summary ?? status?.lastSummary ?? null
   const willChange = sum?.would_change ?? rows.filter((r) => r.action === "set").length
-  const dumps = sum?.dump_alerts ?? rows.filter((r) => r.reason === "hold_suspicious_floor").length
+  const dumps = sum?.dump_alerts ?? 0
   const ups = rows.filter((r) => (r.deltaPp ?? 0) < 0).length
   const downs = rows.filter((r) => (r.deltaPp ?? 0) > 0).length
 

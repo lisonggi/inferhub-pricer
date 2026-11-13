@@ -17,7 +17,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { reasonLabel, reasonTone } from "@/lib/api"
+import { reasonTone } from "@/lib/api"
 import { fmtPct, fmtPrice } from "@/lib/utils"
 import type { Row, Snapshot, Status } from "@/types"
 
@@ -148,7 +148,8 @@ export function ModelTable({
   const blockedCount = rows.filter((r) => r.capped).length
   const pausedRows = rows.filter((r) => r.modelEnabled === false)
   const pausedCount = pausedRows.length
-  const haltedRows = rows.filter((r) => r.reason === "hold_halted")
+  // 安全层停手的（熔断 / 额度 / 异常）—— 分类由后端给，前端不认原因码
+  const haltedRows = rows.filter((r) => r.reasonKind === "safety")
   /** 把"停多久"的选择变成分钟数：自定义时问一句；取消返回 null（什么都不做）。 */
   const minutesOf = (choice: string): number | null => {
     if (choice !== "custom") return Number(choice)
@@ -176,10 +177,7 @@ export function ModelTable({
       setSellingOff(false)
     }
   }
-  const safetyCount = rows.filter(
-    (r) => r.reason === "hold_halted" || r.reason === "hold_budget" ||
-      r.reason === "hold_absurd"
-  ).length
+  const safetyCount = rows.filter((r) => r.reasonKind === "safety").length
   const clearHalt = async (models: string[]) => {
     setClearingHalt(true)
     try {
@@ -683,11 +681,11 @@ export function ModelTable({
                       <TableCell>
                         <div className="flex flex-col gap-0.5">
                           <Badge
-                            variant={reasonTone(r.reason, r.capped)}
+                            variant={reasonTone(r.reasonKind, r.capped, r.deltaPp)}
                             className="w-fit max-w-[15rem] truncate"
-                            title={`${r.reasonText || reasonLabel(r.reason)}（${r.reason}）`}
+                            title={`${r.reasonText || r.reason}（${r.reason}）`}
                           >
-                            {r.reasonText || reasonLabel(r.reason)}
+                            {r.reasonText || r.reason}
                           </Badge>
                           {r.modelEnabled === false ? (
                             <button
@@ -718,7 +716,7 @@ export function ModelTable({
                               <option value="custom">自定义…</option>
                             </select>
                           )}
-                          {r.reason === "hold_halted" && (
+                          {r.reasonKind === "safety" && (
                             <button
                               className="w-fit text-[10px] text-destructive underline-offset-2 hover:underline disabled:opacity-50"
                               disabled={clearingHalt}

@@ -166,62 +166,17 @@ export interface CalibrateResult {
   error?: string
 }
 
-/** 决策原因码 -> 中文说明（与 inferhub_pricer.control.Reason 一一对应） */
-export const REASON_LABEL: Record<string, string> = {
-  // 主动动作
-  raise_supply_tight: "产能吃满 · 涨价",
-  hold_price_war: "我号不比他少 · 同价不动",
-  undercut: "对手更多 · 压一格",
-  hold_tier_tie: "和市场主力同价 · 守价不动",
-  hold_paused: "已停售（我手动关的）",
-  recover_price: "抢单没用 · 恢复到合理价格",
-  cut_trial: "卖不动 · 试一格（没量就退回）",
-  match: "跟到市场最低价",
-  raise: "我最便宜 · 涨到仍最便宜",
-  raise_market: "只被零星挂单压着 · 抬到市场主力价",
-  revert_raise: "抬价后成交掉了 · 撤回原价",
-  // 保护
-  rollback_ineffective: "降价没用 · 回撤一格",
-  hold_learning: "上次降价无效 · 暂不降",
-  hold_suspicious_floor: "疑似砸价 · 不跟",
-  hold_no_supply: "本模型没挂出去 · 停车",
-  park_no_supply: "没挂出去 · 停到最低价下一格",
-  hold_no_competition: "没有对手 · 不动",
-  // 不动
-  hold_no_change: "无需调整",
-  hold_at_threshold: "最高出价挡住 · 不能让",
-  hold_cooldown: "冷却中 · 待下发",
-  hold_halted: "系统自己停手了（连续同方向改价）",
-  hold_budget: "系统自己停手了（今天让价额度用完）",
-  hold_absurd: "系统自己停手了（算出的价格异常）",
-  // 不参与
-  skip_not_listed: "未上架",
-  skip_no_official_price: "缺官方价",
-}
-
-export function reasonLabel(reason: string): string {
-  return REASON_LABEL[reason] || reason
-}
-
+/** 原因分类 -> 徽章颜色。分类由后端下发（reasonKind），前端不再认原因码。 */
 export function reasonTone(
-  reason: string,
-  capped = false
+  kind: string | null | undefined,
+  capped = false,
+  deltaPp: number | null = null
 ): "success" | "warning" | "destructive" | "secondary" | "default" {
-  if (reason === "hold_halted" || reason === "hold_budget" ||
-      reason === "hold_absurd") return "destructive"
-  if (reason === "hold_suspicious_floor" || reason === "rollback_ineffective")
-    return "destructive"
-  if (capped || reason === "hold_at_threshold") return "warning"
-  if (reason === "hold_price_war") return "success"
-  if (reason === "raise_supply_tight" || reason === "raise" ||
-      reason === "raise_market") return "success"
-  if (reason === "revert_raise" || reason === "recover_price") return "warning"
-  if (reason === "hold_cooldown" ||
-      reason === "hold_no_supply" || reason === "hold_learning" ||
-      reason === "park_no_supply") return "warning"
-  if (reason === "hold_tier_tie") return "warning"
-  if (reason === "cut_trial") return "warning"
-  if (reason === "undercut" || reason === "match") return "default"
-  if (reason === "match_rival_balanced" || reason === "enter_market_match_floor") return "success"
+  if (kind === "safety" || kind === "paused") return "destructive"
+  if (kind === "capped" || capped) return "warning"
+  if (kind === "action") {
+    // deltaPp > 0 = 折扣变大 = 卖得更便宜（让价，有风险）；< 0 = 抬价
+    return (deltaPp ?? 0) > 0 ? "warning" : "success"
+  }
   return "secondary"
 }

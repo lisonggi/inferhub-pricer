@@ -86,6 +86,11 @@ class Reason(str, Enum):
     HOLD_BUDGET = "hold_budget"        # 今天的让价额度用完了
     HOLD_ABSURD = "hold_absurd"        # 算出来的价格不合理，已拒绝
 
+    @property
+    def kind(self) -> str:
+        """这个原因码属于哪一类（action / safety / paused / capped / info）。"""
+        return kind_for(self)
+
 
 # 每个原因码对应的一句中文明白话（Web 直接显示这句，不再显示代码名）
 REASON_TEXT = {
@@ -120,6 +125,52 @@ REASON_TEXT = {
     Reason.HOLD_BUDGET: "系统自己停手了：今天的让价额度用完，明天恢复",
     Reason.HOLD_ABSURD: "系统自己停手了：算出来的价格不合理，已拒绝",
 }
+
+
+# 每个原因码归一类（界面靠它上色、决定给什么操作，不再按原因码字面量分支）
+REASON_KIND = {
+    # 改了价
+    Reason.MATCH: "action",
+    Reason.RAISE: "action",
+    Reason.RAISE_MARKET: "action",
+    Reason.RAISE_SUPPLY_TIGHT: "action",
+    Reason.CUT_TRIAL: "action",
+    Reason.UNDERCUT: "action",
+    Reason.PARK_NO_SUPPLY: "action",
+    Reason.ROLLBACK_INEFFECTIVE: "action",
+    Reason.RECOVER_PRICE: "action",
+    Reason.REVERT_RAISE: "action",
+    # 保护：砸价不跟 / 系统自己停手（用户可能想手动解除）
+    Reason.HOLD_SUSPICIOUS_FLOOR: "safety",
+    Reason.HOLD_HALTED: "safety",
+    Reason.HOLD_BUDGET: "safety",
+    Reason.HOLD_ABSURD: "safety",
+    # 用户自己停售的
+    Reason.HOLD_PAUSED: "paused",
+    # 想动但被上限挡住
+    Reason.HOLD_AT_THRESHOLD: "capped",
+    # 其余：没参与 / 不需要动
+    Reason.SKIP_NOT_LISTED: "info",
+    Reason.SKIP_NO_OFFICIAL_PRICE: "info",
+    Reason.HOLD_NO_COMPETITION: "info",
+    Reason.HOLD_NO_SUPPLY: "info",
+    Reason.HOLD_LEARNING: "info",
+    Reason.HOLD_PRICE_WAR: "info",
+    Reason.HOLD_TIER_TIE: "info",
+    Reason.HOLD_NO_CHANGE: "info",
+    Reason.HOLD_COOLDOWN: "info",
+}
+
+REASON_KINDS = ("action", "safety", "paused", "capped", "info")
+
+
+def kind_for(reason) -> str:
+    """原因码 -> 分类。认不出来的码一律当 info（不能让一个码把界面搞崩）。"""
+    try:
+        return REASON_KIND.get(Reason(reason) if not isinstance(reason, Reason) else reason,
+                               "info")
+    except ValueError:
+        return "info"
 
 
 def text_for(reason) -> str:
