@@ -939,16 +939,19 @@ class Engine:
 
     # -- 让平台重新检查账号（否则账号更新了平台不生效）------------------------
     def recheck_accounts(self, slug: Optional[str] = None, target: str = "recoverable",
-                         limit: int = 100, max_batches: int = 4) -> dict:
+                         limit: int = 6, max_batches: int = 5) -> dict:
         """调 POST /publisher/providers/recheck-bulk，把「我更新的账号」让平台重新探测。
 
         平台侧不会自动感知 token/额度变化，不 recheck 的话新额度一直不生效，
-        我这边就永远是「没有可路由账号」。平台自己限速、分页（nextCursor），
-        所以按批翻页，最多 max_batches 批，剩下的下一轮继续。
+        我这边就永远是「没有可路由账号」。
+
+        ⚠ 每一行都是一次**真实的上游探测**（平台自己说的 "each row is a real upstream
+        probe"），所以一批不能大：`limit=6` 大约几秒，`limit=100` 会直接超过 HTTP 超时。
+        翻页靠 `nextCursor` + `more`，剩下的下一轮继续。
         """
         slug = slug or self._pick_upstream()
         out: Dict[str, Any] = {"ok": False, "slug": slug, "target": target,
-                               "batches": 0, "probed": 0}
+                               "batches": 0, "probed": 0, "recovered": 0}
         if not slug:
             out["error"] = "没有找到我有账号的 upstream"
             return out
@@ -958,21 +961,23 @@ class Engine:
                 data = self.hub.recheck_bulk(slug, target=target, limit=limit, after_id=after)
             except Exception as e:  # noqa: BLE001
                 out["error"] = f"{type(e).__name__}: {e}"
-                self.log.warn(f"重新检查账号失败（{slug}）: {e}")
+                self.log.warn(f"重新检查账号失败（{slug}，{out['batches']} 批后）: {e}")
                 break
             out["batches"] += 1
-            out["probed"] += int(data.get("checked") or data.get("count") or 0)
-            out["recovered"] = out.get("recovered", 0) + int(data.get("recovered") or 0)
+            out["probed"] += int(data.get("checked") or 0)
+            out["recovered"] += int(data.get("recovered") or 0)
             out["last"] = data
             after = data.get("nextCursor")
             if not after or not data.get("more"):
                 break
         out["ok"] = not out.get("error")
-        self.state.setdefault("recheck", {})[slug] = {
-            "ts": time.time(), "target": target, "probed": out["probed"]}
         if out["batches"]:
+            # 只有真的打通过才记账（失败了下一轮重试，别等半小时）
+            self.state.setdefault("recheck", {})[slug] = {
+                "ts": time.time(), "target": target, "probed": out["probed"],
+                "recovered": out["recovered"]}
             self.log.info(f"已让平台重新检查账号（{slug}：{out['probed']} 个 / "
-                          f"{out['batches']} 批）")
+                          f"{out['batches']} 批，恢复 {out['recovered']}）")
         return out
 
     # -- 什么时候该 recheck ------------------------------------------------

@@ -386,7 +386,22 @@ class TestAccountsAndRecheck(ServerTestBase):
         self.assertEqual(self.hub.recheck_calls, 1)
         self.assertEqual(self.hub.recheck_args[0], "cc")
         self.assertEqual(self.hub.recheck_args[1], "all")
+        # 每一行都是真实上游探测 -> 一批必须很小，否则会超过 HTTP 超时
+        self.assertLessEqual(self.hub.recheck_args[2], 20)
         self.assertIn("recheck", self.console.state)
+
+    def test_recheck_failure_does_not_mark_done(self):
+        """recheck 失败不能记账，否则要等半小时才重试。"""
+        before = dict((self.console.state.get("recheck") or {}).get("cc") or {})
+
+        def boom(*a, **kw):
+            raise RuntimeError("read timed out")
+        self.hub.recheck_bulk = boom
+        out = self.post("/api/recheck", {"slug": "cc"})
+        self.assertFalse(out["ok"])
+        self.assertIn("timed out", out["error"])
+        after = (self.console.state.get("recheck") or {}).get("cc") or {}
+        self.assertEqual(after.get("ts"), before.get("ts"), "失败了不该刷新时间戳")
 
     def test_calibrate_dry_run_does_not_write(self):
         """校准会改价 —— 演练模式必须一个都不写。"""
