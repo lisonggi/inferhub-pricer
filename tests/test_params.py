@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""参数层测试：默认值 / 合并 / 校验 / 前端 schema。"""
+"""参数层测试：默认值、三层合并、单模型最高出价、校验、schema。"""
 from __future__ import annotations
 
 import sys
@@ -8,147 +8,121 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from inferhub_pricer.params import (BY_KEY, SPECS, defaults, model_selected, resolve, schema,
-                       validate_patch)
+from inferhub_pricer.params import (BY_KEY, CORE_KEYS, SPECS, defaults,   # noqa: E402
+                                    fill_defaults, model_selected, prune,
+                                    resolve, schema, validate_patch)
 
 
-class TestDefaults(unittest.TestCase):
-    def test_every_spec_has_default(self):
-        d = defaults()
-        for spec in SPECS:
-            self.assertIn(spec.key, d)
+class TestSpecs(unittest.TestCase):
+    def test_no_strategy_knobs(self):
+        """策略是固定的三条规则，参数表里不许再出现"策略旋钮"。"""
+        forbidden = {"rival_over_pct", "undercut_pct", "tie_band_pct", "deadband_pct",
+                     "max_step_pp", "no_competitor_pct_off", "low_quota_pct",
+                     "dump_outlier_ratio", "min_pct_off", "price_basis", "manage_unlisted",
+                     "skip_when_no_capacity"}
+        self.assertFalse(forbidden & set(BY_KEY), forbidden & set(BY_KEY))
+
+    def test_core_is_small(self):
+        """核心参数只该跟"钱"有关，最多 6 个。"""
+        self.assertLessEqual(len(CORE_KEYS), 6)
+        for key in ("dry_run", "max_pct_off", "min_price_pct_of_official",
+                    "suspicious_price_pct_of_official"):
+            self.assertIn(key, CORE_KEYS)
+
+    def test_total_count_stays_small(self):
+        self.assertLessEqual(len(SPECS), 24)
+
+    def test_per_model_max_exists(self):
+        self.assertIn("model_max_pct_off", BY_KEY)
+        self.assertEqual(BY_KEY["model_max_pct_off"].kind, "map")
+
+    def test_recheck_knob_exists(self):
+        self.assertIn("recheck_minutes", BY_KEY)
 
     def test_defaults_are_deep_copied(self):
-        a = defaults()
+        a, b = defaults(), defaults()
         a["only_models"].append("x")
-        a["model_overrides"]["m"] = {"max_pct_off": 90}
-        b = defaults()
         self.assertEqual(b["only_models"], [])
-        self.assertEqual(b["model_overrides"], {})
 
-    def test_key_numbers(self):
-        d = defaults()
-        self.assertEqual(d["rival_over_pct"], 50.0)
-        self.assertEqual(d["undercut_pct"], 0.1)
-        self.assertEqual(d["max_pct_off"], 98.0)
-        self.assertEqual(d["transport"], "auto")
-        self.assertIsNone(d["no_competitor_pct_off"])
-        self.assertTrue(d["dry_run"])
-
-    def test_obsolete_supply_knobs_are_gone(self):
-        """老的「数量阈值」参数已经合并成一个「占比」参数。"""
-        keys = set(defaults())
-        for gone in ("supply_metric", "match_floor_units_max", "match_supply_max",
-                     "match_depth_max", "min_undercut_pct", "keep_cheapest_edge_pct"):
-            self.assertNotIn(gone, keys)
-        self.assertIn("rival_over_pct", keys)
-
-    def test_param_count_stays_small(self):
-        """用户要求：配置别太多。核心参数控制在 6 个以内。"""
-        core = [s.key for s in SPECS if s.group == "core"]
-        self.assertLessEqual(len(core), 6, core)
-        self.assertIn("rival_over_pct", core)
+    def test_fill_defaults(self):
+        cfg = fill_defaults({"api_key": "k"})
+        self.assertEqual(cfg["api_key"], "k")
+        self.assertIs(cfg["dry_run"], True)
+        self.assertEqual(cfg["max_pct_off"], 98.0)
 
 
 class TestResolve(unittest.TestCase):
     def test_layers(self):
-        cfg = {"undercut_pct": 2.0, "model_overrides": {"cc/x": {"undercut_pct": 3.0}}}
-        base = resolve(cfg, "cc/y")
-        self.assertEqual(base["undercut_pct"], 2.0)
-        over = resolve(cfg, "cc/x", cfg["model_overrides"]["cc/x"])
-        self.assertEqual(over["undercut_pct"], 3.0)
+        cfg = {"max_pct_off": 95.0}
+        self.assertAlmostEqual(resolve(cfg, "cc/x")["max_pct_off"], 95.0)
+        over = {"max_pct_off": 99.0}
+        self.assertAlmostEqual(resolve(cfg, "cc/x", over)["max_pct_off"], 99.0)
 
-    def test_unknown_keys_ignored(self):
-        p = resolve({"nonsense": 1}, "cc/x")
-        self.assertNotIn("nonsense", p)
+    def test_model_max_table(self):
+        cfg = {"max_pct_off": 90.0,
+               "model_max_pct_off": {"cc/x": 99.9, "*": 96.0}}
+        self.assertAlmostEqual(resolve(cfg, "cc/x")["max_pct_off"], 99.9)   # 精确名优先
+        self.assertAlmostEqual(resolve(cfg, "cc/y")["max_pct_off"], 96.0)   # 通配符
+        self.assertAlmostEqual(resolve({"max_pct_off": 90.0}, "cc/y")["max_pct_off"], 90.0)
 
-    def test_min_price_abs_table(self):
-        cfg = {"min_price_abs": {"cc/x": 0.05, "*": 0.01}}
-        self.assertAlmostEqual(resolve(cfg, "cc/x")["min_price_abs"], 0.05)
-        self.assertAlmostEqual(resolve(cfg, "cc/y")["min_price_abs"], 0.01)
+    def test_model_max_is_clamped_to_platform(self):
+        cfg = {"model_max_pct_off": {"cc/x": 200}}
+        self.assertAlmostEqual(resolve(cfg, "cc/x")["max_pct_off"], 99.9)
 
-    def test_min_price_abs_number_and_override(self):
-        cfg = {"min_price_abs": 0.02}
-        self.assertAlmostEqual(resolve(cfg, "cc/x")["min_price_abs"], 0.02)
-        over = {"min_price_abs": {"cc/x": 0.3}}
-        self.assertAlmostEqual(resolve(cfg, "cc/x", over)["min_price_abs"], 0.3)
-        self.assertAlmostEqual(resolve(cfg, "cc/z", over)["min_price_abs"], 0.02)
+    def test_prune_drops_stale_keys(self):
+        clean, stale = prune({"max_pct_off": 98.0, "rival_over_pct": 50.0, "nope": 1})
+        self.assertEqual(clean, {"max_pct_off": 98.0})
+        self.assertCountEqual(stale, ["rival_over_pct", "nope"])
+
+    def test_model_selected(self):
+        self.assertTrue(model_selected({}, "cc/x"))
+        self.assertTrue(model_selected({"only_models": ["cc/*"]}, "cc/x"))
+        self.assertFalse(model_selected({"only_models": ["aa/*"]}, "cc/x"))
+        self.assertFalse(model_selected({"exclude_models": ["cc/*"]}, "cc/x"))
 
 
 class TestValidate(unittest.TestCase):
-    def test_types(self):
-        r = validate_patch({"interval_seconds": "600", "undercut_pct": 1, "dry_run": 0})
-        self.assertFalse(r.errors)
-        self.assertEqual(r.applied["interval_seconds"], 600)
-        self.assertIsInstance(r.applied["undercut_pct"], float)
+    def test_coerce(self):
+        r = validate_patch({"interval_seconds": "600", "max_pct_off": "97.5", "dry_run": 0})
+        self.assertEqual(r.errors, [])
+        self.assertIsInstance(r.applied["interval_seconds"], int)
+        self.assertIsInstance(r.applied["max_pct_off"], float)
         self.assertIs(r.applied["dry_run"], False)
 
-    def test_range(self):
-        for patch in ({"max_pct_off": 12}, {"interval_seconds": 5},
-                      {"max_requests_per_minute": 999}, {"max_step_pp": 0}):
-            r = validate_patch(patch)
-            self.assertTrue(r.errors, patch)
-            with self.assertRaises(ValueError):
-                r.raise_if_invalid()
+    def test_out_of_range(self):
+        for bad in ({"max_requests_per_minute": 999}, {"max_pct_off": 20}):
+            self.assertTrue(validate_patch(bad).errors, bad)
 
-    def test_select(self):
-        self.assertIn("price_basis", validate_patch({"price_basis": "nope"}).errors[0])
-        self.assertEqual(validate_patch({"price_basis": "output"}).applied["price_basis"], "output")
+    def test_unknown_key_rejected_not_error(self):
+        r = validate_patch({"bogus": 1, "max_pct_off": 97.0})
+        self.assertEqual(r.rejected, ["bogus"])
+        self.assertEqual(r.errors, [])
 
-    def test_list_from_string(self):
-        r = validate_patch({"only_models": "cc/*, kiro/*  cbcn/*"})
-        self.assertEqual(r.applied["only_models"], ["cc/*", "kiro/*", "cbcn/*"])
+    def test_map_and_list(self):
+        r = validate_patch({"model_max_pct_off": {"cc/x": 99.9}, "only_models": "cc/* aa/*"})
+        self.assertEqual(r.errors, [])
+        self.assertEqual(r.applied["only_models"], ["cc/*", "aa/*"])
 
-    def test_unknown_and_readonly_rejected(self):
-        r = validate_patch({"bogus": 1, "log_file": "x.log"})
-        self.assertEqual(sorted(r.rejected), ["bogus", "log_file"])
-        self.assertEqual(r.applied, {})
+    def test_select_validated(self):
+        bad = validate_patch({"transport": "nope"})
+        self.assertTrue(bad.errors)
+        good = validate_patch({"transport": "curl"})
+        self.assertEqual(good.applied["transport"], "curl")
 
-    def test_masked_key_ignored(self):
-        r = validate_patch({"api_key": "sk-airo-****"})
-        self.assertEqual(r.applied, {})
-        self.assertFalse(r.errors)
-        self.assertEqual(validate_patch({"api_key": "sk-real"}).applied["api_key"], "sk-real")
-
-    def test_nullable_float(self):
-        self.assertIsNone(validate_patch({"no_competitor_pct_off": ""}).applied["no_competitor_pct_off"])
-        self.assertEqual(validate_patch({"no_competitor_pct_off": 70}).applied["no_competitor_pct_off"], 70.0)
-
-    def test_cross_check(self):
-        r = validate_patch({"min_pct_off": 95}, base={"max_pct_off": 90.0})
-        self.assertTrue(r.errors)
-
-    def test_map(self):
-        self.assertEqual(validate_patch({"model_overrides": {"cc/x": {"a": 1}}}).applied["model_overrides"],
-                         {"cc/x": {"a": 1}})
-        self.assertTrue(validate_patch({"model_overrides": [1, 2]}).errors)
+    def test_masked_secret_is_ignored(self):
+        r = validate_patch({"api_key": "sk-****abcd"})
+        self.assertNotIn("api_key", r.applied)
 
 
-class TestSelectAndSchema(unittest.TestCase):
-    def test_model_selected(self):
-        cfg = {"only_models": ["cc/*"], "exclude_models": ["cc/bad*"]}
-        self.assertTrue(model_selected(cfg, "cc/opus"))
-        self.assertFalse(model_selected(cfg, "cc/bad-1"))
-        self.assertFalse(model_selected(cfg, "kiro/x"))
-        self.assertTrue(model_selected({}, "anything"))
-
-    def test_schema(self):
+class TestSchema(unittest.TestCase):
+    def test_schema_shape(self):
         s = schema()
         keys = {f["key"] for f in s["fields"]}
-        self.assertIn("rival_over_pct", keys)
         self.assertIn("max_pct_off", keys)
-        self.assertIn("api_key", keys)
-        self.assertNotIn("log_file", keys)         # 只读项不给 UI
+        self.assertIn("model_max_pct_off", keys)
+        self.assertNotIn("log_file", keys)          # 只读项不给前端
         self.assertEqual([g["id"] for g in s["groups"]], ["core", "advanced"])
-        field = next(f for f in s["fields"] if f["key"] == "rival_over_pct")
-        self.assertEqual(field["group"], "core")
-        self.assertEqual(field["suffix"], "%")
-        self.assertTrue(next(f for f in s["fields"] if f["key"] == "api_key")["secret"])
-        for f in s["fields"]:
-            self.assertIn(f["group"], {g["id"] for g in s["groups"]})
-            self.assertIn(f["kind"], {"int", "float", "float?", "bool", "str", "select", "list", "map"})
-        self.assertEqual(set(BY_KEY), {spec.key for spec in SPECS})
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    unittest.main()

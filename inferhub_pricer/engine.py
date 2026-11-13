@@ -21,9 +21,24 @@ from .price import close_price, fmt, pct_of, price_of
 SALES_WINDOW = 30 * 60            # 成交流水窗口：最近这么久内有这个模型的成交才算"卖得掉"
 BOOK_MIN_ROUNDS = 2               # 连续这么多轮"撮合簿里没我"才下结论（躲开改价后的目录延迟）
 NOBOOK_TTL = 6 * 3600             # "没挂出去"的记忆最多保留这么久（长时间无法确认就退回正常比价）
-SLOT_PROBE_TTL = 20 * 60          # 写入"只有我能占的价"之后，多久之内观察到的档位家数算校准
 LEDGER_KEEP = 4000                # 流水时间戳最多留这么多条（约 = 最近几千笔）
 LEDGER_MAX_PAGES = 3              # 一轮最多翻几页成交流水（平台一页最多 100 行）
+
+# ---- 「我到底挂出了几家」的实测（唯一可信口径，见 AGENTS.md 2.1）-------------
+# 平台没有任何按模型字段能回答这个问题；唯一随它变化的观测量是撮合簿
+# `pricePointsIn`（价位 -> 卖家数）。而 pctOff 是按模型统一下发的 —— 我一动价，
+# 我的 k 个账号会整批一起走。于是对同一次改价取"改前/改后"两本簿：
+#     ① k = c(P0)_前 − c(P0)_后      我离开后，原来那一档少了几家
+#     ② k = c(P1)_后 − c(P1)_前      我到达后，新的一档多了几家
+# 两条必须相等才采纳（对手同期也在动价时会对不上，那就丢弃重测）。
+SWAP_MIN_AGE = 90                 # 改价后至少等这么久再看簿（公开簿 40~60 秒才刷新）
+SWAP_TTL = 8 * 60                 # 一次改价的观测最多留这么久（超时视为作废）
+SLOT_TTL = 45 * 60                # 校准结果多久内算"新鲜"（超过只标记陈旧，继续用）
+SLOT_MAX_TTL = 6 * 3600           # 超过这么久就丢弃（额度会变，不能永久相信）
+SLOT_ZERO_STRIKES = 3             # k=0 与"簿没刷新"表现相同 -> 连续这么多次才敢认 0
+PROBE_STEP_PP = 2.0               # 探针往"更贵"方向挪多少 pp（对手不会跟上来）
+PROBE_WAIT = 22.0                 # 探针每次轮询间隔（秒）
+PROBE_ROUNDS = 5                  # 探针最多轮询几次
 
 
 # ---------------------------------------------------------------------------
@@ -65,167 +80,173 @@ def _join(*parts) -> str:
     return "；".join(str(p) for p in parts if p)
 
 
-def pick_basis(row: dict, basis: str) -> Tuple[Optional[float], Optional[float], str]:
-    """按 price_basis 选出（官方价, 我的挂单价, 维度）。"""
-    o_in, o_out = _f(row.get("officialInputPerMtok")), _f(row.get("officialOutputPerMtok"))
-    a_in, a_out = _f(row.get("askInputPerMtok")), _f(row.get("askOutputPerMtok"))
-    if basis == "output":
-        return o_out, a_out, "out"
-    if basis == "blended":
-        if o_in is None or o_out is None:
-            return (o_in if o_in is not None else o_out), None, "in"
-        return 0.8 * o_in + 0.2 * o_out, None, "in"
-    return o_in, a_in, "in"
+def _cnt_at(book, price) -> int:
+    """撮合簿里某个价位有几家卖家（簿里没有这个价位 = 0 家）。"""
+    if not price:
+        return 0
+    for p, c in book or ():
+        if close_price(p, price):
+            return int(c or 0)
+    return 0
+
+
+def _swap_calibration(swap: Optional[dict], book) -> Tuple[Optional[int], bool, bool]:
+    """用「一次改价的改前簿 vs 改后簿」把「我到底挂出了几家」算出来。
+
+    原理（实测验证，19/19 模型三条等式全部对上，见 AGENTS.md 2.1）：
+    pctOff 是按模型统一下发的，所以我改一次价，我这 k 个账号会**整批**一起走。
+    于是同一次改价能给出两条**互相独立**的等式：
+
+        ① k = c(P0)_前 − c(P0)_后     我离开后，原来那一档少了几家
+        ② k = c(P1)_后 − c(P1)_前     我到达后，新的一档多了几家
+
+    两条必须相等才采纳；不相等说明对手同期也在动价，这批数据作废、等下次。
+
+    返回 (k, zero_strike, evaluated)：
+        k            可信的实测值（正数），None 表示没拿到可信样本
+        zero_strike  两条都在 0 上对上了 —— 但"真 0"和"簿还没刷新"表现一样，
+                     所以调用方要连续攒够 SLOT_ZERO_STRIKES 次才敢认 0。
+        evaluated    这次样本是否已经真正评估过（无论结果如何）
+    """
+    if not swap:
+        return None, False, False
+    ts = _f(swap.get("ts")) or 0.0
+    if time.time() - ts < SWAP_MIN_AGE:
+        return None, False, False                # 公开簿 40~60 秒才刷新，太早看不出变化
+    p0, p1 = _f(swap.get("p0")), _f(swap.get("p1"))
+    c00, c10 = _i(swap.get("c00")), _i(swap.get("c10"))
+    if not p0 or not p1 or c00 is None:
+        return None, False, True
+    c01, c11 = _cnt_at(book, p0), _cnt_at(book, p1)
+    k_from_old = int(c00) - int(c01)
+    k_from_new = int(c11) - int(c10 or 0)
+    if c00 == 0 and c01 == 0 and k_from_new > 0:
+        # 改价前我压根不在簿里（这个模型没挂出我的单）-> 只能靠"新档多出来的"这一条
+        return k_from_new, False, True
+    if k_from_old != k_from_new or k_from_old < 0:
+        return None, False, True                 # 对手也在动价 -> 对不上，丢弃
+    if k_from_old == 0:
+        return None, True, True                  # 可能是真 0，也可能没刷新 -> 攒证据
+    return k_from_old, False, True
+
+
+def _slot_state(slot) -> Tuple[Optional[int], Optional[float], str]:
+    """读跨轮记忆里的实测值：(k, 测出来的时间, 怎么测的)。
+
+    没有时间戳的一律不采信：额度会变，来路不明的旧数字比"没数字"更危险
+    （老版本 state.json 里存的是裸整数，直接丢掉重测）。
+    """
+    rec = slot if isinstance(slot, dict) else ({} if slot is None else {"k": slot})
+    k, ts, method = _i(rec.get("k")), _f(rec.get("ts")), str(rec.get("method") or "")
+    if k is None or not ts:
+        return None, None, ""
+    if time.time() - ts > SLOT_MAX_TTL:
+        return None, None, ""
+    return k, ts, method
 
 
 def build_context(row: dict, card_model: Optional[dict], market_row: Optional[dict],
-                  model_key: str, p: dict, quota_remaining: Optional[float],
-                  manage_unlisted: bool, routable: Optional[int] = None,
+                  model_key: str, p: dict, routable: Optional[int] = None,
                   sales: Optional[dict] = None,
-                  prev_nobook: bool = False,
-                  streak: int = 0,
-                  slot: Optional[int] = None,
-                  probe: Optional[dict] = None) -> Optional[Context]:
-    basis = str(p.get("price_basis") or "input")
-    official, my_ask_price, _side = pick_basis(row, basis)
+                  prev_nobook: bool = False, streak: int = 0,
+                  slot: Optional[dict] = None,
+                  swap: Optional[dict] = None) -> Optional[Context]:
+    """平台数据 -> 决策上下文。这一层只负责"读事实"，不做任何判断。
+
+    唯一的例外是「我到底挂出了几家」：平台没有这个字段，只能靠撮合簿差分实测
+    （见 `_swap_calibration`），所以要把跨轮记忆（slot / swap）带进来。
+    """
+    official = _f(row.get("officialInputPerMtok"))
     if official is None or official <= 0:
         return None
-
-    my_pct = _f(row.get("pctOff"))
-    o_in, o_out = _f(row.get("officialInputPerMtok")), _f(row.get("officialOutputPerMtok"))
-    ratio = (o_out / o_in) if (o_in and o_out and o_in > 0 and o_out > 0) else 1.0
-    # 平台强制 pctOff 对 in/out 等比例，所以 out 价 = in 价 × 官方 out/in，
-    # blended 价 = in 价 × (0.8 + 0.2 × 官方 out/in)。用 in 档位 × 系数即可，数学等价。
-    factor = {"input": 1.0, "output": ratio}.get(basis, 0.8 + 0.2 * ratio)
-
-    # ---- 我在这个模型上"挂着的账号数"（只用于展示，不可用于剔除自己）----
-    # enabledProviderCount 实测是 **upstream 级**的（21 个模型全是 175，连图像模型都是），
-    # 不能当"这个模型上有几个账号"。真正能用的数字见下面 slot 的测量。
-    enabled = _i(row.get("enabledProviderCount")) if row.get("enabled") else 0
-    blocked = _i(row.get("planBlockedProviderCount")) or 0
-    listed = max(0, int(enabled or 0) - int(blocked))     # upstream 口径，仅供参考
     capacity = None if routable is None else max(0, int(routable))
+    my_pct = _f(row.get("pctOff"))
+    my_ask = _f(row.get("askInputPerMtok"))
 
-    my_ask_in = _f(row.get("askInputPerMtok"))
-    not_priced = my_ask_in is not None and my_ask_in <= 0      # 平台给了 0 价 = 还没定价
+    # 未定价（ask=0）算"我没上架"：平台默认折扣实测是 100（= 白送），绝不能拿来上架
+    not_priced = my_ask is not None and my_ask <= 0
     if not_priced:
-        my_ask_in = None
-    elif my_ask_in is None and my_pct is not None and o_in:
-        my_ask_in = price_of(o_in, my_pct)
+        my_ask = None
+    elif my_ask is None and my_pct is not None:
+        my_ask = price_of(official, my_pct)
 
-    # ---- 我在撮合簿里那一档的家数 = 平台认为我有几个账号在卖 ----
-    # 实测（改价前后对照）：这一档的卖家数**就是**我这个模型上真正能接单的账号数
-    # （glm-5.3 是 2，deepseek-v4-flash 是 12；没额度时这一档根本不存在 = 0）。
-    book = parse_price_points(card_model, side="in")      # 未剔除我：原始撮合簿
+    enabled = _i(row.get("enabledProviderCount")) if row.get("enabled") else 0
+    listed = max(0, int(enabled or 0) - (_i(row.get("planBlockedProviderCount")) or 0))
+
+    # ---- 撮合簿：book_min = 市场最低价，cnt = 我这个价位一共有几家 ----------
+    book = parse_price_points(card_model, side="in")
     book_min = book[0][0] if book else None
-    cnt = 0
-    if my_ask_in is not None:
-        for price, c in book:
-            if close_price(price, my_ask_in):
-                cnt = int(c or 0)
-                break
+    cnt = _cnt_at(book, my_ask)
 
-    # 校准：上一轮我写的是一个"只有我能占"的价（让价一格 / 停在最低价下方 / 涨价），
-    # 这一轮簿里出现了它 -> 这一档的家数就是我的真实槽位，记下来以后别再猜。
-    # 注意：落回"同价"那种写法不算（那一档本来就有别人），所以由 probe.unique 把关。
-    slot_measured = None
-    if cnt > 0:
-        probed = (probe and probe.get("unique") and my_ask_in is not None
-                  and close_price(my_ask_in, _f(probe.get("price")))
-                  and time.time() - float(probe.get("ts") or 0) <= SLOT_PROBE_TTL)
-        if probed:
-            slot_measured = cnt
-    slot = slot_measured if slot_measured is not None else (slot if slot and slot > 0 else None)
-    if slot is not None and cnt and cnt < slot:
-        slot = cnt                 # 平台说我的账号变少了（额度流失）-> 立刻跟随
-    if cnt > 0:
-        # 展示/比值用的"我的账号数"：校准过就用实测值，否则先按"这档都是我"估、并用能接单数封顶
-        units_slot = slot if slot else (cnt if capacity is None else min(cnt, capacity))
-        # 剔除自己：校准过才敢剔到整档；没校准时至少留 1 家（可能是别人，不能跟着一起剔掉）
-        remove = min(cnt, slot) if slot else min(cnt, 1)
-    else:
-        # 我的价不在簿里、而且比最低价还贵 -> 只是"还没跟到市场价"，不能据此说我没货
-        units_slot = listed if capacity is None else min(listed, capacity)
-        remove = 0
+    # ---- 「我到底挂出了几家」：只认实测 ------------------------------------
+    slot_k, slot_ts, slot_method = _slot_state(slot)
+    if capacity is not None and capacity <= 0 and slot_k != 0:
+        slot_k, slot_ts, slot_method = 0, time.time(), "routable0"   # 一个号都路由不了
+    slot_new, zero_strike, swap_eval = _swap_calibration(swap, book)
+    if slot_new is not None:
+        slot_k, slot_ts, slot_method = slot_new, time.time(), "swap"
+    if slot_k is not None and cnt and cnt < slot_k:
+        slot_k = cnt                       # 平台说我的账号变少了（额度流失）-> 立刻跟随
 
-    ladder = build_ladder(card_model, my_ask_in, remove, side="in")
-    comp_prices = ladder.scaled(factor).prices
+    # 剔除自己：删掉"我这么多"家，剩下才是真对手。
+    # 还没实测出来时只敢删 1 家 —— 删整档会把别人一起删掉，然后误判"我最便宜"去涨价。
+    remove = min(cnt, max(0, int(slot_k))) if slot_k is not None else min(cnt, 1)
+    ladder = build_ladder(card_model, my_ask, remove, side="in")
 
-    if basis == "output":
-        max_ask = _f(row.get("maxAskOut"))
-    elif basis == "blended":
-        mi, mo = _f(row.get("maxAskIn")), _f(row.get("maxAskOut"))
-        max_ask = 0.8 * mi + 0.2 * mo if (mi is not None and mo is not None) else None
-    else:
-        max_ask = _f(row.get("maxAskIn"))
-
-    market_min = None
-    if market_row:
-        if basis == "output":
-            market_min = _f(market_row.get("minAskOut"))
-        elif basis == "blended":
-            a, b = _f(market_row.get("minAskIn")), _f(market_row.get("minAskOut"))
-            if a is not None and b is not None:
-                market_min = 0.8 * a + 0.2 * b
-        else:
-            market_min = _f(market_row.get("minAskIn"))
-
-    # ---- 精准判断「我到底有没有在售的有效供给」----
-    # 实测规律（21 个模型全量对照）：我在售时，我的挂单价**就是**公开撮合簿里的最低价
-    # （簿里那一档就是我）。反过来，我比公开最低价还便宜、簿里却没有我这一档 ——
-    # 就是平台**没把我的卖单挂出去**（这个模型上一个账号都接不了单）。
-    # 这正是 "cbcn/deepseek-v4.1-flash 我比最低价便宜 3pp 却一单不出" 的原因。
-    # 两份公开数据（/catalog 的档位 vs /market 的最低价）对不上 -> 目录还没刷新，本轮不下结论
+    # ---- 两份公开数据打架 = 目录还没刷新 -> 本轮不下"簿里没我"的结论 --------
+    market_min = _f((market_row or {}).get("minAskIn"))
     laggy = bool(market_min and book_min
                  and abs(float(market_min) - float(book_min)) > float(book_min) * 1e-6)
-    no_book, streak = _book_state(my_ask_in, book_min, laggy, prev_nobook, streak)
+    no_book, streak = _book_state(my_ask, book_min, laggy, prev_nobook, streak)
 
     units, source, last_ago, farm_n = _supply_units(
-        sales, model_key=model_key, slot=units_slot, no_book=no_book)
+        sales, model_key, slot_k, cnt=cnt, listed=listed, capacity=capacity, no_book=no_book)
 
-    my_price = my_ask_price
-    if my_price is None and my_pct is not None and not not_priced:
-        my_price = price_of(official, my_pct)
+    my_price = None if not_priced else (
+        my_ask if my_ask is not None else
+        (price_of(official, my_pct) if my_pct is not None else None))
 
     return Context(
         model=model_key,
         official=official,
         my_pct_off=None if not_priced else my_pct,
-        my_price=None if not_priced else my_price,
-        comp_prices=comp_prices,
-        rival_units=ladder.floor_units if ladder else None,
+        my_price=my_price,
+        comp_prices=ladder.prices,
+        rival_units=ladder.floor_units,
         my_units=units,
-        my_model_enabled=listed,
-        my_capacity=capacity,
-        supply_units=ladder.supply_units if ladder else None,
-        market_min=market_min,
-        max_ask_price=max_ask,
-        default_pct_off=_f(row.get("defaultDiscountPct")),
-        quota_remaining=quota_remaining,
-        manage_unlisted=manage_unlisted,
         my_units_source=source,
-        last_sale_ago=last_ago,
-        farm_sales=farm_n,
+        slot=slot_k,
+        slot_new=slot_new,
+        slot_zero_strike=zero_strike,
+        swap_evaluated=swap_eval,
+        slot_count=cnt,
+        slot_stale=bool(slot_ts and time.time() - slot_ts > SLOT_TTL),
+        slot_age=None if not slot_ts else time.time() - slot_ts,
+        slot_method=slot_method,
+        book_raw=tuple(book),
         unlisted=no_book,
         unlisted_rounds=streak,
-        slot=slot,
-        slot_measured=slot_measured,
-        slot_count=cnt,
+        last_sale_ago=last_ago,
+        farm_sales=farm_n,
+        supply_units=ladder.supply_units,
+        market_min=market_min,
+        max_ask_price=_f(row.get("maxAskIn")),
+        my_capacity=capacity,
         upstream_listed=listed,
     )
 
 
 def _book_state(my_ask: Optional[float], book_min: Optional[float], laggy: bool,
                 prev: bool, streak: int) -> Tuple[bool, int]:
-    """撮合簿状态机：返回 (是否没挂出去, 连续观察到"簿里没我"的轮数)。
+    """撮合簿状态机：返回 (是否"平台没挂我的单", 连续观察到该状态的轮数)。
 
-    为什么需要**记忆**：我的价一旦挪到别人也占着的价位上，"簿里有没有这一档"就不再能
+    为什么需要记忆：我的价一旦挪到别人也占着的价位上，"簿里有没有这一档"就不再能
     证明是我，单轮观测会失明。所以：
 
-        my_ask < 簿里最低价          -> 簿里没我（definitive），连续 2 轮才确认
-        之前确认过、而簿里最低价跌到我的价 -> 我被挂出来了（definitive，立刻恢复）
-        其它（不确定：我等于/高于别人占着的价位） -> 保持上一次结论，不翻来覆去
-        两份公开数据打架（目录还没刷新）        -> 本轮不下结论
+        my_ask < 簿里最低价              -> 簿里没我（definitive），连续 2 轮才确认
+        之前确认过、而最低价跌到我的价    -> 我被挂出来了（definitive，立刻恢复）
+        其它（我等于/高于别人占着的价位）  -> 保持上一次结论，不翻来覆去
+        两份公开数据打架（目录没刷新）     -> 本轮不下结论
     """
     if laggy or book_min is None or my_ask is None:
         return prev, streak
@@ -233,38 +254,37 @@ def _book_state(my_ask: Optional[float], book_min: Optional[float], laggy: bool,
         n = streak + 1
         return (prev or n >= BOOK_MIN_ROUNDS), n
     if prev and my_ask <= book_min * (1 + 1e-9):
-        return False, 0                    # 最低价跌到我的价 -> 平台把我的卖单挂出来了
+        return False, 0
     return prev, streak
 
 
-def _supply_units(sales: Optional[dict], model_key: str, slot: int, no_book: bool):
-    """算「我这个模型的有效供给」。
+def _supply_units(sales: Optional[dict], model_key: str, slot: Optional[int],
+                  cnt: int, listed: int, capacity: Optional[int],
+                  no_book: bool):
+    """算「我这个模型的有效供给」并说明来源。
 
-    两条证据，都是平台自己给出的、可精确判定的：
-
-    1. **撮合簿里我那一档的家数**（`/catalog` 的 `pricePointsIn`）
-       平台在那一档里把我记成几家，就是我真正能接单的账号数（实测 glm-5.3=2、
-       deepseek-v4-flash=12；没额度时这一档根本不存在 = 0）。
-    2. **我自己的成交流水**（`/publisher/earnings/ledger`）
-       最近真的卖掉过 -> 一定有供给（覆盖目录延迟、刚恢复额度等意外）。
-
-    返回 (units, source, last_sale_ago_seconds, farm_sales)，source：
-        sold      最近真成交过（供给有效）
-        no-book   簿里没我这一档（平台没挂我的单 -> 这个模型我没货）
-        estimate  簿里有我，但最近没成交（不归因额度）
+    优先级：
+        slot 有值        实测值（撮合簿双向差分，唯一可信的按模型口径）
+        最近有成交       sold（正向证据：真卖掉过 = 一定有货）
+        簿里没有我       no-book -> 0（平台没挂我的单）
+        以上都没有       estimate（按"这一档都是我、再用能接单数封顶"估）
     """
     window = float((sales or {}).get("window") or SALES_WINDOW)
     farm_n = int((sales or {}).get("farm") or 0)
     last_ts = (sales or {}).get("by_model", {}).get(model_key)
-    last_ago = None if not last_ts else int(max(0.0, (sales or {}).get("now", last_ts) - last_ts))
-    units = max(0, int(slot or 0))
+    now = float((sales or {}).get("now") or time.time())
+    last_ago = None if not last_ts else int(max(0.0, now - float(last_ts)))
 
+    if slot is not None:
+        return max(0, int(slot)), "measured", last_ago, farm_n
     if last_ago is not None and last_ago <= window:
-        return units, "sold", last_ago, farm_n     # 最近真卖出去了 -> 供给有效
+        # 正向证据优先：最近真的成交过 -> 我一定有货（比"簿里没我"更硬）
+        return max(1, cnt), "sold", last_ago, farm_n
     if no_book:
-        return 0, "no-book", last_ago, farm_n      # 平台没挂我的单 -> 这个模型我没货
-    return units, "estimate", last_ago, farm_n
-
+        return 0, "no-book", last_ago, farm_n
+    if cnt > 0:
+        return (min(cnt, capacity) if capacity is not None else cnt), "estimate", last_ago, farm_n
+    return (min(listed, capacity) if capacity is not None else listed), "estimate", last_ago, farm_n
 
 # ---------------------------------------------------------------------------
 # 结果
@@ -294,6 +314,10 @@ class ModelResult:
     farm_sales: int = 0                     # 我最近窗口内一共成交了多少笔（证明号池在出货）
     unlisted: bool = False                  # 我比公开最低价还便宜、撮合簿里却没有我这一档
     unlisted_rounds: int = 0                # 连续多少轮处于上面那个状态
+    slot_count: int = 0                     # 撮合簿里我这一档一共几家（含对手）
+    slot_method: str = ""                   # 我这个供给数是怎么测出来的
+    slot_age: Optional[int] = None          # 这个数是多少秒前测的
+    slot_stale: bool = False                # 已经陈旧，该重新复核
     rival_heavy: bool = False               # 对手是否明显比我多（决定让价 / 同价）
     market_min: Optional[float] = None
     last_rate: Optional[float] = None
@@ -332,6 +356,8 @@ class ModelResult:
             "myUnitsSource": self.my_units_source, "lastSaleAgo": self.last_sale_ago,
             "farmSales": self.farm_sales, "unlisted": self.unlisted,
             "unlistedRounds": self.unlisted_rounds,
+            "slotCount": self.slot_count, "slotMethod": self.slot_method,
+            "slotAge": self.slot_age, "slotStale": self.slot_stale,
             "rivalOver": self.rival_over, "rivalHeavy": self.rival_heavy,
             "marketMin": self.market_min, "marketMinPctOff": as_pct(self.market_min),
             "lastRate": self.last_rate, "lastRatePctOff": as_pct(self.last_rate),
@@ -499,7 +525,17 @@ class Engine:
         try:
             pool = self.hub.pool()
         except Exception as e:  # noqa: BLE001
-            self.log.warn(f"拉取 /publisher/pool 失败（不影响调价，只是少了额度保护）: {e}")
+            self.log.warn(f"拉取 /publisher/pool 失败（继续，只是少了能接单账号数）: {e}")
+
+        # 账号 token/额度更新后平台不会自己重探 -> 定期让平台重新检查一遍，
+        # 否则新额度永远不生效（我这边会一直显示"没有可路由账号"）。只动探测，不改价。
+        if live and self.recheck_due():
+            res = self.recheck_accounts()
+            if res.get("batches"):
+                try:
+                    pool = self.hub.pool()           # 检查完再看一次能接单账号
+                except Exception:  # noqa: BLE001
+                    pass
 
         upstreams = self.upstreams(cards, pool)
         if not upstreams:
@@ -534,7 +570,7 @@ class Engine:
                 continue
             # 没可路由账号时不下发改价，但**行照常算出来**——否则界面会变成空表，
             # 看起来像坏了；而且"全部抽干"这件事必须让用户一眼看到。
-            no_capacity = (meta.get("routable") == 0 and cfg.get("skip_when_no_capacity", True))
+            no_capacity = (meta.get("routable") == 0)
             if no_capacity:
                 self.log.info(f"[{slug}] 当前没有可路由账号（routable=0）-> 本轮只诊断，不下发")
             try:
@@ -554,7 +590,7 @@ class Engine:
                           f"[{slug}] 账号 {tab.get('providerCount', '?')} 个, 模型 {len(rows)} 行")
 
             for row in rows:
-                result = self._handle_row(row, slug, prefix, by_uuid, by_upid, market, quota,
+                result = self._handle_row(row, slug, prefix, by_uuid, by_upid, market,
                                           routable, report, written, cooldown, cap,
                                           live and not no_capacity, sales=sales)
                 if result is not None:
@@ -584,7 +620,7 @@ class Engine:
 
     # -- 单个模型 -----------------------------------------------------------
     def _handle_row(self, row: dict, slug: str, prefix: str, by_uuid: dict, by_upid: dict,
-                    market: dict, quota, routable, report: CycleReport, written: dict,
+                    market: dict, routable, report: CycleReport, written: dict,
                     cooldown: float, cap: Optional[int], live: bool,
                     sales: Optional[dict] = None) -> Optional[ModelResult]:
         upid, uuid = row.get("upstreamModelId"), row.get("upstreamCatalogModelId")
@@ -593,42 +629,60 @@ class Engine:
         model_key = f"{prefix}/{upid}"
         if not model_selected(self.cfg, model_key):
             return None
-        manage_unlisted = bool(self.cfg.get("manage_unlisted"))
-        if not row.get("enabled") and not manage_unlisted:
+        if not row.get("enabled"):
             return None
 
-        override = (self.cfg.get("model_overrides") or {}).get(model_key) or {}
-        p = resolve(self.cfg, model_key, override)
+        p = resolve(self.cfg, model_key)      # 单模型最高出价在这里生效
         card = by_uuid.get(uuid) or by_upid.get(upid)
-        # 「簿里没我」+「我的真实槽位」都要跨轮记忆：单轮观测会被自己的改价弄瞎
+        # 「簿里没我」+「我到底有几家」都要跨轮记忆：单轮观测会被自己的改价弄瞎
         supply_store = self.state.setdefault("supply", {})
         nb_store = supply_store.setdefault("nobook", {})
         slot_store = supply_store.setdefault("slots", {})
-        probe_store = supply_store.setdefault("probe", {})
-        seen_store = supply_store.setdefault("seen", {})
-        seen = seen_store.get(model_key) or {}
+        swap_store = supply_store.setdefault("swap", {})
+        zero_store = supply_store.setdefault("zero", {})
         rec = nb_store.get(model_key) or {}
         prev_on = bool(rec.get("on"))
         if prev_on and time.time() - float(rec.get("ts") or 0) > NOBOOK_TTL:
             prev_on, prev_streak = False, 0        # 太久没确认过 -> 退回正常比价
         else:
             prev_streak = int(rec.get("streak") or 0)
-        ctx = build_context(row, card, market.get(model_key), model_key, p, quota,
-                            manage_unlisted, routable, sales=sales,
+        swap_rec = swap_store.get(model_key)
+        if swap_rec and time.time() - float(swap_rec.get("ts") or 0) > SWAP_TTL:
+            swap_store.pop(model_key, None)        # 太久没等到 → 作废
+            swap_rec = None
+        ctx = build_context(row, card, market.get(model_key), model_key, p,
+                            routable=routable, sales=sales,
                             prev_nobook=prev_on, streak=prev_streak,
-                            slot=_i(slot_store.get(model_key)),
-                            probe=probe_store.get(model_key))
+                            slot=slot_store.get(model_key),
+                            swap=swap_rec)
         if ctx is None:
             return None
         nb_store[model_key] = {"on": ctx.unlisted, "streak": ctx.unlisted_rounds,
                                "ts": time.time()}
-        seen_store[model_key] = {"price": _f(row.get("askInputPerMtok")),
-                                 "cnt": int(ctx.slot_count or 0), "ts": time.time()}
-        if ctx.slot_measured is not None:
-            slot_store[model_key] = int(ctx.slot_measured)
-            probe_store.pop(model_key, None)       # 校准完成
-        elif ctx.slot:
-            slot_store[model_key] = int(ctx.slot)  # 跟随平台（额度变少时立刻收缩）
+        # ---- 落盘实测结果 ----------------------------------------------------
+        if ctx.slot_new is not None:
+            slot_store[model_key] = {"k": int(ctx.slot_new), "cnt": int(ctx.slot_count),
+                                     "ts": time.time(), "method": "swap"}
+            swap_store.pop(model_key, None)
+            zero_store.pop(model_key, None)
+        elif ctx.slot_zero_strike:
+            # 两条等式都在 0 上对上：可能真 0，也可能簿还没刷新 -> 连续攒够才算
+            strikes = int((zero_store.get(model_key) or {}).get("n") or 0) + 1
+            zero_store[model_key] = {"n": strikes, "ts": time.time()}
+            swap_store.pop(model_key, None)
+            if strikes >= SLOT_ZERO_STRIKES:
+                slot_store[model_key] = {"k": 0, "cnt": int(ctx.slot_count),
+                                         "ts": time.time(), "method": "swap-zero"}
+                zero_store.pop(model_key, None)
+        elif ctx.swap_evaluated:
+            swap_store.pop(model_key, None)      # 对不上（对手也在动价）-> 这批样本作废
+        if ctx.slot is not None and ctx.slot_method != "routable0":
+            old = slot_store.get(model_key)
+            old_k = _i(old.get("k")) if isinstance(old, dict) else _i(old)
+            if old_k != int(ctx.slot):
+                # 平台说我的账号数变了（额度流失 / 新账号上线）-> 立刻跟随并重新计时
+                slot_store[model_key] = {"k": int(ctx.slot), "cnt": int(ctx.slot_count),
+                                         "ts": time.time(), "method": ctx.slot_method}
 
         report.examined += 1
         d = decide(ctx, p)
@@ -639,6 +693,10 @@ class Engine:
         result.farm_sales = ctx.farm_sales
         result.unlisted = ctx.unlisted
         result.unlisted_rounds = ctx.unlisted_rounds
+        result.slot_count = int(ctx.slot_count or 0)
+        result.slot_method = ctx.slot_method or ("uncalibrated" if ctx.slot is None else "")
+        result.slot_age = None if ctx.slot_age is None else int(ctx.slot_age)
+        result.slot_stale = ctx.slot_stale
         self.log.decision({
             "model": model_key, "action": d.action, "reason": d.reason.value, "note": d.note,
             "official": ctx.official, "my_pct_off": d.my_pct_off, "my_price": d.my_price,
@@ -693,12 +751,15 @@ class Engine:
         result.my_pct_off = target
         result.my_price = d.target_price
         written.setdefault(slug, {})[uuid] = (model_key, target)
-        # 记下"我刚写了一个只有我能占的价"，下一轮簿里出现它就能把槽位校准出来
-        probe_store[model_key] = {
-            "price": float(d.target_price or 0.0), "ts": time.time(),
-            "unique": d.reason not in (Reason.MATCH_RIVAL_BALANCED,
-                                       Reason.ENTER_MARKET_MATCH_FLOOR),
-        }
+        # 记下这次改价的「改前簿」：下一轮拿到「改后簿」就能用双向差分把
+        # 「我这个模型到底挂出了几家」精确算出来（k = 旧档少了几家 = 新档多了几家）。
+        if d.my_price:
+            swap_store[model_key] = {
+                "p0": float(d.my_price), "p1": float(d.target_price or 0.0),
+                "c00": _cnt_at(ctx.book_raw, d.my_price),
+                "c10": _cnt_at(ctx.book_raw, d.target_price),
+                "ts": time.time(),
+            }
         self.state.setdefault("models", {})[model_key] = {
             "pct_off": target, "price": d.target_price, "ts": time.time(),
             "reason": d.reason.value, "slug": slug, "uuid": uuid,
@@ -738,6 +799,10 @@ class Engine:
                     if rec:
                         rec["verify_fail"] = time.time()
                         rec["ts"] = 0
+                    # 这次改价没生效 -> 改前/改后那对簿不能用来校准（会把 0 当成真值）
+                    swap_all = (self.state.get("supply") or {}).get("swap")
+                    if isinstance(swap_all, dict):
+                        swap_all.pop(model_key, None)
         if out["checked"] and out["ok"] == out["checked"]:
             self.log.info(f"回读校验通过：{out['ok']}/{out['checked']} 个模型的价格已生效")
         elif out["mismatch"]:
@@ -745,9 +810,201 @@ class Engine:
             self._webhook(f"⚠️ 回读不一致 {len(out['mismatch'])} 个：{names}（下一轮会自动重试）")
         return out
 
+    # -- 主动校准（兜底 / 冷启动）--------------------------------------------
+    def calibrate_slots(self, live: bool = False, step: float = PROBE_STEP_PP,
+                        wait: float = PROBE_WAIT, rounds: int = PROBE_ROUNDS,
+                        slug: Optional[str] = None) -> dict:
+        """把「每个模型我到底挂出了几家」一次性精确量出来。
+
+        为什么必须挪价：平台没有任何按模型字段能回答这个数（第 1~9 步探测结论），
+        唯一随它变化的观测量是撮合簿，而撮合簿只在"我动了价"的时候才暴露我的家数。
+
+        做法（实测 19/19 模型三条等式全部对上）：
+            1. 全部模型统一往**更贵**挪 step pp（对手不会跟着涨价 -> 新档归我独占）
+            2. 等公开簿刷新，记录「旧档少了几家」和「新档多了几家」
+            3. 两条等式相等才采纳（k），最后挪回原价并确认恢复原值
+        「更贵」这个方向是特意选的：这段时间接不到单，但绝不会亏钱。
+
+        会真的改价！所以 live=False 时只演练（读一遍簿、算出要改成什么，不写）。
+        """
+        supply_store = self.state.setdefault("supply", {})
+        slot_store = supply_store.setdefault("slots", {})
+        report = {"ok": False, "live": live, "models": {}, "restored": None}
+        slug = slug or self._pick_upstream()
+        if not slug:
+            report["error"] = "没有找到我有账号的 upstream"
+            return report
+        try:
+            tab = self.hub.upstream_asks(slug)
+            asks = {a.get("upstreamModelId"): a for a in (tab.get("asks") or [])}
+            cards = self._card_index(self.hub.catalog())[1]
+        except Exception as e:  # noqa: BLE001
+            report["error"] = f"读取报价/目录失败: {e}"
+            return report
+        plan: Dict[str, dict] = {}
+        for mid, a in asks.items():
+            official = _f(a.get("officialInputPerMtok")) or 0.0
+            ask0, p0 = _f(a.get("askInputPerMtok")) or 0.0, _f(a.get("pctOff"))
+            if official <= 0 or ask0 <= 0 or p0 is None:
+                continue                    # 未定价/图像模型：pctOff 没有意义
+            book = parse_price_points(cards.get(mid) or {}, side="in")
+            max_ask = _f(a.get("maxAskIn")) or 0.0
+            lo = pct_of(official, max_ask) if max_ask else 50.0
+            lo = max(50.0, 50.0 if lo is None else lo)
+            room = p0 - lo
+            if room < 0.3:
+                continue                    # 已经贴着平台最贵价，没法再往上探
+            p1 = round(p0 - min(step, room), 1)
+            plan[mid] = {
+                "uuid": a.get("upstreamCatalogModelId"), "p0": p0, "p1": p1,
+                "ask0": ask0, "ask1": round(price_of(official, p1), 8),
+                "c00": _cnt_at(book, ask0), "c10": _cnt_at(book, round(price_of(official, p1), 8)),
+            }
+        report["planned"] = {m: {"from": g["p0"], "to": g["p1"]} for m, g in plan.items()}
+        if not plan:
+            report["error"] = "没有可探测的模型（ask=0 或已贴平台最贵价）"
+            return report
+        if not live:
+            report["ok"] = True
+            report["note"] = "演练：没动任何价格"
+            return report
+
+        after: Dict[str, dict] = {}
+        try:
+            self.log.info(f"开始校准「我的有效挂出」：{len(plan)} 个模型统一 +{step}pp（更贵），"
+                          f"期间接不到单但不会亏钱")
+            for mid, g in plan.items():
+                self.hub.set_ask(slug, g["uuid"], g["p1"])
+            for _ in range(max(1, rounds)):
+                time.sleep(max(5.0, float(wait)))
+                tab2 = self.hub.upstream_asks(slug)
+                asks2 = {a.get("upstreamModelId"): a for a in (tab2.get("asks") or [])}
+                cards2 = self._card_index(self.hub.catalog())[1]
+                settled = 0
+                for mid, g in plan.items():
+                    book = parse_price_points(cards2.get(mid) or {}, side="in")
+                    after[mid] = {"pct": _f((asks2.get(mid) or {}).get("pctOff")),
+                                  "c0": _cnt_at(book, g["ask0"]),
+                                  "c1": _cnt_at(book, g["ask1"])}
+                    seen = (after[mid]["c1"] or 0) > (g["c10"] or 0)
+                    gone = (after[mid]["c0"] or 0) < (g["c00"] or 0)
+                    if seen or gone:
+                        settled += 1
+                if settled >= max(1, int(len(plan) * 0.9)):
+                    break
+        finally:
+            self.log.info("校准结束，正在把价格全部还原")
+            for mid, g in plan.items():
+                try:
+                    self.hub.set_ask(slug, g["uuid"], g["p0"])
+                except Exception as e:  # noqa: BLE001
+                    self.log.err(f"  !! {mid} 还原失败（请手动改回 pctOff {g['p0']}）: {e}")
+
+        restored = 0
+        for _ in range(max(1, rounds)):
+            time.sleep(max(5.0, float(wait)))
+            try:
+                tab3 = self.hub.upstream_asks(slug)
+                asks3 = {a.get("upstreamModelId"): a for a in (tab3.get("asks") or [])}
+                cards3 = self._card_index(self.hub.catalog())[1]
+            except Exception as e:  # noqa: BLE001
+                self.log.warn(f"还原确认读取失败: {e}")
+                break
+            restored = 0
+            for mid, g in plan.items():
+                pct = _f((asks3.get(mid) or {}).get("pctOff"))
+                book = parse_price_points(cards3.get(mid) or {}, side="in")
+                if pct is not None and abs(pct - g["p0"]) < 0.05 \
+                        and _cnt_at(book, g["ask0"]) == g["c00"]:
+                    restored += 1
+            if restored >= max(1, int(len(plan) * 0.9)):
+                break
+        report["restored"] = f"{restored}/{len(plan)}"
+
+        for mid, g in plan.items():
+            af = after.get(mid) or {}
+            k1 = None if af.get("c0") is None else g["c00"] - af["c0"]
+            k2 = None if af.get("c1") is None else af["c1"] - (g["c10"] or 0)
+            agree = k1 is not None and k2 is not None and k1 == k2 and k1 >= 0
+            report["models"][mid] = {"k": k1 if agree else None, "old": k1, "new": k2,
+                                     "tier": g["c00"], "agree": bool(agree)}
+            if agree:
+                slot_store[mid] = {"k": int(k1), "cnt": int(g["c00"]),
+                                   "ts": time.time(), "method": "probe"}
+        good = sum(1 for v in report["models"].values() if v["agree"])
+        report["ok"] = True
+        report["agreed"] = f"{good}/{len(plan)}"
+        self.log.info(f"校准完成：{good}/{len(plan)} 个模型三条等式一致，已还原 {restored}/{len(plan)}")
+        return report
+
+    # -- 让平台重新检查账号（否则账号更新了平台不生效）------------------------
+    def recheck_accounts(self, slug: Optional[str] = None, target: str = "recoverable",
+                         limit: int = 100, max_batches: int = 4) -> dict:
+        """调 POST /publisher/providers/recheck-bulk，把「我更新的账号」让平台重新探测。
+
+        平台侧不会自动感知 token/额度变化，不 recheck 的话新额度一直不生效，
+        我这边就永远是「没有可路由账号」。平台自己限速、分页（nextCursor），
+        所以按批翻页，最多 max_batches 批，剩下的下一轮继续。
+        """
+        slug = slug or self._pick_upstream()
+        out: Dict[str, Any] = {"ok": False, "slug": slug, "target": target,
+                               "batches": 0, "probed": 0}
+        if not slug:
+            out["error"] = "没有找到我有账号的 upstream"
+            return out
+        after = None
+        for _ in range(max(1, int(max_batches))):
+            try:
+                data = self.hub.recheck_bulk(slug, target=target, limit=limit, after_id=after)
+            except Exception as e:  # noqa: BLE001
+                out["error"] = f"{type(e).__name__}: {e}"
+                self.log.warn(f"重新检查账号失败（{slug}）: {e}")
+                break
+            out["batches"] += 1
+            out["probed"] += int(data.get("checked") or data.get("count") or 0)
+            out["recovered"] = out.get("recovered", 0) + int(data.get("recovered") or 0)
+            out["last"] = data
+            after = data.get("nextCursor")
+            if not after or not data.get("more"):
+                break
+        out["ok"] = not out.get("error")
+        self.state.setdefault("recheck", {})[slug] = {
+            "ts": time.time(), "target": target, "probed": out["probed"]}
+        if out["batches"]:
+            self.log.info(f"已让平台重新检查账号（{slug}：{out['probed']} 个 / "
+                          f"{out['batches']} 批）")
+        return out
+
+    # -- 什么时候该 recheck ------------------------------------------------
+    def recheck_due(self) -> bool:
+        minutes = float(self.cfg.get("recheck_minutes") or 0)
+        if minutes <= 0:
+            return False
+        last = ((self.state.get("recheck") or {}).values() or [{}])
+        last_ts = max((float(v.get("ts") or 0) for v in last if isinstance(v, dict)), default=0.0)
+        return (time.time() - last_ts) >= minutes * 60
+
+    def _pick_upstream(self) -> Optional[str]:
+        """挑一个我有账号的 upstream（校准一次只动一个 tab，避免一次改太多）。"""
+        for slug in (self.cfg.get("upstreams") or []):
+            if isinstance(slug, str) and slug:
+                return slug
+        try:
+            pool = self.hub.pool()
+        except Exception:  # noqa: BLE001
+            return None
+        best = None
+        for u in (pool.get("upstreams") or []):
+            slug = u.get("upstreamSlug")
+            if slug and (u.get("total") or 0) > 0:
+                if best is None or (u.get("total") or 0) > (best[1] or 0):
+                    best = (slug, u.get("total"))
+        return best[0] if best else None
+
     # -- 工具 ---------------------------------------------------------------
     @staticmethod
     def _card_index(cards: List[dict]) -> Tuple[Dict[str, dict], Dict[str, dict]]:
+
         by_uuid: Dict[str, dict] = {}
         by_upid: Dict[str, dict] = {}
         for c in cards or []:

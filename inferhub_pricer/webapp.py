@@ -177,7 +177,7 @@ class PublicMarket:
             err = err or "行情接口暂时不可用，最近成交价沿用缓存"
 
         sus_pct = float(cfg.get("suspicious_price_pct_of_official") or 0.0)
-        ratio = float(cfg.get("dump_outlier_ratio") or 0.0)
+        ratio = 4.0            # 与 decide.DUMP_OUTLIER_RATIO 一致：离群太多就不跟
         try:
             mine = (self.mine() or {}) if self.mine else {}
         except Exception:  # noqa: BLE001
@@ -342,8 +342,6 @@ class Console:
 
     def public_cfg(self) -> dict:
         out = resolve(self.cfg)
-        # resolve() 会把 min_price_abs 解析成"某个模型"的单个数字；给前端要还原成表
-        out["min_price_abs"] = dict(self.cfg.get("min_price_abs") or {})
         # 只读项（日志/状态文件名）不暴露给前端，避免"回写整份配置"时被拒
         for spec in SPECS:
             if not spec.editable:
@@ -471,6 +469,88 @@ class Console:
     def public_market(self, force: bool = False, wait: float = 0.0) -> dict:
         return self.public.snapshot(self.cfg, force=force, wait=wait)
 
+    # ---------- 让平台重新检查账号 ----------
+    def recheck(self, slug: str = "", target: str = "recoverable") -> dict:
+        """账号/token/额度更新后，必须让平台重新探测，否则平台侧不生效。"""
+        if not self.cfg.get("api_key") and not self.demo:
+            raise RuntimeError("还没有配置 API key")
+        self.verify_key()
+        with self.lock:
+            engine = Engine(self.get_hub(), self.cfg, self.state, self.log)
+            out = engine.recheck_accounts(slug or None, target=target)
+            self.save_state()
+            self.bump()
+            return out
+
+    # ---------- 账号管理：增 / 删 / 查 / 改 ----------
+    def accounts(self, slug: str = "") -> dict:
+        """我的 provider 账号列表（含派生状态，便于界面一眼看出"哪个号没货"）。"""
+        rows = self.get_hub().providers_all()
+        if slug:
+            rows = [r for r in rows if (r.get("upstreamSlug") or "") == slug]
+        out = []
+        for r in rows:
+            out.append({
+                "id": r.get("id"),
+                "name": r.get("displayName") or r.get("label") or "",
+                "upstreamSlug": r.get("upstreamSlug"),
+                "enabled": bool(r.get("enabled")),
+                "status": r.get("apiKeyCheckStatus"),
+                "usedPct": r.get("observedUsedPct"),
+                "window": r.get("observedWindow"),
+                "drainedUntil": r.get("drainedUntil"),
+                "cooldownUntil": r.get("cooldownUntil"),
+                "modelCount": r.get("enabledModelCount"),
+                "earnings": r.get("earningsLifetimeUsdc"),
+                "drained": bool(r.get("drainedUntil")),
+            })
+        return {"accounts": out, "total": len(out)}
+
+    def account_add(self, slug: str, keys: str, label_prefix: str = "") -> dict:
+        """批量加账号（换行分隔的 key / access token / refresh token）。"""
+        if not slug or not (keys or "").strip():
+            raise RuntimeError("需要 upstreamSlug 和至少一行 key")
+        out = self.get_hub().add_providers(slug, keys, label_prefix)
+        self.log.info(f"新增账号：成功 {out.get('created')} / 失败 {out.get('failed')}")
+        self.bump()
+        return out
+
+    def account_update(self, provider_id: str, label=None, enabled=None) -> dict:
+        if not provider_id:
+            raise RuntimeError("缺少账号 id")
+        out = self.get_hub().update_provider(provider_id, label=label, enabled=enabled)
+        self.log.info(f"更新账号 {provider_id}: {out}")
+        self.bump()
+        return out
+
+    def account_model(self, provider_id: str, model_id: str, enabled: bool) -> dict:
+        if not provider_id or not model_id:
+            raise RuntimeError("缺少账号 id 或模型 id")
+        out = self.get_hub().set_provider_model(provider_id, model_id, enabled)
+        self.log.info(f"账号 {provider_id} 的模型 {model_id} -> {'开' if enabled else '关'}")
+        self.bump()
+        return out
+
+    def account_delete(self, provider_ids) -> dict:
+        ids = [str(x) for x in (provider_ids or []) if str(x).strip()]
+        if not ids:
+            raise RuntimeError("没有指定要删的账号")
+        if len(ids) == 1:
+            out = self.get_hub().delete_provider(ids[0])
+        else:
+            out = self.get_hub().delete_providers(ids)
+        self.log.warn(f"已删除账号 {len(ids)} 个: {out}")
+        self.bump()
+        return out
+
+    def account_delete_invalid(self, slug: str) -> dict:
+        if not slug:
+            raise RuntimeError("需要 upstreamSlug")
+        out = self.get_hub().delete_invalid_providers(slug)
+        self.log.warn(f"已删除 {slug} 下失效账号: {out}")
+        self.bump()
+        return out
+
     # ---------- 跑一轮 ----------
     def run(self, live_requested: bool = False, force_dry: bool = False) -> dict:
         live = bool(live_requested) and not force_dry and not bool(self.cfg.get("dry_run", True))
@@ -498,6 +578,24 @@ class Console:
                 self.save_state()
             self.bump()                  # 新快照已就绪：立刻推给前端
             return payload
+
+    # ---------- 校准「我的有效挂出」 ----------
+    def calibrate(self, live_requested: bool = False, force_dry: bool = False) -> dict:
+        """主动量一次「每个模型我到底挂出了几家」。会真的改价（换来精确数字）。
+
+        往"更贵"的方向挪 2pp，等公开簿刷新，再用两条等式交叉校验；最后一定还原。
+        """
+        live = bool(live_requested) and not force_dry and not bool(self.cfg.get("dry_run", True))
+        if not self.cfg.get("api_key") and not self.demo:
+            raise RuntimeError("还没有配置 API key")
+        self.verify_key()
+        with self.lock:
+            engine = Engine(self.get_hub(), self.cfg, self.state, self.log)
+            out = engine.calibrate_slots(live=live)
+            if live:
+                self.save_state()
+            self.bump()
+            return out
 
     def _publish_partial(self, rows: list, report, live: bool) -> None:
         """一轮进行中：每处理完一个模型就更新快照，前端立刻能看到新的价格。
@@ -565,19 +663,18 @@ class Console:
         row = next((r for r in ((self.last or {}).get("rows") or [])
                     if r.get("uuid") == uuid and r.get("slug") == slug), None) or {}
         p = resolve(self.cfg, row.get("model") or f"{slug}/{uuid}")
-        lo = max(PCT_MIN, float(p["min_pct_off"]))
+        lo = PCT_MIN                                            # 平台固定下限
         hi = min(PCT_MAX, float(p["max_pct_off"]))
         forced = bool(force)
         if not (lo <= pct <= hi):
             if not forced:
                 raise RuntimeError(
-                    f"pctOff {pct} 超出你配置的范围 {lo} ~ {hi}"
-                    f"（min_pct_off / max_pct_off）；确实要越过请打开强制开关")
-            self.log.warn(f"手动改价越过配置区间：pctOff {pct} 不在 {lo} ~ {hi} 内（强制下发）")
+                    f"pctOff {pct} 超出这个模型的最高出价 {hi}"
+                    f"（全局 max_pct_off 或单模型 model_max_pct_off）；确实要越过请打开强制开关")
+            self.log.warn(f"手动改价越过最高出价：pctOff {pct} > {hi}（强制下发）")
         official = row.get("official")
         if official:
-            hard_min = max(float(official) * float(p["min_price_pct_of_official"]) / 100.0,
-                           float(p.get("min_price_abs") or 0.0))
+            hard_min = float(official) * float(p["min_price_pct_of_official"]) / 100.0
             if hard_min > 0:
                 floor_pct = min(PCT_MAX, 100.0 * (1.0 - hard_min / float(official)))
                 if pct > floor_pct + 1e-9:
@@ -763,6 +860,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(CONSOLE.public_cfg())
             if path == "/api/snapshot":
                 return self._json(CONSOLE.last or {"ts": None, "rows": [], "summary": None})
+            if path == "/api/accounts":
+                return self._json(CONSOLE.accounts((q.get("slug") or [""])[0]))
             if path == "/api/logs":
                 return self._json(CONSOLE.logs(int((q.get("since") or ["0"])[0])))
             if path == "/api/events":
@@ -794,6 +893,30 @@ class Handler(BaseHTTPRequestHandler):
                                                      str(body.get("uuid") or ""),
                                                      float(body.get("pctOff")),
                                                      force=bool(body.get("force"))))
+            if path == "/api/calibrate":
+                return self._json(CONSOLE.calibrate(live_requested=bool(body.get("live")),
+                                                    force_dry=bool(body.get("dry"))))
+            if path == "/api/recheck":
+                return self._json(CONSOLE.recheck(str(body.get("slug") or ""),
+                                                  str(body.get("target") or "recoverable")))
+            # ---- 账号管理 ----
+            if path == "/api/accounts/add":
+                return self._json(CONSOLE.account_add(str(body.get("slug") or ""),
+                                                      str(body.get("keys") or ""),
+                                                      str(body.get("labelPrefix") or "")))
+            if path == "/api/accounts/update":
+                return self._json(CONSOLE.account_update(
+                    str(body.get("id") or ""),
+                    label=body.get("label"),
+                    enabled=None if body.get("enabled") is None else bool(body.get("enabled"))))
+            if path == "/api/accounts/model":
+                return self._json(CONSOLE.account_model(str(body.get("id") or ""),
+                                                        str(body.get("modelId") or ""),
+                                                        bool(body.get("enabled"))))
+            if path == "/api/accounts/delete":
+                return self._json(CONSOLE.account_delete(body.get("ids") or []))
+            if path == "/api/accounts/delete-invalid":
+                return self._json(CONSOLE.account_delete_invalid(str(body.get("slug") or "")))
             if path == "/api/auto":
                 CONSOLE.update_cfg({"auto_run": bool(body.get("enabled"))})
                 return self._json(CONSOLE.status())

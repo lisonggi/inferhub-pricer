@@ -64,6 +64,17 @@ class DemoHub:
         self.demo = True
         self.writes: List[tuple] = []
         self._pct: Dict[str, Optional[float]] = {m["upid"]: m["my_pct"] for m in DEMO_MODELS}
+        # 假账号列表（账号管理演示用；绝不对真实账号做任何事）
+        self._accounts = [
+            {"id": f"demo-acc-{i}", "displayName": f"DEMO #{i + 1:02d}",
+             "upstreamSlug": DEMO_MODELS[0]["slug"] if DEMO_MODELS else "demo",
+             "enabled": True, "apiKeyCheckStatus": "ok",
+             "observedUsedPct": 0 if i % 3 else 100,
+             "drainedUntil": None if i % 3 else "2026-12-01 00:00:00+00",
+             "enabledModelCount": len(DEMO_MODELS),
+             "earningsLifetimeUsdc": "0.000000"}
+            for i in range(6)
+        ]
 
     # -- 读 --
     def market(self) -> dict:
@@ -183,6 +194,63 @@ class DemoHub:
 
     def pricing_config(self) -> dict:
         return {"maxAskPctOfOfficial": 0.5, "platformFeePct": 20.0}
+
+    # -- 账号管理（DEMO 用内存假数据，绝不碰真实账号）-------------------------
+    def providers_all(self) -> list:
+        self.calls += 1
+        return [dict(self._accounts[i]) for i in range(len(self._accounts))]
+
+    def add_providers(self, slug: str, keys: str, label_prefix: str = "") -> dict:
+        self.calls += 1
+        n = len([x for x in (keys or "").splitlines() if x.strip()])
+        for i in range(n):
+            self._accounts.append({"id": f"demo-new-{len(self._accounts)}",
+                                   "displayName": f"{label_prefix or 'DEMO'} #{len(self._accounts)}",
+                                   "upstreamSlug": slug, "enabled": True,
+                                   "apiKeyCheckStatus": "ok", "observedUsedPct": 0,
+                                   "enabledModelCount": len(DEMO_MODELS)})
+        return {"created": n, "failed": 0, "results": []}
+
+    def update_provider(self, provider_id: str, label=None, enabled=None) -> dict:
+        self.calls += 1
+        for a in self._accounts:
+            if a["id"] == provider_id:
+                if label is not None:
+                    a["displayName"] = str(label)
+                if enabled is not None:
+                    a["enabled"] = bool(enabled)
+        return {"ok": True}
+
+    def set_provider_model(self, provider_id: str, model_id: str, enabled: bool) -> dict:
+        self.calls += 1
+        return {"ok": True}
+
+    def delete_provider(self, provider_id: str) -> dict:
+        self.calls += 1
+        self._accounts = [a for a in self._accounts if a["id"] != provider_id]
+        return {"ok": True}
+
+    def delete_providers(self, provider_ids) -> dict:
+        self.calls += 1
+        ids = {str(x) for x in provider_ids or []}
+        before = len(self._accounts)
+        self._accounts = [a for a in self._accounts if a["id"] not in ids]
+        return {"deleted": before - len(self._accounts)}
+
+    def delete_invalid_providers(self, slug: str) -> dict:
+        self.calls += 1
+        before = len(self._accounts)
+        self._accounts = [a for a in self._accounts
+                          if not (a.get("upstreamSlug") == slug
+                                  and a.get("apiKeyCheckStatus") != "ok")]
+        return {"deleted": before - len(self._accounts)}
+
+    def recheck_bulk(self, slug: str, target: str = "recoverable", limit: int = 100,
+                     after_id=None) -> dict:
+        self.calls += 1
+        n = sum(1 for a in self._accounts if a.get("upstreamSlug") == slug)
+        return {"checked": min(int(limit), n), "recovered": 0, "parked": 0,
+                "invalidated": 0, "skipped": 0, "more": False, "nextCursor": None}
 
     # -- 内部 --
     def _my_price(self, m: dict) -> Optional[float]:

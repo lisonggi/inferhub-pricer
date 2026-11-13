@@ -10,14 +10,16 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import inferhub_pricer as ih
+import inferhub_pricer.engine as ih_engine
 from inferhub_pricer.params import resolve
 from tests.fake_platform import FakeHub, SimPlatform, ask_of, price_of_unit, units
+from unittest import mock
 
 LOG = ih.Log(None, verbose=False)
 
 
 def cfg(**kw) -> dict:
-    base = {"dry_run": True, "max_step_pp": 50.0, "cooldown_seconds_per_model": 0,
+    base = {"dry_run": True, "cooldown_seconds_per_model": 0,
             "max_writes_per_cycle": 0, "verify_writes": True}
     base.update(kw)
     return base
@@ -96,7 +98,8 @@ class TestCycle(unittest.TestCase):
         rows = [row(pct=80.0, enabledProviderCount=7, totalProviderCount=20)]
         hub = FakeHub(market={}, cards=[card([[2.0, 30], [3.0, 5]])], pool=pool(routable=7),
                       asks=asks(rows=rows))
-        state = {"supply": {"slots": {"cc/m1": 7}}}          # 已校准：这档里我有 7 家
+        state = {"supply": {"slots": {"cc/m1": {"k": 7, "cnt": 30,
+                                                "ts": time.time(), "method": "probe"}}}}
         report = ih.Engine(hub, cfg(), state, LOG).run(live=False)
         r = report.rows[0]
         self.assertAlmostEqual(r.my_price, 2.0, places=6)      # 我就在最低价那一档
@@ -128,22 +131,90 @@ class TestCycle(unittest.TestCase):
         # 还没校准 -> 至少要留 1 家（可能是别人），绝不能把整档剔光
         self.assertEqual(r.rival_units, 29)
 
-    def test_probe_then_raise_when_tier_is_mine(self):
-        """同价时下探一格做校准 -> 量出整档都是我 -> 下一轮涨价贴到下一档下方（利润最大化）。"""
-        rows = [row(pct=80.0)]                                 # 我 2.0
-        hub = FakeHub(market={}, cards=[card([[2.0, 6], [3.0, 50]])], pool=pool(routable=26),
+    def test_swap_delta_measures_my_units(self):
+        """改一次价 -> 拿"改前簿/改后簿"做双向差分 -> 精确量出我在这个模型有几家。
+
+        pctOff 是按模型统一下发的，所以我动一次价，我这 k 个账号会整批一起走：
+            ① 旧档少了几家 = k      ② 新档多了几家 = k
+        两条必须相等（对手同期也在动价时会对不上，那就作废重测）。
+        """
+        rows = [row(pct=80.0)]                                 # 我 2.0，簿里这一档只有我 1 家
+        hub = FakeHub(market={}, cards=[card([[2.0, 1], [3.0, 50]])], pool=pool(routable=26),
+                      asks=asks(rows=rows))
+
+        def set_ask(slug, uuid, pct):                          # 真实平台：写进去能读回来
+            hub.writes.append((slug, uuid, round(float(pct), 1)))
+            rows[0]["pctOff"] = round(float(pct), 1)
+            rows[0]["askInputPerMtok"] = f"{10.0 * (1 - float(pct) / 100.0):.6f}"
+            return True
+
+        hub.set_ask = set_ask
+        state: dict = {}
+        with mock.patch.object(ih_engine, "SWAP_MIN_AGE", 0):
+            r1 = ih.Engine(hub, cfg(), state, LOG).run(live=True)
+            self.assertEqual(r1.rows[0].action, "set")
+            self.assertEqual(len(hub.writes), 1, hub.writes)
+            swap = state["supply"]["swap"]["cc/m1"]
+            self.assertAlmostEqual(swap["p0"], 2.0, places=6)
+            self.assertEqual(swap["c00"], 1)                   # 改前：那一档 1 家
+            p1 = swap["p1"]
+            # 平台把我和我这 1 个账号整批挪到了新价；旧价那一档 0 家，新价那一档 1 家
+            hub.cards_data = [card([[p1, 1], [3.0, 50]])]
+            rows[0]["pctOff"] = round(100 * (1 - p1 / 10.0), 1)
+            rows[0]["askInputPerMtok"] = f"{p1:.6f}"
+            r2 = ih.Engine(hub, cfg(), state, LOG).run(live=True)
+        self.assertEqual(state["supply"]["slots"]["cc/m1"]["k"], 1)
+        self.assertEqual(state["supply"]["slots"]["cc/m1"]["method"], "swap")
+        self.assertEqual(r2.rows[0].my_units, 1)
+        self.assertNotIn("cc/m1", state["supply"].get("swap") or {})
+
+    def test_rival_drift_poisons_the_sample(self):
+        """对手同期也在动价 -> 两条等式对不上 -> 绝不能当成 0，样本必须丢弃。"""
+        from inferhub_pricer.engine import _swap_calibration
+        now = time.time()
+        base = {"p0": 2.0, "p1": 2.9, "c00": 5, "c10": 0, "ts": now - 600}
+        self.assertEqual(_swap_calibration(dict(base), [(2.0, 0), (2.9, 3)]),
+                         (None, False, True))                 # ①=5 ②=3 -> 丢弃
+        self.assertEqual(_swap_calibration(dict(base), [(2.0, 0), (2.9, 5)]),
+                         (5, False, True))                    # ①=5 ②=5 -> 采信
+
+    def test_zero_needs_three_strikes(self):
+        """k=0 与"簿还没刷新"表现完全一样 -> 必须连续攒够 3 次才敢认 0。"""
+        rows = [row(pct=80.0)]
+        hub = FakeHub(market={}, cards=[card([[2.0, 5], [3.0, 50]])], pool=pool(routable=26),
                       asks=asks(rows=rows))
         state: dict = {}
-        r1 = ih.Engine(hub, cfg(), state, LOG).run(live=True)
-        self.assertEqual(r1.rows[0].reason, ih.Reason.PROBE_SLOT.value)   # 先下探一格
-        # 平台把新价挂出来了，一共 6 家 -> 这就是我的槽位
-        rows[0]["pctOff"] = 80.1
-        rows[0]["askInputPerMtok"] = f"{10.0 * (1 - 0.801):.6f}"
-        hub.cards_data = [card([[1.99, 6], [3.0, 50]])]
-        r2 = ih.Engine(hub, cfg(), state, LOG).run(live=True)
-        self.assertEqual(state["supply"]["slots"]["cc/m1"], 6)
-        self.assertEqual(r2.rows[0].reason, ih.Reason.ALREADY_CHEAPEST_RAISE.value)
-        self.assertGreater(r2.rows[0].target_price or 0, 1.99)
+        swap = {"cc/m1": {"p0": 2.0, "p1": 2.9, "c00": 5, "c10": 0, "ts": time.time() - 300}}
+        with mock.patch.object(ih_engine, "SWAP_MIN_AGE", 0):
+            for i in range(1, 4):
+                state.setdefault("supply", {})["swap"] = dict(swap)   # 每次给一份"全 0"样本
+                ih.Engine(hub, cfg(), state, LOG).run(live=False)
+                slots = state["supply"].get("slots") or {}
+                if i < 3:
+                    self.assertNotIn("cc/m1", slots, f"第 {i} 次还不该认 0：{slots}")
+                else:
+                    self.assertEqual(slots["cc/m1"]["k"], 0)
+
+    def test_shared_tier_is_never_flattened(self):
+        """别人也挂在我的价位上时，绝不能把整档都当成自己剔光然后再涨价。"""
+        rows = [row(pct=80.0, enabledProviderCount=175, totalProviderCount=175)]
+        state = {"supply": {"slots": {"cc/m1": {"k": 12, "cnt": 20, "ts": time.time(),
+                                                "method": "probe"}}}}
+        hub = FakeHub(market={}, cards=[card([[2.0, 20], [3.0, 5]])], pool=pool(routable=26),
+                      asks=asks(rows=rows))
+        report = ih.Engine(hub, cfg(), state, LOG).run(live=False)
+        r = report.rows[0]
+        self.assertEqual(r.my_units, 12)                       # 实测：我在这一档 12 家
+        self.assertEqual(r.rival_units, 8)                     # 20 - 12 = 8 个真对手
+        self.assertAlmostEqual(r.floor, 2.0, places=6)         # 最低价仍是我这一档
+        self.assertNotEqual(r.reason, ih.Reason.RAISE.value)
+
+    def test_no_routable_account_means_zero_units(self):
+        """平台说一个账号都不能路由 -> 任何模型的有效挂出都是 0（精确结论）。"""
+        hub = FakeHub(market={}, cards=[card([[2.0, 5], [3.0, 50]])], pool=pool(routable=0),
+                      asks=asks(rows=[row(pct=80.0)]))
+        report = ih.Engine(hub, cfg(), {}, LOG).run(live=False)
+        self.assertEqual(report.rows[0].my_units, 0)
 
     def test_shares_price_with_competitor_never_raises_above_them(self):
         """关键回归：别人也挂在我的价位上时，绝不能把整档剔光再涨到他头上。
@@ -153,7 +224,8 @@ class TestCycle(unittest.TestCase):
         """
         # 我这档 20 家（我 12 + 别人 8），下一档 3.0
         rows = [row(pct=80.0, enabledProviderCount=175, totalProviderCount=175)]
-        state = {"supply": {"slots": {"cc/m1": 12}}}          # 已校准：我在这一档 12 家
+        state = {"supply": {"slots": {"cc/m1": {"k": 12, "cnt": 20,
+                                                 "ts": time.time(), "method": "probe"}}}}
         hub = FakeHub(market={}, cards=[card([[2.0, 20], [3.0, 5]])], pool=pool(routable=26),
                       asks=asks(rows=rows))
         report = ih.Engine(hub, cfg(), state, LOG).run(live=False)
@@ -161,25 +233,32 @@ class TestCycle(unittest.TestCase):
         self.assertEqual(r.my_units, 12)
         self.assertEqual(r.rival_units, 8)                    # 20 - 我 12 = 8 个真对手
         self.assertAlmostEqual(r.floor, 2.0, places=6)        # 最低价还是 2.0，没被剔光
-        self.assertNotEqual(r.reason, ih.Reason.ALREADY_CHEAPEST_RAISE.value)
+        self.assertNotEqual(r.reason, ih.Reason.RAISE.value)
 
     def test_calibrates_slot_after_unique_write(self):
-        """写一个"只有我能占"的价 -> 下一轮簿里出现它 -> 把槽位校准出来（之后不再猜）。"""
+        """上一轮自己挪过价（只有我能占的价）-> 这轮簿里出现它 -> 用差分把家数量出来。"""
         rows = [row(pct=80.0)]                                # 我 2.0，簿里最低 3.0
         hub = FakeHub(market={}, cards=[card([[3.0, 5]])], pool=pool(routable=26),
                       asks=asks(rows=rows))
+
+        def set_ask(slug, uuid, pct):
+            hub.writes.append((slug, uuid, round(float(pct), 1)))
+            rows[0]["pctOff"] = round(float(pct), 1)
+            rows[0]["askInputPerMtok"] = f"{10.0 * (1 - float(pct) / 100.0):.6f}"
+            return True
+
+        hub.set_ask = set_ask
         state: dict = {}
-        ih.Engine(hub, cfg(), state, LOG).run(live=True)       # 涨到"最低价下方一格"
-        ih.Engine(hub, cfg(), state, LOG).run(live=True)
-        probe = state["supply"]["probe"]["cc/m1"]
-        self.assertTrue(probe["unique"])
-        self.assertNotIn("cc/m1", state["supply"].get("slots") or {})
-        # 额度回来了：平台把这一档挂出来了，一共 4 家
-        rows[0]["pctOff"] = round(100 * (1 - probe["price"] / 10.0), 1)
-        rows[0]["askInputPerMtok"] = f"{probe['price']:.6f}"
-        hub.cards_data = [card([[round(probe["price"], 4), 4], [3.0, 5]])]
-        report = ih.Engine(hub, cfg(), state, LOG).run(live=True)
-        self.assertEqual(state["supply"]["slots"]["cc/m1"], 4)   # 校准成 4
+        with mock.patch.object(ih_engine, "SWAP_MIN_AGE", 0):
+            ih.Engine(hub, cfg(), state, LOG).run(live=True)
+            target = (state["supply"]["swap"]["cc/m1"])["p1"]
+            self.assertGreater(target, 0)
+            # 额度回来了：平台把我这一档挂出来，一共 4 家（我 4 个账号）
+            hub.cards_data = [card([[target, 4], [3.0, 5]])]
+            rows[0]["pctOff"] = round(100 * (1 - target / 10.0), 1)
+            rows[0]["askInputPerMtok"] = f"{target:.6f}"
+            report = ih.Engine(hub, cfg(), state, LOG).run(live=True)
+        self.assertEqual(state["supply"]["slots"]["cc/m1"]["k"], 4)
         self.assertEqual(report.rows[0].my_units, 4)
 
     def test_zero_price_counts_as_unlisted(self):
@@ -230,11 +309,12 @@ class TestCycle(unittest.TestCase):
         """整档都是我自己的账号（已校准）-> 没有对手 -> 不动（不能自己跟自己竞价）。"""
         rows = [row(pct=80.0, enabledProviderCount=7)]
         hub = FakeHub(market={}, cards=[card([[2.0, 7]])], pool=pool(), asks=asks(rows=rows))
-        state = {"supply": {"slots": {"cc/m1": 7}}}
+        state = {"supply": {"slots": {"cc/m1": {"k": 7, "cnt": 7,
+                                                "ts": time.time(), "method": "probe"}}}}
         report = ih.Engine(hub, cfg(), state, LOG).run(live=False)
         r = report.rows[0]
         self.assertIsNone(r.floor)
-        self.assertEqual(r.rival_units, 0)
+        self.assertIsNone(r.rival_units)          # 一个对手都不剩 -> 没有可比对象
         self.assertEqual(r.my_units, 7)                        # 实测槽位
         self.assertEqual(r.my_model_enabled, 7)
         self.assertEqual(r.action, "hold")
@@ -451,30 +531,6 @@ class TestCycleMore(unittest.TestCase):
         self.assertEqual(report.examined, 0)
 
 
-class TestBasis(unittest.TestCase):
-    def test_output_basis_scales_floor(self):
-        hub = FakeHub(market={}, cards=[card([[2.0, 1], [4.0, 1]])], pool=pool(),
-                      asks=asks(rows=[row()]))
-        report = ih.Engine(hub, cfg(price_basis="output", max_step_pp=50.0), {}, LOG).run(live=False)
-        r = report.rows[0]
-        self.assertAlmostEqual(r.official, 50.0)     # 按 output 官方价比较
-        self.assertAlmostEqual(r.floor, 10.0)        # 2.0 × (50/10)
-
-    def test_blended_basis(self):
-        hub = FakeHub(market={}, cards=[card([[2.0, 1], [4.0, 1]])], pool=pool(),
-                      asks=asks(rows=[row()]))
-        report = ih.Engine(hub, cfg(price_basis="blended", max_step_pp=50.0), {}, LOG).run(live=False)
-        r = report.rows[0]
-        self.assertAlmostEqual(r.official, 0.8 * 10.0 + 0.2 * 50.0)
-        self.assertAlmostEqual(r.floor, 2.0 * (0.8 + 0.2 * 5.0))
-
-    def test_missing_official_row_ignored(self):
-        rows = [row(officialInputPerMtok="", officialOutputPerMtok="")]
-        hub = FakeHub(market={}, cards=[card([[2.0, 1]])], pool=pool(), asks=asks(rows=rows))
-        report = ih.Engine(hub, cfg(), {}, LOG).run(live=False)
-        self.assertEqual(report.examined, 0)
-
-
 class TestConvergence(unittest.TestCase):
     def _cfg(self, **kw):
         base = dict(cfg(), dry_run=False, deadband_pct=0.1, dump_outlier_ratio=0.0,
@@ -548,7 +604,7 @@ class TestConvergence(unittest.TestCase):
         plat = SimPlatform([dict(slug="cc", upid="opus", official_in=5.0, official_out=25.0,
                                  my_pct=90.0, comps_in=[(0.3, 40)], last_rate=0.5)], react=react)
         state: dict = {}
-        c = self._cfg(max_pct_off=99.0, min_price_pct_of_official=1.0, max_step_pp=50.0)
+        c = self._cfg(max_pct_off=99.0, min_price_pct_of_official=1.0)
         for _ in range(40):
             plat.step(c, state)
         mine = ask_of(5.0, plat.models[0]["my_pct"])
@@ -568,11 +624,8 @@ class TestConvergence(unittest.TestCase):
             plat = SimPlatform([dict(slug="cc", upid="m", official_in=official,
                                      official_out=official * 5, my_pct=80.0,
                                      comps_in=comps, last_rate=official * 0.1)])
-            c = self._cfg(max_pct_off=rnd.choice([95.0, 99.0]),
-                          min_price_pct_of_official=rnd.choice([0.0, 1.0]),
-                          max_step_pp=rnd.choice([1.0, 5.0, 50.0]),
-                          undercut_pct=rnd.choice([0.5, 1.0, 3.0]),
-                          rival_over_pct=rnd.choice([0.0, 50.0, 300.0]))
+            c = self._cfg(max_pct_off=rnd.choice([92.0, 98.0, 99.9]),
+                          min_price_pct_of_official=rnd.choice([0.1, 1.0, 5.0]))
             state: dict = {}
             for _ in range(60):
                 plat.step(c, state)
@@ -595,7 +648,7 @@ class TestConvergence(unittest.TestCase):
         plat = SimPlatform([dict(slug="cc", upid="m", official_in=10.0, official_out=40.0,
                                  my_pct=90.0, comps_in=[(1.0, 40)], last_rate=1.0)], react=react)
         state: dict = {}
-        c = self._cfg(min_price_abs={"cc/m": 0.05}, max_step_pp=50.0, max_pct_off=99.9)
+        c = self._cfg(min_price_abs={"cc/m": 0.05}, max_pct_off=99.9)
         for _ in range(30):
             plat.step(c, state)
         mine = ask_of(10.0, plat.models[0]["my_pct"])
@@ -654,13 +707,13 @@ class TestSupply(unittest.TestCase):
         self.assertTrue(r.unlisted)
         self.assertEqual(r.unlisted_rounds, 4)
         self.assertEqual(r.action, "hold")
-        self.assertEqual(r.reason, ih.Reason.HOLD_NO_MODEL_CAPACITY.value)
+        self.assertEqual(r.reason, ih.Reason.HOLD_NO_SUPPLY.value)
         self.assertIn("撮合簿", r.note)
         self.assertIn("不是价格问题", r.note)
         # 不追价：最终停在「最低价下方一格」，且从没比它更便宜；稳定后不再改价
         self.assertEqual(hub.writes[-1][2], 70.1)
         self.assertTrue(all(w[2] >= 70.1 for w in hub.writes), hub.writes)
-        self.assertEqual(len(hub.writes), 2, hub.writes)     # 第 3、4 轮没有新写入
+        self.assertEqual(len(hub.writes), 1, hub.writes)     # 停车一次之后就不再动
 
     def test_resumes_pricing_when_supply_returns(self):
         """不一刀切：额度刷新 / 新增账号后簿里重新出现我这一档 -> 立刻恢复正常比价。"""

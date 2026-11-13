@@ -7,6 +7,7 @@ import { MarketTable } from "@/components/MarketTable"
 import { ModelTable } from "@/components/ModelTable"
 import { ParamsPanel } from "@/components/ParamsPanel"
 import { PriceDialog } from "@/components/PriceDialog"
+import { AccountsDialog } from "@/components/AccountsDialog"
 import { StatsRow } from "@/components/StatsRow"
 import { TopBar } from "@/components/TopBar"
 import { Badge } from "@/components/ui/badge"
@@ -43,6 +44,7 @@ export default function App() {
   const [saving, setSaving] = useState(false)
   const [dirty, setDirty] = useState(false)
   const [picked, setPicked] = useState<Row | null>(null)
+  const [accountsOpen, setAccountsOpen] = useState(false)
   const [confirmLive, setConfirmLive] = useState(false)
   const [theme, setTheme] = useState<Theme>(() => getTheme())
   const sseRef = useRef<EventSource | null>(null)
@@ -296,6 +298,21 @@ export default function App() {
     [saveCfg]
   )
 
+  const calibrate = useCallback(async () => {
+    const t = toast.loading("正在量「我在每个模型到底挂出了几家」…（约 1~2 分钟，期间价格会临时高 2pp，随后自动还原）")
+    try {
+      const out = await api.calibrate({ live: true })
+      if (!out.ok) throw new Error(out.error || "校准失败")
+      toast.success(`校准完成：${out.agreed ?? ""} 个模型三条等式一致`, {
+        id: t,
+        description: `已还原 ${out.restored ?? ""}`,
+      })
+      setSnap(await api.snapshot())
+    } catch (e) {
+      toast.error("校准失败", { description: (e as Error).message, id: t })
+    }
+  }, [])
+
   const toggleAuto = useCallback(async (v: boolean) => {
     try {
       setStatus(await api.setAuto(v))
@@ -386,9 +403,29 @@ export default function App() {
                   </TabsTrigger>
                 </TabsList>
               </Tabs>
-              {view === "mine" && !status?.hasKey && (
-                <span className="text-[11px] text-muted-foreground">需要先配置 API key</span>
-              )}
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setAccountsOpen(true)}
+                  disabled={!status?.hasKey}
+                  title="新增/删除/启停账号；账号更新后要点里面的「重新检查账号」才会生效"
+                >
+                  账号管理
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void calibrate()}
+                  disabled={busy || !status?.hasKey}
+                  title="短暂把价格抬高 2pp 量一次「我在每个模型到底挂出了几家」，随后自动还原"
+                >
+                  校准有效挂出
+                </Button>
+                {view === "mine" && !status?.hasKey && (
+                  <span className="text-[11px] text-muted-foreground">需要先配置 API key</span>
+                )}
+              </div>
             </div>
 
             {view === "mine" ? (
@@ -433,6 +470,21 @@ export default function App() {
         dryRun={!!cfg?.dry_run}
         onClose={() => setPicked(null)}
         onSubmit={submitAsk}
+        maxPctOff={
+          (cfg?.model_max_pct_off as Record<string, number> | undefined)?.[picked?.model ?? ""] ??
+          cfg?.max_pct_off
+        }
+        onSaveMax={async (model, value) => {
+          const table = { ...((cfg?.model_max_pct_off as Record<string, number>) || {}), [model]: value }
+          await saveCfg({ model_max_pct_off: table } as Partial<Config>)
+          toast.success(`${model} 的最高出价已设为 ${value}%`)
+        }}
+      />
+
+      <AccountsDialog
+        open={accountsOpen}
+        onOpenChange={setAccountsOpen}
+        slug={snap?.upstreams?.[0]}
       />
 
       <Dialog open={confirmLive} onOpenChange={setConfirmLive}>

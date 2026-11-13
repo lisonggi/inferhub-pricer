@@ -146,6 +146,61 @@ class Hub:
         """我的账号列表（分页）：/publisher/providers。"""
         return self.request("GET", f"/publisher/providers?page={page}&pageSize={page_size}") or {}
 
+    # -- 账号管理：增 / 删 / 查 / 改 ----------------------------------------
+    def providers_all(self, max_pages: int = 6) -> list:
+        """把账号列表翻完（我的账号数一般 100~300 个）。"""
+        out, page = [], 1
+        while page <= max_pages:
+            data = self.providers(page=page, page_size=100)
+            rows = data.get("rows") or []
+            out.extend(rows)
+            total = int(data.get("total") or 0)
+            if not rows or len(out) >= total:
+                break
+            page += 1
+        return out
+
+    def add_providers(self, slug: str, keys: str, label_prefix: str = "") -> dict:
+        """批量加账号（POST /publisher/providers）：keys 是换行分隔的 key/token。"""
+        body: Dict[str, Any] = {"upstreamSlug": slug, "keys": keys}
+        if label_prefix:
+            body["labelPrefix"] = label_prefix
+        return self.request("POST", "/publisher/providers", body=body) or {}
+
+    def update_provider(self, provider_id: str, label: Optional[str] = None,
+                        enabled: Optional[bool] = None) -> dict:
+        """改账号（PATCH /publisher/providers/{id} 改名 / .../enabled 启停）。"""
+        out: Dict[str, Any] = {}
+        if label is not None:
+            out["rename"] = self.request(
+                "PATCH", f"/publisher/providers/{provider_id}",
+                body={"displayName": str(label)}) or {}
+        if enabled is not None:
+            out["enabled"] = self.request(
+                "PATCH", f"/publisher/providers/{provider_id}/enabled",
+                body={"enabled": bool(enabled)}) or {}
+        return out
+
+    def set_provider_model(self, provider_id: str, model_id: str, enabled: bool) -> dict:
+        """单个账号上开/关某个模型（PATCH /publisher/providers/{id}/models/{modelId}/enabled）。"""
+        return self.request(
+            "PATCH", f"/publisher/providers/{provider_id}/models/{model_id}/enabled",
+            body={"enabled": bool(enabled)}) or {}
+
+    def delete_provider(self, provider_id: str) -> dict:
+        """删一个账号（DELETE /publisher/providers/{id}）。"""
+        return self.request("DELETE", f"/publisher/providers/{provider_id}") or {}
+
+    def delete_providers(self, provider_ids: List[str]) -> dict:
+        """批量删账号（POST /publisher/providers/delete-bulk，字段名是 providerIds）。"""
+        return self.request("POST", "/publisher/providers/delete-bulk",
+                            body={"providerIds": list(provider_ids)}) or {}
+
+    def delete_invalid_providers(self, slug: str) -> dict:
+        """删掉某个 upstream 下所有失效账号（DELETE /publisher/providers/invalid，slug 放 body）。"""
+        return self.request("DELETE", "/publisher/providers/invalid",
+                            body={"upstreamSlug": slug}) or {}
+
     def ledger(self, page: int = 1, page_size: int = 100) -> dict:
         """我的成交流水：/publisher/earnings/ledger（平台最多给 100 行/页）。
 
@@ -160,6 +215,32 @@ class Hub:
         self.request("PUT", f"/publisher/upstreams/{slug}/asks/{model_uuid}",
                      body={"pctOff": round(float(pct_off), 1)})
         return True
+
+    def recheck_bulk(self, slug: str, target: str = "recoverable",
+                     limit: int = 100, after_id: Optional[str] = None) -> dict:
+        """让平台**重新检查**我的账号（POST /publisher/providers/recheck-bulk）。
+
+        平台的口径（来自 /openapi.json）：
+            "Re-probes a bounded, paced batch of your providers on one upstream
+             (each row is a real upstream probe)."
+        target：
+            recoverable（默认）= 被抽干 或 可恢复的失效账号
+            drained           = 只看被抽干的
+            invalid           = 只看失效的
+            all               = 全部
+        每次最多 limit（1~200）个，返回里的 nextCursor 传回来翻下一页。
+
+        为什么必须调它：账号额度刷新 / 新增账号 / token 更新之后，平台侧不会自动
+        重新探测 —— 不 recheck 的话，新额度就一直不生效，我这边永远显示"没有可路由账号"。
+        """
+        body = {"upstreamSlug": slug, "target": target, "limit": int(limit)}
+        if after_id:
+            body["afterId"] = after_id
+        return self.request("POST", "/publisher/providers/recheck-bulk", body=body) or {}
+
+    def recheck_provider(self, provider_id: str) -> dict:
+        """重新检查单个账号（POST /publisher/providers/{id}/recheck）。"""
+        return self.request("POST", f"/publisher/providers/{provider_id}/recheck") or {}
 
     def me(self) -> dict:
         return self.request("GET", "/me") or {}

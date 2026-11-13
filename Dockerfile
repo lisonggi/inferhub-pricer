@@ -16,7 +16,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     INFERHUB_WEB_DIST=/app/web/dist
 
 WORKDIR /app
-COPY pyproject.toml README.md LICENSE ./
+COPY pyproject.toml README.md LICENSE hatch_build.py ./
 COPY inferhub_pricer ./inferhub_pricer
 RUN pip install --no-cache-dir . && rm -rf /app/inferhub_pricer
 

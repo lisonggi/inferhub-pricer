@@ -2,6 +2,84 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.5.0] - 2026-11-13
+
+### 彻底重构：策略砍成三条规则，参数从 33 个砍到 22 个
+
+上一版把"该不该让价"做成了一堆旋钮（`rival_over_pct` / `undercut_pct` / `tie_band_pct` /
+`deadband_pct` / `max_step_pp` / `no_competitor_pct_off` / `low_quota_pct` …），
+调起来互相打架，而且"额度不足不让价"这种规则会在真实场景里把生意做死。这一版全部删掉。
+
+**策略只有三条**（写死在 `decide.py`，不再有旋钮）：
+
+```
+对手比我多    -> 比最低价再便宜一格（0.1pp），就一格，绝不多让
+对手不比我多  -> 和最低价同价（一分不让）
+我已经最便宜  -> 涨到"仍然最便宜"的最高价；哪怕只能涨 0.1pp 也必须涨
+```
+
+**两类保护**（用户明确要求"排除恶意压价等情况"）：
+
+- 恶意砸价 / 僵尸挂单：最低价低于「官方价 × `suspicious_price_pct_of_official`%」，
+  或最低价比次低便宜 4 倍以上 → 只报警、不跟
+- 我这个模型没有能接单的账号 → 不追价，停在最低价下方一格（保证每轮还能判定，
+  额度一恢复就自动恢复比价）
+
+### 单模型最高出价（`model_max_pct_off`）
+
+有的模型本来就该打到 99.9，全局 `max_pct_off` 一刀切会把它们卡死卖不出去。
+新增 `model_max_pct_off`：按模型（支持 `cbcn/*` 通配符）单独设上限，
+精确名优先于通配符；价格面板里可直接改。
+
+### 有效挂出：双向差分实测（不再猜）
+
+平台**没有任何**按模型字段能回答"我挂出了几家"（77 个路径 / 9 个 schema 全翻过：
+`enabledProviderCount` 是 upstream 级、`routable` 只在 pool 的 upstream 级、
+逐账号 `asks` 对抽干账号也返回 `modelStatus=available`、`usage-windows` 没有 model 维度）。
+
+唯一随它变化的观测量是撮合簿，于是：
+
+```
+① k = c(P0)_前 − c(P0)_后     我离开后，原来那一档少了几家
+② k = c(P1)_后 − c(P1)_前     我到达后，新的一档多了几家
+```
+
+两条必须相等才采信（对手同期也在动价时会对不上，样本作废重测）。
+实测 19/19 模型三条等式全部对上：
+
+```
+glm-5.3     我那档 657 家  ->  其实只有 11 家是我的（646 个是对手）
+kimi-k2.7   我那档 114 家  ->  12 家是我的（102 个是对手）
+kimi-k3                     ->  9
+deepseek-v4.1-flash / kimi-k3.1-pro -> 真 0（这两个模型一个号都接不了单）
+```
+
+两种采集方式：
+
+- **日常零成本**：引擎每次自然改价时保存改前/改后的簿，用同样两条等式自校准
+- **冷启动/兜底**：`POST /api/calibrate` 批量把价格临时抬高 2pp 量一次（对手不会跟涨），
+  约 1~2 分钟，期间接不到单但不会亏钱，随后自动还原并确认恢复原值
+
+### 账号管理 + 重新检查账号
+
+- 新增账号管理接口：查列表 / 批量新增 / 改名 / 启停 / 单账号单模型开关 / 单删 / 批量删 /
+  删失效账号；界面「账号管理」对话框
+- 新增 `POST /publisher/providers/recheck-bulk` 封装（`target=recoverable|drained|invalid|all`，
+  平台自带分页 `nextCursor`）。**账号 token / 额度更新后平台不会自己重探**，不 recheck
+  新额度永远不生效；默认每 `recheck_minutes`（30）分钟自动跑一次，也可手动点
+
+### 其他
+
+- 参数删掉 11 个：`rival_over_pct` `undercut_pct` `tie_band_pct` `deadband_pct`
+  `max_step_pp` `no_competitor_pct_off` `low_quota_pct` `dump_outlier_ratio`
+  `min_pct_off` `min_price_abs` `model_overrides`（换成 `model_max_pct_off`）
+  `price_basis`（固定按 input 比价）`manage_unlisted` `skip_when_no_capacity`
+- 老 `config.json` 里的这些键由 `prune()` 自动丢弃并记日志
+- 每条决策的说明都带上「对手 X 家 / 我 Y 家 + 这个数是哪来的（差分/实测/成交）」
+- 测试 184 个全绿；`--selftest` 16 个用例覆盖三条规则 + 两类保护 + 边界；
+  另跑了一轮 22 条对抗式检查（同价撞车不涨价、能涨必涨、0.1pp 不被死区挡、砸价不跟、
+  没货不追、单模型上限隔离、落网格不越界、不写死模型名）
+
 ## [2.4.0] - 2026-11-12
 
 ### 对抗式审查后的修复：用「实测槽位」取代 upstream 的 175，别涨到同价对手头上

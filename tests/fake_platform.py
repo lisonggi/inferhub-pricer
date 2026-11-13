@@ -107,13 +107,74 @@ class FakeHub:
         return copy.deepcopy(self.provider_asks_data.get(provider_id) or [])
 
     def ledger(self, page=1, page_size=100):
-        """我的成交流水（供给归因用）：按页切片，模拟平台的 hasMore。"""
         self.calls += 1
+        size = int(page_size)
         size = int(page_size)
         start = max(0, (int(page) - 1) * size)
         rows = self.ledger_rows[start:start + size]
         return {"rows": copy.deepcopy(rows), "page": int(page), "pageSize": size,
                 "hasMore": len(self.ledger_rows) > start + len(rows)}
+
+    # -- 账号管理（测试用：真的在内存里增删改）--------------------------------
+    def providers_all(self):
+        self.calls += 1
+        return copy.deepcopy(self.accounts_data)
+
+    def add_providers(self, slug, keys, label_prefix=""):
+        self.calls += 1
+        n = len([x for x in (keys or "").splitlines() if x.strip()])
+        for _ in range(n):
+            self.accounts_data.append({
+                "id": f"acc-{len(self.accounts_data)}", "displayName": label_prefix or "acc",
+                "upstreamSlug": slug, "enabled": True, "apiKeyCheckStatus": "ok",
+                "observedUsedPct": 0, "enabledModelCount": 1})
+        self.added = n
+        return {"created": n, "failed": 0, "results": []}
+
+    def update_provider(self, provider_id, label=None, enabled=None):
+        self.calls += 1
+        for a in self.accounts_data:
+            if a["id"] == provider_id:
+                if label is not None:
+                    a["displayName"] = label
+                if enabled is not None:
+                    a["enabled"] = bool(enabled)
+        self.updated = (provider_id, label, enabled)
+        return {"ok": True}
+
+    def set_provider_model(self, provider_id, model_id, enabled):
+        self.calls += 1
+        self.model_toggle = (provider_id, model_id, bool(enabled))
+        return {"ok": True}
+
+    def delete_provider(self, provider_id):
+        self.calls += 1
+        self.accounts_data = [a for a in self.accounts_data if a["id"] != provider_id]
+        return {"ok": True}
+
+    def delete_providers(self, provider_ids):
+        self.calls += 1
+        ids = {str(x) for x in provider_ids or []}
+        before = len(self.accounts_data)
+        self.accounts_data = [a for a in self.accounts_data if a["id"] not in ids]
+        return {"deleted": before - len(self.accounts_data)}
+
+    def delete_invalid_providers(self, slug):
+        self.calls += 1
+        before = len(self.accounts_data)
+        self.accounts_data = [a for a in self.accounts_data
+                              if not (a.get("upstreamSlug") == slug
+                                      and a.get("apiKeyCheckStatus") != "ok")]
+        return {"deleted": before - len(self.accounts_data)}
+
+    def recheck_bulk(self, slug, target="recoverable", limit=100, after_id=None):
+        """模拟平台的重新检查：分页 + 一批最多 limit 个。"""
+        self.calls += 1
+        self.recheck_calls = getattr(self, "recheck_calls", 0) + 1
+        self.recheck_args = (slug, target, limit, after_id)
+        n = len([a for a in self.accounts_data if a.get("upstreamSlug") == slug])
+        return {"checked": min(int(limit), n), "recovered": 0, "parked": 0,
+                "invalidated": 0, "skipped": 0, "more": False, "nextCursor": None}
 
     def me(self):
         return {"id": "u1", "email": "test@local", "roles": ["publisher"]}

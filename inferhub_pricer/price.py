@@ -43,6 +43,17 @@ def snap_down(x: float) -> float:
     return math.floor(round(x * 10.0, 6)) / 10.0
 
 
+def next_cheaper_pct(x) -> float:
+    """严格大于 x 的最小 0.1 格 —— 即"价格严格低于 x 对应的折扣"。
+
+    这是「压一格」和「涨到仍然最便宜的最高价」共用的唯一落点：
+    它就是"刚好比对方便宜一格"的那个 pctOff。
+    """
+    if x is None:
+        return PCT_MAX
+    return round(snap_up(float(x) + 1e-6), 1)
+
+
 def finalize_pct(pct: float, lo: float, hi: float, up: bool) -> float:
     """把 pctOff 收进 [lo, hi] 并吸附到 0.1。up=True 时宁可更便宜，False 时宁可更贵。"""
     if hi < lo:

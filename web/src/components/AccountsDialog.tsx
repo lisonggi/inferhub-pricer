@@ -1,0 +1,226 @@
+import { useCallback, useEffect, useState } from "react"
+import { toast } from "sonner"
+import { api, type ProviderAccount } from "@/lib/api"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import { Switch } from "@/components/ui/switch"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+
+/**
+ * 账号管理：增 / 删 / 查 / 改。
+ *
+ * 「重新检查账号」必须显式提供：账号 token / 额度更新后，平台侧不会自己重探，
+ * 不 recheck 的话新额度永远不生效（界面会一直显示"没有可路由账号"）。
+ */
+export function AccountsDialog({
+  open,
+  onOpenChange,
+  slug,
+}: {
+  open: boolean
+  onOpenChange: (v: boolean) => void
+  slug?: string
+}) {
+  const [rows, setRows] = useState<ProviderAccount[]>([])
+  const [busy, setBusy] = useState(false)
+  const [keys, setKeys] = useState("")
+  const [picked, setPicked] = useState<Set<string>>(new Set())
+
+  const load = useCallback(async () => {
+    try {
+      const data = await api.accounts(slug || "")
+      setRows(data.accounts)
+    } catch (e) {
+      toast.error("读取账号失败", { description: (e as Error).message })
+    }
+  }, [slug])
+
+  useEffect(() => {
+    if (open) void load()
+  }, [open, load])
+
+  const recheck = async () => {
+    setBusy(true)
+    const t = toast.loading("正在让平台重新检查账号…")
+    try {
+      const out = await api.recheck({ slug, target: "recoverable" })
+      toast.success(`已重新检查 ${out.probed ?? 0} 个账号`, {
+        id: t,
+        description: out.error ? out.error : `${out.batches ?? 0} 批`,
+      })
+      await load()
+    } catch (e) {
+      toast.error("重新检查失败", { description: (e as Error).message, id: t })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const add = async () => {
+    if (!keys.trim() || !slug) return
+    setBusy(true)
+    try {
+      const out = await api.accountAdd({ slug, keys })
+      toast.success(`新增 ${out.created} 个，失败 ${out.failed} 个`)
+      setKeys("")
+      await load()
+    } catch (e) {
+      toast.error("新增失败", { description: (e as Error).message })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const remove = async (ids: string[]) => {
+    if (!ids.length) return
+    setBusy(true)
+    try {
+      await api.accountDelete(ids)
+      toast.success(`已删除 ${ids.length} 个账号`)
+      setPicked(new Set())
+      await load()
+    } catch (e) {
+      toast.error("删除失败", { description: (e as Error).message })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const toggle = async (a: ProviderAccount, enabled: boolean) => {
+    try {
+      await api.accountUpdate({ id: a.id, enabled })
+      setRows((prev) => prev.map((x) => (x.id === a.id ? { ...x, enabled } : x)))
+    } catch (e) {
+      toast.error("更新失败", { description: (e as Error).message })
+    }
+  }
+
+  const togglePick = (id: string) => {
+    setPicked((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-4xl">
+        <DialogHeader>
+          <DialogTitle>账号管理</DialogTitle>
+          <DialogDescription>
+            账号 token / 额度更新后，平台不会自己重新探测 —— 必须点「重新检查账号」，否则新额度不生效。
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" onClick={() => void recheck()} disabled={busy}>
+            重新检查账号
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => void remove([...picked])}
+            disabled={busy || picked.size === 0}
+          >
+            删除选中（{picked.size}）
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={async () => {
+              if (!slug) return
+              setBusy(true)
+              try {
+                const out = await api.accountDeleteInvalid(slug)
+                toast.success(`已删除失效账号 ${out.deleted} 个`)
+                await load()
+              } catch (e) {
+                toast.error("删除失效账号失败", { description: (e as Error).message })
+              } finally {
+                setBusy(false)
+              }
+            }}
+            disabled={busy || !slug}
+          >
+            删除失效账号
+          </Button>
+          <span className="text-xs text-muted-foreground">共 {rows.length} 个</span>
+        </div>
+
+        <div className="max-h-[46vh] overflow-auto rounded-md border">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="w-8" />
+                <TableHead>账号</TableHead>
+                <TableHead>状态</TableHead>
+                <TableHead>已用</TableHead>
+                <TableHead>启用</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((a) => (
+                <TableRow key={a.id}>
+                  <TableCell>
+                    <input
+                      type="checkbox"
+                      checked={picked.has(a.id)}
+                      onChange={() => togglePick(a.id)}
+                      aria-label={`选择 ${a.name}`}
+                    />
+                  </TableCell>
+                  <TableCell className="max-w-[240px] truncate text-xs">{a.name}</TableCell>
+                  <TableCell>
+                    {a.drained ? (
+                      <Badge variant="destructive">已抽干</Badge>
+                    ) : a.status === "ok" ? (
+                      <Badge variant="success">正常</Badge>
+                    ) : (
+                      <Badge variant="warning">{a.status ?? "未知"}</Badge>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-xs tabular-nums">
+                    {a.usedPct == null ? "—" : `${a.usedPct}%`}
+                  </TableCell>
+                  <TableCell>
+                    <Switch checked={a.enabled} onCheckedChange={(v) => void toggle(a, v)} />
+                  </TableCell>
+                </TableRow>
+              ))}
+              {rows.length === 0 && (
+                <TableRow>
+                  <TableCell colSpan={5} className="py-6 text-center text-xs text-muted-foreground">
+                    没有账号
+                  </TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+          </Table>
+        </div>
+
+        <div className="space-y-2">
+          <div className="text-xs font-medium">批量新增（每行一个 key / access token / refresh token）</div>
+          <textarea
+            value={keys}
+            onChange={(e) => setKeys(e.target.value)}
+            rows={3}
+            placeholder="sk-xxx&#10;sk-yyy"
+            className="w-full rounded-md border bg-background p-2 font-mono text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          />
+          <Button size="sm" onClick={() => void add()} disabled={busy || !keys.trim() || !slug}>
+            新增账号
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}

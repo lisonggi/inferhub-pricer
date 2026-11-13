@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
-"""决策分支 + 不变量的测试（纯函数，不联网）。
+"""决策规则测试：三条规则 + 两类保护 + 边界不变量。
 
-核心语义：对手供给 ÷ 我的有效供给 ≤ 1 + rival_over_pct% -> 同价；否则让最小一格。
+策略只有三条（见 decide.py 顶部）：
+    对手比我多 -> 压一格   对手不比我多 -> 同价   我已最便宜 -> 必须涨（哪怕一格）
+所以这里的用例也按这三条组织，任何"策略性旋钮"都不该出现在参数里。
 """
 from __future__ import annotations
 
@@ -12,368 +14,238 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from inferhub_pricer.decide import HOLD, SET, SKIP, Context, Reason, decide, rival_heavier
-from inferhub_pricer.params import resolve
-from inferhub_pricer.price import price_of
+from inferhub_pricer.decide import (HOLD, SET, SKIP, Context, Reason, decide)  # noqa: E402
+from inferhub_pricer.params import resolve                                    # noqa: E402
+from inferhub_pricer.price import (PCT_MAX, PCT_MIN, next_cheaper_pct,   # noqa: E402
+                                   pct_of, price_of)
 
-OFFICIAL = 10.0        # 官方 input 价 $10/Mtok，pctOff 90 => $1.0
+OFF = 10.0          # 官方 input 价 $10/Mtok；pctOff 80 => $2.00，一格 0.1pp = $0.01
 
 
 def P(**kw) -> dict:
-    return resolve(kw, "cc/demo")
+    return resolve(kw, "cc/m1")
 
 
 def ctx(**kw) -> Context:
-    kw.setdefault("my_pct_off", 60.0)
-    kw.setdefault("my_units", 50)          # 默认"我 50 个账号能卖这个模型"
-    return Context(model="cc/demo", official=kw.pop("official", OFFICIAL), **kw)
+    return Context(model="cc/m1", official=kw.pop("official", OFF), **kw)
 
 
-class TestSupplySourceNotes(unittest.TestCase):
-    """说明文字必须写清「这个供给数是怎么来的」，以及是价格问题还是没货。"""
+def at(pct: float) -> Context:
+    """我在 pctOff 对应的价位上（没有竞品数据时用来快速造上下文）。"""
+    return None
 
-    def test_estimate_does_not_blame_quota(self):
-        d = decide(ctx(comp_prices=(2.0,), rival_units=50, my_units=50, farm_sales=321,
-                       my_units_source="estimate"), P(max_step_pp=50.0))
-        self.assertIn("撮合簿", d.note)
-        self.assertIn("不能断定是额度问题", d.note)
 
-    def test_no_book_says_supply_not_price(self):
-        d = decide(ctx(comp_prices=(2.0,), rival_units=50, my_units=0,   # 我已比最低价便宜
-                       my_units_source="no-book", unlisted=True, unlisted_rounds=3),
-                   P(max_step_pp=50.0))
-        self.assertEqual(d.reason, Reason.HOLD_NO_MODEL_CAPACITY)      # 已经在最低价下方 -> 不动
-        self.assertIn("撮合簿", d.note)
-        self.assertIn("不是价格问题", d.note)
-        self.assertEqual(d.my_units, 0)
+class TestThreeRules(unittest.TestCase):
+    """三条规则本身。"""
 
-    def test_no_book_parks_one_tick_below_floor(self):
-        """我没货、价格还高于最低价时，只挪到最低价下方一格（好让判定继续有效）。"""
-        d = decide(ctx(my_pct_off=80.0, comp_prices=(3.0,), rival_units=50, my_units=0,
-                       my_units_source="no-book", unlisted=True, unlisted_rounds=3),
-                   P(max_step_pp=50.0))
+    def test_nothing_to_compare_holds(self):
+        d = decide(ctx(my_pct_off=60.0), P())
+        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_NO_COMPETITION))
+
+    def test_more_rivals_undercut_exactly_one_tick(self):
+        d = decide(ctx(my_pct_off=80.0, comp_prices=(2.0,), rival_units=200, my_units=50), P())
+        self.assertEqual(d.action, SET)
+        self.assertEqual(d.reason, Reason.UNDERCUT)
+        self.assertAlmostEqual(d.target_price, 1.99, places=6)      # 只压一格
+        self.assertAlmostEqual(d.delta_pp, 0.1, places=6)
+
+    def test_fewer_rivals_match_the_floor(self):
+        for rivals in (0, 10, 50):
+            d = decide(ctx(my_pct_off=60.0, comp_prices=(2.0,), rival_units=rivals,
+                           my_units=50), P())
+            self.assertEqual(d.action, SET)
+            self.assertEqual(d.reason, Reason.MATCH)
+            self.assertAlmostEqual(d.target_price, 2.0, places=6)   # 一分不让
+
+    def test_equal_rivals_match_not_undercut(self):
+        d = decide(ctx(my_pct_off=60.0, comp_prices=(2.0,), rival_units=50, my_units=50), P())
+        self.assertEqual(d.reason, Reason.MATCH)
+
+    def test_already_same_price_holds(self):
+        d = decide(ctx(my_pct_off=80.0, comp_prices=(2.0,), rival_units=10, my_units=50), P())
+        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_NO_CHANGE))
+
+    def test_cheapest_must_raise_to_just_below_the_next(self):
+        """我已最便宜 -> 必须涨到"仍然最便宜"的最高价，哪怕只涨一格。"""
+        d = decide(ctx(my_pct_off=85.0, comp_prices=(2.0, 3.0), my_units=5), P())
+        self.assertEqual(d.action, SET)
+        self.assertEqual(d.reason, Reason.RAISE)
+        self.assertAlmostEqual(d.target_price, 1.99, places=6)      # 严格低于 2.0 的最高价
+        self.assertLess(d.target_pct_off, 85.0)                     # 确实是涨价（折扣变小）
+
+    def test_raise_by_a_single_tick(self):
+        d = decide(ctx(my_pct_off=80.2, comp_prices=(2.0,), my_units=5), P())
+        self.assertEqual(d.reason, Reason.RAISE)
+        self.assertAlmostEqual(d.delta_pp, -0.1, places=6)
+
+    def test_cannot_raise_any_more(self):
+        """已经贴到"严格低于最低价的最好价位" -> 不能再涨，就保持。"""
+        d = decide(ctx(my_pct_off=80.1, comp_prices=(2.0,), my_units=5), P())
+        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_NO_CHANGE))
+
+
+    def test_must_raise_whenever_possible(self):
+        """核心不变量：只要还能往上涨一格、且仍是最便宜，就必须涨（不许有死区）。"""
+        rnd = random.Random(7)
+        for _ in range(2000):
+            official = rnd.choice([0.5, 1.0, 5.0, 10.0])
+            floor = round(official * rnd.uniform(0.2, 0.6), 8)     # 安全区：不触发砸价/离群
+            my_pct = round(rnd.uniform(55.0, 99.0), 1)
+            p = P(max_pct_off=rnd.choice([98.0, 99.9]), min_price_pct_of_official=0.1)
+            d = decide(ctx(official=official, my_pct_off=my_pct, comp_prices=(floor,),
+                           rival_units=1, my_units=5, slot=1, slot_count=1), p)
+            if price_of(official, my_pct) >= floor:
+                continue                                           # 不比最低价便宜 -> 不适用
+            want = min(max(next_cheaper_pct(pct_of(official, floor)), PCT_MIN), 99.9)
+            if want <= my_pct + 1e-9:
+                continue                                           # 没有可涨空间
+            self.assertEqual(d.action, SET, f"{official} {floor} {my_pct} -> {d.reason}")
+            self.assertAlmostEqual(d.target_pct_off, want, places=9)
+
+    def test_one_tick_raise_is_not_blocked_by_any_deadband(self):
+        d = decide(ctx(my_pct_off=80.2, comp_prices=(2.0,), my_units=5,
+                       slot=1, slot_count=1), P())
+        self.assertEqual(d.action, SET)
+        self.assertAlmostEqual(d.delta_pp, -0.1, places=9)
+
+
+class TestProtections(unittest.TestCase):
+    """两类保护：恶意砸价不跟；没货不追价。"""
+
+    def test_malicious_dump_is_not_followed(self):
+        d = decide(ctx(my_pct_off=80.0, comp_prices=(0.2,), rival_units=9, my_units=1),
+                   P(suspicious_price_pct_of_official=3.0))
+        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_SUSPICIOUS_FLOOR))
+
+    def test_outlier_zombie_listing_is_not_followed(self):
+        d = decide(ctx(my_pct_off=80.0, comp_prices=(0.05, 2.0), my_units=1), P())
+        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_SUSPICIOUS_FLOOR))
+
+    def test_no_supply_parks_one_tick_below_floor(self):
+        """我没货 -> 不追价，但停在最低价下方一格（保证每轮还能判定）。"""
+        d = decide(ctx(my_pct_off=60.0, comp_prices=(2.0,), rival_units=50, my_units=0), P())
         self.assertEqual(d.action, SET)
         self.assertEqual(d.reason, Reason.PARK_NO_SUPPLY)
-        self.assertAlmostEqual(d.target_price, 2.99, places=6)   # 比 3.0 低一格（0.1pp）
+        self.assertAlmostEqual(d.target_price, 1.99, places=6)
 
-    def test_sold_note_shows_recent_sales(self):
-        d = decide(ctx(comp_prices=(2.0,), rival_units=50, my_units=20,
-                       my_units_source="sold", last_sale_ago=120, farm_sales=88),
-                   P(max_step_pp=50.0))
-        self.assertIn("2 分钟前还成交过", d.note)
-        self.assertIn("88 笔", d.note)
+    def test_no_supply_already_parked_holds(self):
+        d = decide(ctx(my_pct_off=80.1, comp_prices=(2.0,), rival_units=50, my_units=0), P())
+        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_NO_SUPPLY))
 
-
-class TestNoCompetition(unittest.TestCase):
-    def test_hold_by_default(self):
-        """没有竞品时默认不动：平台 defaultDiscountPct 实测是 100（白送），不能当目标。"""
-        d = decide(ctx(comp_prices=(), default_pct_off=100.0), P())
-        self.assertEqual(d.action, HOLD)
-        self.assertEqual(d.reason, Reason.HOLD_NO_COMPETITION)
-
-    def test_explicit_target(self):
-        d = decide(ctx(comp_prices=()), P(no_competitor_pct_off=70.0, max_step_pp=50.0))
-        self.assertEqual(d.action, SET)
-        self.assertEqual(d.reason, Reason.NO_COMPETITION_RAISE)
-        self.assertEqual(d.target_pct_off, 70.0)
-
-    def test_unlisted_without_target(self):
-        d = decide(ctx(my_pct_off=None, my_price=None, comp_prices=()), P())
-        self.assertEqual(d.action, SKIP)
-        self.assertEqual(d.reason, Reason.HOLD_NO_COMPETITION)
+    def test_no_supply_does_not_chase_a_race(self):
+        """没货时最低价一路往下，我也不跟（跟了也接不住单）。"""
+        for price in (2.0, 1.0, 0.5):
+            d = decide(ctx(my_pct_off=80.1, comp_prices=(price,), rival_units=99, my_units=0), P())
+            if price < 2.0:
+                self.assertEqual(d.action, SET)          # 只是挪到新车位（停车）
+                self.assertEqual(d.reason, Reason.PARK_NO_SUPPLY)
 
 
-class TestSupplyRatio(unittest.TestCase):
-    """用户的核心诉求：数量差不多就同价，别白让利润。"""
+class TestBounds(unittest.TestCase):
+    """钱相关的硬边界。"""
 
-    def test_same_count_matches(self):
-        """对手 50、我 50 → 同价（不多让一分）。"""
-        d = decide(ctx(comp_prices=(2.0,), rival_units=50, my_units=50), P(max_step_pp=50.0))
-        self.assertEqual(d.reason, Reason.MATCH_RIVAL_BALANCED)
-        self.assertAlmostEqual(d.target_price, 2.0, places=6)
-        self.assertFalse(d.rival_heavy)
-
-    def test_slightly_fewer_me_still_matches(self):
-        """对手 50、我 40 → 1.25× ≤ 1.5× → 还是同价。"""
-        d = decide(ctx(comp_prices=(2.0,), rival_units=50, my_units=40), P(max_step_pp=50.0))
-        self.assertEqual(d.reason, Reason.MATCH_RIVAL_BALANCED)
-        self.assertAlmostEqual(d.target_price, 2.0, places=6)
-
-    def test_rival_much_more_undercuts(self):
-        """对手 100、我 40 → 2.5× > 1.5× → 让最小一格。"""
-        d = decide(ctx(comp_prices=(2.0, 2.5), rival_units=100, my_units=40), P(max_step_pp=50.0))
-        self.assertEqual(d.reason, Reason.UNDERCUT_RIVAL_HEAVY)
-        self.assertLess(d.target_price, 2.0)
-
-    def test_threshold_is_configurable(self):
-        """阈值调成 200%：对手 2 倍也还能同价。"""
-        d = decide(ctx(comp_prices=(2.0,), rival_units=100, my_units=40),
-                   P(rival_over_pct=200.0, max_step_pp=50.0))
-        self.assertEqual(d.reason, Reason.MATCH_RIVAL_BALANCED)
-
-    def test_zero_threshold_undercuts_whenever_rival_more(self):
-        """阈值 0：只要对手比我多就让价；一样多则同价。"""
-        d = decide(ctx(comp_prices=(2.0,), rival_units=51, my_units=50),
-                   P(rival_over_pct=0.0, max_step_pp=50.0))
-        self.assertEqual(d.reason, Reason.UNDERCUT_RIVAL_HEAVY)
-        d2 = decide(ctx(comp_prices=(2.0,), rival_units=50, my_units=50),
-                    P(rival_over_pct=0.0, max_step_pp=50.0))
-        self.assertEqual(d2.reason, Reason.MATCH_RIVAL_BALANCED)
-
-    def test_tie_balanced_holds(self):
-        """我已经在最低价上，而且数量差不多 → 不动。"""
-        d = decide(ctx(my_pct_off=80.0, comp_prices=(2.0,), rival_units=50, my_units=50), P())
-        self.assertEqual(d.action, HOLD)
-        self.assertEqual(d.reason, Reason.HOLD_NO_CHANGE)
-
-    def test_tie_heavy_undercuts_one_step(self):
-        """我在最低价上但对手明显更多 → 让一格甩开。"""
-        d = decide(ctx(my_pct_off=80.0, comp_prices=(2.0,), rival_units=200, my_units=50),
-                   P(max_step_pp=50.0))
-        self.assertEqual(d.reason, Reason.UNDERCUT_RIVAL_HEAVY)
-        self.assertAlmostEqual(d.target_pct_off, 80.1)
-
-    def test_no_capacity_holds(self):
-        """我这个模型一个能卖的账号都没有 → 让价没意义，不动。"""
-        d = decide(ctx(comp_prices=(2.0,), rival_units=50, my_units=0), P(max_step_pp=50.0))
-        self.assertEqual(d.action, HOLD)
-        self.assertEqual(d.reason, Reason.HOLD_NO_MODEL_CAPACITY)
-
-    def test_unknown_my_supply_is_conservative(self):
-        """我的有效供给未知 → 保守同价，不拿未知去赌。"""
-        d = decide(ctx(comp_prices=(2.0,), rival_units=500, my_units=None), P(max_step_pp=50.0))
-        self.assertEqual(d.reason, Reason.MATCH_RIVAL_BALANCED)
-
-    def test_note_explains_the_numbers(self):
-        d = decide(ctx(comp_prices=(2.0,), rival_units=100, my_units=40), P(max_step_pp=50.0))
-        self.assertIn("100", d.note)
-        self.assertIn("40", d.note)
-        self.assertIn("2.50", d.note)          # 比值
-
-    def test_raising_ignores_supply(self):
-        """我已最便宜：不管对手多少，都要涨价贴同价带上沿。"""
-        for rival, mine in ((1, 500), (500, 1), (50, 50)):
-            d = decide(ctx(my_pct_off=95.0, comp_prices=(2.0,), rival_units=rival, my_units=mine),
-                       P(max_step_pp=50.0))
-            self.assertEqual(d.reason, Reason.ALREADY_CHEAPEST_RAISE, (rival, mine))
-
-
-class TestRivalHeavier(unittest.TestCase):
-    def test_boundaries(self):
-        self.assertFalse(rival_heavier(50, 50, 50))        # 1.00x ≤ 1.5x
-        self.assertFalse(rival_heavier(75, 50, 50))        # 1.50x ≤ 1.5x（边界算同价）
-        self.assertTrue(rival_heavier(76, 50, 50))         # 1.52x > 1.5x
-        self.assertFalse(rival_heavier(0, 0, 50))          # 都没人
-        self.assertTrue(rival_heavier(1, 0, 50))           # 我有 0 个
-
-
-class TestGuards(unittest.TestCase):
-    def test_suspicious_floor(self):
-        d = decide(ctx(comp_prices=(0.2,)), P(suspicious_price_pct_of_official=3.0))
-        self.assertEqual(d.action, HOLD)
-        self.assertEqual(d.reason, Reason.HOLD_SUSPICIOUS_FLOOR)
-
-    def test_dump_outlier(self):
-        d = decide(ctx(comp_prices=(0.05, 2.0)), P())
-        self.assertEqual(d.reason, Reason.HOLD_SUSPICIOUS_FLOOR)
-
-    def test_outlier_disabled(self):
-        d = decide(ctx(comp_prices=(0.05, 2.0)), P(dump_outlier_ratio=0.0,
-                                                  suspicious_price_pct_of_official=0.0))
-        self.assertNotEqual(d.reason, Reason.HOLD_SUSPICIOUS_FLOOR)
-
-    def test_low_quota_blocks_undercut(self):
-        d = decide(ctx(comp_prices=(2.0, 2.5), rival_units=300, my_units=10,
-                       quota_remaining=5.0), P(low_quota_pct=20.0))
-        self.assertEqual(d.action, HOLD)
-        self.assertEqual(d.reason, Reason.HOLD_LOW_QUOTA_NO_UNDERCUT)
-
-    def test_low_quota_allows_raise(self):
-        d = decide(ctx(my_pct_off=85.0, comp_prices=(2.0, 3.0), quota_remaining=5.0),
-                   P(low_quota_pct=20.0))
-        self.assertEqual(d.action, SET)
-        self.assertEqual(d.reason, Reason.ALREADY_CHEAPEST_RAISE)
-
-    def test_deadband(self):
-        d = decide(ctx(my_pct_off=60.0, comp_prices=(4.02,), rival_units=10, my_units=50),
-                   P(deadband_pct=1.0, max_step_pp=50.0))
-        self.assertEqual(d.action, HOLD)
-        self.assertEqual(d.reason, Reason.HOLD_WITHIN_DEADBAND)
-
-    def test_step_limit(self):
-        d = decide(ctx(my_pct_off=60.0, comp_prices=(0.9, 0.9), rival_units=300, my_units=10),
-                   P(max_step_pp=0.5))
-        self.assertEqual(d.action, SET)
-        self.assertLessEqual(abs(d.target_pct_off - 60.0), 0.5 + 1e-9)
-
-    def test_threshold_cap_marks_capped(self):
+    def test_never_past_max_pct_off(self):
         d = decide(ctx(my_pct_off=85.0, comp_prices=(0.6, 0.7), rival_units=300, my_units=10),
-                   P(max_pct_off=92.0, max_step_pp=50.0))
-        self.assertEqual(d.action, SET)
-        self.assertEqual(d.target_pct_off, 92.0)
-        self.assertTrue(d.capped)
+                   P(max_pct_off=92.0))
+        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_AT_THRESHOLD))
 
-    def test_absolute_floor(self):
+    def test_never_past_absolute_min_price(self):
         d = decide(ctx(my_pct_off=85.0, comp_prices=(0.4, 0.5), rival_units=300, my_units=10),
-                   P(min_price_pct_of_official=5.0, max_pct_off=99.0, max_step_pp=50.0))
-        self.assertEqual(d.action, SET)
-        self.assertGreaterEqual(d.target_price, 0.5 - 1e-9)
+                   P(min_price_pct_of_official=5.0, max_pct_off=99.9))
+        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_AT_THRESHOLD))
 
-    def test_min_price_abs_override(self):
-        cfg = {"min_price_abs": {"cc/demo": 0.42}, "max_step_pp": 50.0, "max_pct_off": 99.0}
-        d = decide(ctx(my_pct_off=85.0, comp_prices=(0.4, 0.5), rival_units=300, my_units=10),
-                   resolve(cfg, "cc/demo"))
-        self.assertGreaterEqual(d.target_price, 0.42 - 1e-9)
+    def test_per_model_max_pct_off_is_respected(self):
+        """单模型最高出价：全局 98 让不下去的模型，单独设 99.9 就能让。"""
+        kw = dict(my_pct_off=85.0, comp_prices=(0.15, 0.2), rival_units=300, my_units=1)
+        blocked = decide(ctx(**kw), P())
+        self.assertEqual((blocked.action, blocked.reason), (HOLD, Reason.HOLD_AT_THRESHOLD))
+        allowed = decide(ctx(**kw), resolve({"model_max_pct_off": {"cc/m1": 99.9}}, "cc/m1"))
+        self.assertEqual(allowed.action, SET)
+        self.assertEqual(allowed.reason, Reason.UNDERCUT)
+        self.assertGreater(allowed.target_pct_off, 98.0)
 
-    def test_threshold_blocks_undercut(self):
-        """折扣上限挡住了：不能更便宜时必须明说，不能装作"无需调整"。"""
-        # 官方 10，我在 98%（价 0.2），对手最低 0.15（98.5%），上限 98% -> 不能再便宜
-        d = decide(ctx(my_pct_off=98.0, comp_prices=(0.15,), rival_units=300, my_units=10),
-                   P(max_pct_off=98.0))
-        self.assertEqual(d.action, HOLD)
-        self.assertEqual(d.reason, Reason.HOLD_AT_THRESHOLD)
-        self.assertTrue(d.capped)
-        self.assertIn("max_pct_off", d.note)
+    def test_wildcard_model_max(self):
+        p = resolve({"model_max_pct_off": {"cc/*": 99.5}}, "cc/m1")
+        self.assertAlmostEqual(p["max_pct_off"], 99.5)
 
-    def test_threshold_blocks_match(self):
-        d = decide(ctx(my_pct_off=98.0, comp_prices=(0.15,), rival_units=10, my_units=50),
-                   P(max_pct_off=98.0))
-        self.assertEqual(d.reason, Reason.HOLD_AT_THRESHOLD)
-        self.assertTrue(d.capped)
+    def test_exact_model_beats_wildcard(self):
+        p = resolve({"max_pct_off": 97.0,
+                     "model_max_pct_off": {"cc/*": 99.5, "cc/m1": 96.0}}, "cc/m1")
+        self.assertAlmostEqual(p["max_pct_off"], 96.0)
 
-    def test_threshold_allows_partial_undercut(self):
-        """上限允许走一部分时仍然要改，并标记 capped。"""
-        d = decide(ctx(my_pct_off=90.0, comp_prices=(0.02,), rival_units=300, my_units=10),
-                   P(max_pct_off=92.0, max_step_pp=50.0))
-        self.assertEqual(d.action, SET)
-        self.assertTrue(d.capped)
-        self.assertEqual(d.target_pct_off, 92.0)
+    def test_unpriced_model_is_skipped(self):
+        d = decide(ctx(my_pct_off=None, my_price=None, comp_prices=(2.0,), my_units=1), P())
+        self.assertEqual((d.action, d.reason), (SKIP, Reason.SKIP_NOT_LISTED))
 
-    def test_no_official(self):
-        d = decide(Context(model="cc/x", official=0.0), P())
-        self.assertEqual(d.action, SKIP)
+    def test_no_official_price_is_skipped(self):
+        d = decide(Context(model="cc/m1", official=0.0, comp_prices=(2.0,)), P())
         self.assertEqual(d.reason, Reason.SKIP_NO_OFFICIAL_PRICE)
-
-    def test_unlisted_skip_and_suggest(self):
-        d = decide(ctx(my_pct_off=None, my_price=None, comp_prices=(2.0,)), P())
-        self.assertEqual(d.action, SKIP)
-        self.assertEqual(d.reason, Reason.SKIP_NOT_LISTED)
-        self.assertIsNotNone(d.target_pct_off)             # 给出建议但不写
-
-    def test_unlisted_manage(self):
-        d = decide(ctx(my_pct_off=None, my_price=None, comp_prices=(2.0,), manage_unlisted=True), P())
-        self.assertEqual(d.action, SET)
-        self.assertEqual(d.reason, Reason.ENTER_MARKET_MATCH_FLOOR)
-        self.assertAlmostEqual(d.target_price, 2.0, places=6)
-
-    def test_market_min_adds_cheaper(self):
-        d = decide(ctx(my_pct_off=60.0, comp_prices=(3.0,), market_min=2.0, rival_units=10,
-                       my_units=50), P(max_step_pp=50.0))
-        self.assertAlmostEqual(d.floor, 2.0)
-        self.assertAlmostEqual(d.target_price, 2.0, places=6)
-
-    def test_market_min_ignored_when_it_is_me(self):
-        # 我的价就是市场最低价 -> 不重复插入
-        d = decide(ctx(my_pct_off=80.0, my_price=2.0, comp_prices=(3.0,), market_min=2.0), P())
-        self.assertAlmostEqual(d.floor, 3.0)
-
-
-class TestProfitFirst(unittest.TestCase):
-    """让价只让一格、涨价贴着同价带上沿 —— 利润最大化。"""
-
-    def test_undercut_is_one_step_only(self):
-        # floor=2.0 对应 pctOff 80.0 -> 只让到 80.1（价 1.99），绝不白让 1%
-        d = decide(ctx(my_pct_off=60.0, comp_prices=(2.0,), rival_units=300, my_units=10),
-                   P(max_step_pp=50.0))
-        self.assertEqual(d.reason, Reason.UNDERCUT_RIVAL_HEAVY)
-        self.assertAlmostEqual(d.target_pct_off, 80.1)
-        self.assertAlmostEqual(d.target_price, 1.99)
-
-    def test_undercut_one_step_even_when_floor_off_grid(self):
-        # floor=2.005（pctOff 79.95，不在网格上）-> 最小的一格是 80.0
-        d = decide(ctx(my_pct_off=60.0, comp_prices=(2.005,), rival_units=300, my_units=10),
-                   P(max_step_pp=50.0))
-        self.assertAlmostEqual(d.target_pct_off, 80.0)
-        self.assertLess(d.target_price, 2.005)
-
-    def test_raise_hugs_the_tie_band(self):
-        # 已最便宜：涨到"仍然严格最便宜"的最高价。同价带 = 2*0.5% = 0.015 -> 最高 1.98
-        d = decide(ctx(my_pct_off=95.0, comp_prices=(2.0,)), P(max_step_pp=50.0))
-        self.assertEqual(d.reason, Reason.ALREADY_CHEAPEST_RAISE)
-        self.assertAlmostEqual(d.target_price, 1.98)
-        self.assertAlmostEqual(d.target_pct_off, 80.2)
-
-    def test_match_never_undercuts(self):
-        # 数量差不多 -> 直接同价，绝不比最低价更低
-        d = decide(ctx(my_pct_off=60.0, comp_prices=(2.0,), rival_units=50, my_units=50),
-                   P(max_step_pp=50.0))
-        self.assertEqual(d.reason, Reason.MATCH_RIVAL_BALANCED)
-        self.assertAlmostEqual(d.target_price, 2.0)
 
 
 class TestInvariants(unittest.TestCase):
-    """随机参数 + 随机市场：输出必须永远合法。"""
+    """随机抽查不变量：落 0.1 网格、不越界、方向正确。"""
 
     def test_fuzz(self):
-        rnd = random.Random(20260101)
-        for _ in range(400):
-            official = rnd.choice([0.022, 0.15, 1.4, 5.0, 30.0])
-            my_pct = rnd.choice([50.0, 60.0, 85.0, 95.0, 98.5, 99.9, None])
-            n = rnd.randint(0, 4)
-            comps = tuple(round(official * rnd.uniform(0.004, 0.45), 6) for _ in range(n))
-            cfg = {
-                "max_pct_off": rnd.choice([90.0, 97.0, 99.0, 99.9]),
-                "min_price_pct_of_official": rnd.choice([0.0, 0.1, 1.0, 5.0]),
-                "max_step_pp": rnd.choice([0.2, 1.0, 5.0, 50.0]),
-                "deadband_pct": rnd.choice([0.0, 0.3, 2.0]),
-                "tie_band_pct": rnd.choice([0.0, 0.5, 2.0]),
-                "rival_over_pct": rnd.choice([0.0, 50.0, 200.0]),
-                "undercut_pct": rnd.choice([0.5, 1.0, 3.0]),
-                "no_competitor_pct_off": rnd.choice([None, 70.0]),
-                "suspicious_price_pct_of_official": rnd.choice([0.0, 0.05]),
-                "dump_outlier_ratio": rnd.choice([0.0, 4.0]),
-            }
-            p = resolve(cfg, "cc/x")
-            c = Context(model="cc/x", official=official, my_pct_off=my_pct,
-                        comp_prices=comps,
-                        rival_units=rnd.choice([0, 1, 2, 5, 30, 700]),
-                        my_units=rnd.choice([0, 1, 3, 50, 500]),
-                        supply_units=rnd.choice([None, 3, 50, 900]),
-                        quota_remaining=rnd.choice([None, 5.0, 80.0]))
-            d = decide(c, p)
-
-            self.assertIn(d.action, (SET, HOLD, SKIP))
-            if d.action == HOLD:
-                self.assertIsNone(d.target_pct_off)
-                self.assertIsNone(d.target_price)
+        rnd = random.Random(20261113)
+        for _ in range(3000):
+            official = rnd.choice([0.5, 1.0, 3.0, 10.0, 60.0])
+            my_pct = rnd.choice([None] + [50.0, 70.0, 85.0, 95.0, 98.0, 99.5])
+            floor = round(official * rnd.uniform(0.01, 0.5), 8)
+            comps = (floor,) if rnd.random() < 0.6 else (floor, floor * 1.4)
+            my_units = rnd.choice([None, 0, 1, 12, 50])
+            rival_units = rnd.choice([0, 1, 12, 500])
+            p = P(max_pct_off=rnd.choice([92.0, 98.0, 99.9]),
+                  min_price_pct_of_official=rnd.choice([0.1, 1.0, 5.0]),
+                  suspicious_price_pct_of_official=rnd.choice([0.0, 0.5, 3.0]))
+            d = decide(ctx(official=official, my_pct_off=my_pct, comp_prices=comps,
+                           my_units=my_units, rival_units=rival_units), p)
             if d.action != SET:
                 continue
-            # 1) 一定在平台的 0.1 网格和合法区间上
-            self.assertAlmostEqual(d.target_pct_off * 10, round(d.target_pct_off * 10), places=6)
-            self.assertGreaterEqual(d.target_pct_off, 50.0 - 1e-9)
-            self.assertLessEqual(d.target_pct_off, 99.9 + 1e-9)
-            self.assertAlmostEqual(d.target_price, price_of(official, d.target_pct_off), places=9)
-            # 2) 一定真的改变（否则不该 set）
+            t = d.target_pct_off
+            self.assertIsNotNone(t)
+            self.assertGreaterEqual(t, PCT_MIN - 1e-9)
+            self.assertLessEqual(t, PCT_MAX + 1e-9)
+            self.assertLessEqual(t, min(p["max_pct_off"], 99.9) + 1e-9)      # 不越护城河
+            self.assertAlmostEqual(round(t * 10) / 10, t, places=9)           # 落在 0.1 网格
+            self.assertGreaterEqual(d.target_price,
+                                    official * p["min_price_pct_of_official"] / 100.0 - 1e-9)
+            if d.reason is Reason.RAISE:
+                self.assertLess(d.target_price, d.floor + 1e-12)              # 涨价也必须最便宜
+            if d.reason is Reason.UNDERCUT:
+                self.assertLess(d.target_price, d.floor + 1e-12)              # 让价必须真便宜
             if my_pct is not None:
-                self.assertGreater(abs(d.target_pct_off - my_pct), 1e-9)
-                self.assertLessEqual(abs(d.target_pct_off - my_pct), p["max_step_pp"] + 1e-9)
-            # 3) 自己的阈值/底价永远是硬约束
-            floor_price = official * p["min_price_pct_of_official"] / 100.0
-            self.assertGreaterEqual(d.target_price, max(floor_price, p["min_price_abs"]) - 1e-9)
-            self.assertLessEqual(d.target_pct_off, max(p["max_pct_off"], 50.0) + 1e-9)
-            # 4) 让价/同价不能因为取整反向；唯一例外是被单轮限幅卡住
-            step_limited = "限幅" in d.note
-            if d.floor is None:
-                continue                       # 无竞品分支，没有最低价可比
-            band = max(d.floor * p["tie_band_pct"] / 100.0, 1.5 * official * 0.001)
-            if d.reason is Reason.UNDERCUT_RIVAL_HEAVY and not d.capped and not step_limited:
-                self.assertLess(d.target_price, d.floor + 1e-12)
-            if d.reason is Reason.MATCH_RIVAL_BALANCED and not d.capped and not step_limited:
-                self.assertLessEqual(d.target_price, d.floor + band + 1e-12)
-            # 5) 已经最便宜时不许把自己降到最低价以下（那是白让）
-            if d.reason is Reason.ALREADY_CHEAPEST_RAISE and not d.capped:
-                self.assertLess(d.target_price, d.floor + 1e-12)
+                self.assertLessEqual(abs(d.target_pct_off - my_pct), 100.0)
+
+
+class TestSupplyNote(unittest.TestCase):
+    """给用户看的说明必须说清「我几家 / 对手几家 / 这个数怎么来的」。"""
+
+    def test_mentions_both_sides_and_method(self):
+        c = ctx(my_pct_off=80.0, comp_prices=(2.0,), rival_units=8, my_units=12,
+                my_units_source="measured", slot_method="swap", slot_age=30)
+        d = decide(c, P())
+        self.assertIn("对手 8 家", d.note)
+        self.assertIn("我 12 家", d.note)
+        self.assertIn("差分", d.note)
+
+    def test_no_book_says_not_a_price_problem(self):
+        c = ctx(my_pct_off=80.0, comp_prices=(3.0,), rival_units=513, my_units=0,
+                my_units_source="no-book", unlisted=True, unlisted_rounds=3)
+        d = decide(c, P())
+        self.assertIn("没把我的卖单挂出去", d.note)
+        self.assertIn("不是价格问题", d.note)
+
+    def test_uncalibrated_is_said_out_loud(self):
+        c = ctx(my_pct_off=80.0, comp_prices=(2.0,), rival_units=8, my_units=None)
+        d = decide(c, P())
+        self.assertIn("还没量出来", d.note)
+
+    def test_raise_blocked_when_tier_might_be_shared(self):
+        """还没量出我几家、而这一档明显不止我 —— 先不涨价（怕涨到同价对手头上）。"""
+        c = ctx(my_pct_off=85.0, comp_prices=(2.0, 3.0), my_units=20, slot=None, slot_count=20)
+        d = decide(c, P())
+        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_NO_CALIBRATION))
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    unittest.main()

@@ -60,7 +60,7 @@ class ServerTestBase(unittest.TestCase):
         cfg = ih.defaults()
         cfg.update({
             "api_key": "", "dry_run": True, "auto_run": False, "interval_seconds": 300,
-            "upstreams": [], "only_models": [], "exclude_models": [], "model_overrides": {},
+            "upstreams": [], "only_models": [], "exclude_models": [], "model_max_pct_off": {},
             "log_file": str(cls.tmp / "log.jsonl"),
             "state_file": str(cls.tmp / "state.json"),
             "webhook_url": "",
@@ -143,7 +143,7 @@ class TestBasic(ServerTestBase):
     def test_schema_drives_frontend(self):
         s = self.get("/api/schema")
         keys = {f["key"] for f in s["fields"]}
-        self.assertIn("rival_over_pct", keys)
+        self.assertIn("max_pct_off", keys)
         self.assertTrue(s["groups"])
 
     def test_config_masks_key(self):
@@ -158,38 +158,39 @@ class TestBasic(ServerTestBase):
         self.put("/api/config", {"api_key": ""})
 
     def test_config_whitelist_and_validation(self):
-        r = self.put("/api/config", {"rival_over_pct": 80, "bogus": 1})
-        self.assertEqual(r["applied"], {"rival_over_pct": 80.0})
+        r = self.put("/api/config", {"max_pct_off": 80, "bogus": 1})
+        self.assertEqual(r["applied"], {"max_pct_off": 80.0})
         self.assertIn("bogus", r["rejected"])
         self.put("/api/config", {"max_pct_off": 12}, expect=400)
         self.put("/api/config", {"interval_seconds": 5}, expect=400)
         self.put("/api/config", {"max_requests_per_minute": 999}, expect=400)
-        r = self.put("/api/config", {"price_basis": "nope"}, expect=400)
-        self.assertIn("price_basis", r["error"])
-        self.assertEqual(self.get("/api/config")["rival_over_pct"], 80.0)
-        self.put("/api/config", {"rival_over_pct": 100})
-        self.assertEqual(self.get("/api/config")["rival_over_pct"], 100.0)
-        self.put("/api/config", {"rival_over_pct": 50})
+        r = self.put("/api/config", {"transport": "nope"}, expect=400)
+        self.assertIn("transport", r["error"])
+        self.assertEqual(self.get("/api/config")["max_pct_off"], 80.0)
+        self.put("/api/config", {"max_pct_off": 100}, expect=400)      # 超过平台上限
+        self.put("/api/config", {"suspicious_price_pct_of_official": 100})
+        self.assertEqual(self.get("/api/config")["suspicious_price_pct_of_official"], 100.0)
+        self.put("/api/config", {"max_pct_off": 50})
 
     def test_config_roundtrip(self):
         """前端保存的是整份配置：GET 回来的东西必须能原样 PUT 回去。"""
         cfg = self.get("/api/config")
-        self.assertEqual(cfg["min_price_abs"], {})          # 必须是表，不是被解析后的数字
-        self.assertEqual(cfg["rival_over_pct"], 50.0)
+        self.assertEqual(cfg["model_max_pct_off"], {})      # 必须是表，不是被解析后的数字
+        self.assertIsInstance(cfg["max_pct_off"], float)
         saved = {k: v for k, v in cfg.items() if k != "has_key"}
         r = self.put("/api/config", saved)                  # 整份回写不报错
         self.assertEqual(r["rejected"], [])                 # 没有字段被拒
         after = self.get("/api/config")
-        for key in ("min_price_abs", "model_overrides", "undercut_pct", "rival_over_pct",
-                    "only_models", "no_competitor_pct_off"):
+        for key in ("model_max_pct_off", "max_pct_off", "min_price_pct_of_official",
+                    "only_models", "recheck_minutes"):
             self.assertEqual(after[key], cfg[key], key)
 
     def test_config_written_atomically(self):
-        self.put("/api/config", {"undercut_pct": 1.5})
+        self.put("/api/config", {"suspicious_price_pct_of_official": 1.5})
         on_disk = json.loads((self.tmp / "config.json").read_text(encoding="utf-8"))
-        self.assertEqual(on_disk["undercut_pct"], 1.5)
+        self.assertEqual(on_disk["suspicious_price_pct_of_official"], 1.5)
         self.assertEqual(list(self.tmp.glob("config.json.tmp*")), [])
-        self.put("/api/config", {"undercut_pct": 1.0})
+        self.put("/api/config", {"suspicious_price_pct_of_official": 1.0})
 
     def test_unknown_endpoint(self):
         self.get("/api/nope", expect=404)
@@ -296,6 +297,103 @@ class TestRun(ServerTestBase):
     def test_auto_toggle(self):
         self.assertTrue(self.post("/api/auto", {"enabled": True})["autoRun"])
         self.assertFalse(self.post("/api/auto", {"enabled": False})["autoRun"])
+
+
+class TestAccountsAndRecheck(ServerTestBase):
+    """账号管理（增删查改）+ 让平台重新检查账号。"""
+
+    ACCOUNTS = [
+        {"id": "a1", "displayName": "A1", "upstreamSlug": "cc", "enabled": True,
+         "apiKeyCheckStatus": "ok", "observedUsedPct": 0, "enabledModelCount": 2},
+        {"id": "a2", "displayName": "A2", "upstreamSlug": "cc", "enabled": True,
+         "apiKeyCheckStatus": "bad", "observedUsedPct": 100, "drainedUntil": "2026-12-01",
+         "enabledModelCount": 2},
+    ]
+
+    def setUp(self):
+        self._saved = self.console.hub
+        self.hub = FakeHub(
+            market={}, pool={"upstreams": [{"upstreamSlug": "cc", "upstreamPrefix": "cc",
+                                            "total": 2, "routable": 1}]},
+            cards=[{"id": "c1", "slug": "cc", "prefix": "cc", "models": [
+                {"id": "cc-opus", "upstreamModelId": "opus", "pricePointsIn": [[2.0, 5]],
+                 "officialIn": "5.0", "officialOut": "25.0", "enabled": True}]}],
+            asks={"cc": {"upstreamSlug": "cc", "providerCount": 2, "asks": [
+                {"upstreamCatalogModelId": "cc-opus", "upstreamModelId": "opus",
+                 "enabled": True, "askInputPerMtok": "2.0", "askOutputPerMtok": "10.0",
+                 "pctOff": 60.0, "officialInputPerMtok": "5.0",
+                 "officialOutputPerMtok": "25.0", "maxAskIn": 2.5, "maxAskOut": 12.5,
+                 "enabledProviderCount": 2, "planBlockedProviderCount": 0}]}},
+            accounts=[dict(a) for a in self.ACCOUNTS])
+        self.console.hub = self.hub
+        self.console.demo = True
+
+    def tearDown(self):
+        self.console.hub = self._saved
+
+    def test_list_accounts(self):
+        out = self.get("/api/accounts")
+        self.assertEqual(out["total"], 2)
+        first = out["accounts"][0]
+        for key in ("id", "name", "enabled", "status", "usedPct", "drained"):
+            self.assertIn(key, first)
+        self.assertFalse(first["drained"])
+        self.assertTrue(out["accounts"][1]["drained"])
+
+    def test_list_accounts_filters_by_upstream(self):
+        self.assertEqual(self.get("/api/accounts?slug=cc")["total"], 2)
+        self.assertEqual(self.get("/api/accounts?slug=zz")["total"], 0)
+
+    def test_add_accounts(self):
+        out = self.post("/api/accounts/add", {"slug": "cc", "keys": "k1\nk2\nk3"})
+        self.assertEqual(out["created"], 3)
+        self.assertEqual(self.get("/api/accounts")["total"], 5)
+
+    def test_add_requires_input(self):
+        self.post("/api/accounts/add", {"slug": "", "keys": ""}, expect=400)
+
+    def test_update_account(self):
+        self.post("/api/accounts/update", {"id": "a2", "label": "改名了", "enabled": False})
+        self.assertEqual(self.hub.updated, ("a2", "改名了", False))
+        row = next(a for a in self.get("/api/accounts")["accounts"] if a["id"] == "a2")
+        self.assertEqual(row["name"], "改名了")
+        self.assertFalse(row["enabled"])
+
+    def test_toggle_model_on_account(self):
+        out = self.post("/api/accounts/model", {"id": "a1", "modelId": "cc-opus",
+                                                "enabled": False})
+        self.assertTrue(out["ok"])
+        self.assertEqual(self.hub.model_toggle, ("a1", "cc-opus", False))
+
+    def test_delete_one_and_many(self):
+        self.post("/api/accounts/delete", {"ids": ["a2"]})
+        self.assertEqual(self.get("/api/accounts")["total"], 1)
+        self.post("/api/accounts/delete", {"ids": ["a1"]})
+        self.assertEqual(self.get("/api/accounts")["total"], 0)
+
+    def test_delete_requires_ids(self):
+        self.post("/api/accounts/delete", {"ids": []}, expect=400)
+
+    def test_delete_invalid(self):
+        out = self.post("/api/accounts/delete-invalid", {"slug": "cc"})
+        self.assertEqual(out["deleted"], 1)                     # 只有 a2 是 bad
+        self.assertEqual(self.get("/api/accounts")["total"], 1)
+
+    def test_recheck_calls_platform(self):
+        """账号更新后必须让平台重新探测，否则新额度不生效。"""
+        out = self.post("/api/recheck", {"slug": "cc", "target": "all"})
+        self.assertTrue(out["ok"])
+        self.assertEqual(self.hub.recheck_calls, 1)
+        self.assertEqual(self.hub.recheck_args[0], "cc")
+        self.assertEqual(self.hub.recheck_args[1], "all")
+        self.assertIn("recheck", self.console.state)
+
+    def test_calibrate_dry_run_does_not_write(self):
+        """校准会改价 —— 演练模式必须一个都不写。"""
+        out = self.post("/api/calibrate", {"dry": True})
+        self.assertTrue(out["ok"])
+        self.assertEqual(self.hub.writes, [])
+        self.assertIn("planned", out)
 
 
 class TestAuth(ServerTestBase):
@@ -409,12 +507,12 @@ class TestStaticAndSSE(ServerTestBase):
         th = threading.Thread(target=reader, daemon=True)
         th.start()
         time.sleep(0.4)
-        self.put("/api/config", {"undercut_pct": 0.9})
+        self.put("/api/config", {"suspicious_price_pct_of_official": 0.9})
         th.join(10)
         self.assertNotIn("error", got, got.get("error"))
         self.assertIn("data", got, "SSE 没有推送状态变化")
         self.assertGreater(got["data"]["rev"], rev)
-        self.put("/api/config", {"undercut_pct": 0.1})
+        self.put("/api/config", {"suspicious_price_pct_of_official": 0.1})
 
     def test_events_wake_on_state_change(self):
         """事件总线：没有新事件就等着，bump 之后立刻醒（不是固定 sleep 轮询）。"""
@@ -473,8 +571,8 @@ class TestDemoIsolation(unittest.TestCase):
         p = self._cfg()
         before = p.read_bytes()
         c = srv.Console(p, demo=True, persist=False)
-        c.update_cfg({"undercut_pct": 0.7})
-        self.assertEqual(c.cfg["undercut_pct"], 0.7)          # 内存里生效
+        c.update_cfg({"suspicious_price_pct_of_official": 0.7})
+        self.assertEqual(c.cfg["suspicious_price_pct_of_official"], 0.7)   # 内存里生效
         self.assertEqual(p.read_bytes(), before, "DEMO 模式把真实 config.json 覆盖了")
 
     def test_demo_does_not_write_state(self):

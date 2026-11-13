@@ -23,19 +23,25 @@ interface Props {
   dryRun: boolean
   onClose: () => void
   onSubmit: (pctOff: number, force: boolean) => Promise<void>
+  /** 这个模型当前生效的最高出价（全局值或单模型覆盖后的结果） */
+  maxPctOff?: number
+  /** 保存这个模型的最高出价（写进 config.model_max_pct_off） */
+  onSaveMax?: (model: string, value: number) => Promise<void>
 }
 
-export function PriceDialog({ row, dryRun, onClose, onSubmit }: Props) {
+export function PriceDialog({ row, dryRun, onClose, onSubmit, maxPctOff, onSaveMax }: Props) {
   const [pct, setPct] = useState(90)
   const [force, setForce] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [cap, setCap] = useState(98)
 
   useEffect(() => {
     if (row) {
       setPct(row.targetPctOff ?? row.myPctOff ?? 90)
       setForce(false)
+      setCap(maxPctOff ?? 98)
     }
-  }, [row])
+  }, [row, maxPctOff])
 
   if (!row) return null
   const price = priceOf(row.official, pct) ?? 0
@@ -117,6 +123,41 @@ export function PriceDialog({ row, dryRun, onClose, onSubmit }: Props) {
             </div>
           )}
         </div>
+
+        {onSaveMax && (
+          <label className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 p-3 text-xs">
+            <span className="min-w-[200px] flex-1">
+              这个模型的<b>最高出价</b>（折扣上限）
+              <span className="block text-[11px] text-muted-foreground">
+                有的模型本来就该打到 99.9，全局一刀切会把它卡死卖不出去
+              </span>
+            </span>
+            <input
+              type="number"
+              min={50}
+              max={99.9}
+              step={0.1}
+              value={cap}
+              onChange={(e) => setCap(Number(e.target.value))}
+              className="tabular w-24 rounded-md border bg-background px-2 py-1 text-right text-xs"
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={saving}
+              onClick={async () => {
+                setSaving(true)
+                try {
+                  await onSaveMax(row.model, Number(cap.toFixed(1)))
+                } finally {
+                  setSaving(false)
+                }
+              }}
+            >
+              保存上限
+            </Button>
+          </label>
+        )}
 
         {dryRun && (
           <label className="flex items-center justify-between rounded-lg border bg-muted/40 p-3 text-xs">

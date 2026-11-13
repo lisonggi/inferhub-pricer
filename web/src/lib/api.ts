@@ -62,28 +62,92 @@ export const api = {
       method: "POST",
       body: JSON.stringify(p),
     }),
+
+  // ---- 供给实测（双向差分，会短暂改价）----
+  calibrate: (opts: { live?: boolean; dry?: boolean } = {}) =>
+    req<CalibrateResult>("/api/calibrate", { method: "POST", body: JSON.stringify(opts) }),
+
+  // ---- 让平台重新检查账号（账号/额度更新后必须做，否则不生效）----
+  recheck: (p: { slug?: string; target?: string } = {}) =>
+    req<RecheckResult>("/api/recheck", { method: "POST", body: JSON.stringify(p) }),
+
+  // ---- 账号管理 ----
+  accounts: (slug = "") =>
+    req<AccountList>(`/api/accounts${slug ? `?slug=${encodeURIComponent(slug)}` : ""}`),
+  accountAdd: (p: { slug: string; keys: string; labelPrefix?: string }) =>
+    req<{ created: number; failed: number }>("/api/accounts/add", {
+      method: "POST",
+      body: JSON.stringify(p),
+    }),
+  accountUpdate: (p: { id: string; label?: string; enabled?: boolean }) =>
+    req<{ ok?: boolean }>("/api/accounts/update", { method: "POST", body: JSON.stringify(p) }),
+  accountModel: (p: { id: string; modelId: string; enabled: boolean }) =>
+    req<{ ok?: boolean }>("/api/accounts/model", { method: "POST", body: JSON.stringify(p) }),
+  accountDelete: (ids: string[]) =>
+    req<{ ok?: boolean; deleted?: number }>("/api/accounts/delete", {
+      method: "POST",
+      body: JSON.stringify({ ids }),
+    }),
+  accountDeleteInvalid: (slug: string) =>
+    req<{ deleted: number }>("/api/accounts/delete-invalid", {
+      method: "POST",
+      body: JSON.stringify({ slug }),
+    }),
+}
+
+export interface ProviderAccount {
+  id: string
+  name: string
+  upstreamSlug: string
+  enabled: boolean
+  status: string | null
+  usedPct: number | null
+  window: string | null
+  drainedUntil: string | null
+  cooldownUntil: string | null
+  modelCount: number | null
+  earnings: string | null
+  drained: boolean
+}
+
+export interface AccountList {
+  accounts: ProviderAccount[]
+  total: number
+}
+
+export interface RecheckResult {
+  ok: boolean
+  slug?: string
+  batches?: number
+  probed?: number
+  recovered?: number
+  error?: string
+}
+
+export interface CalibrateResult {
+  ok: boolean
+  live: boolean
+  planned?: Record<string, { from: number; to: number }>
+  models?: Record<string, { k: number | null; old: number | null; new: number | null; agree: boolean }>
+  agreed?: string
+  restored?: string
+  error?: string
 }
 
 /** 决策原因码 -> 中文说明（与 inferhub_pricer.decide.Reason 一一对应） */
 export const REASON_LABEL: Record<string, string> = {
-  no_competition_raise: "无竞品 · 按设定价",
-  no_competition_enter: "无竞品 · 上架",
-  hold_no_competition: "无竞品 · 不动",
-  already_cheapest_raise: "已最便宜 · 涨价",
-  match_rival_balanced: "数量差不多 · 同价",
-  undercut_rival_heavy: "对手明显更多 · 让一格",
-  enter_market_match_floor: "新上架 · 同价",
-  hold_suspicious_floor: "疑似砸价 · 不跟",
-  hold_low_quota_no_undercut: "额度不足 · 不让价",
-  hold_no_model_capacity: "本模型没挂出去 · 不追价",
-  park_no_supply: "没挂出去 · 停在最低价下一格",
-  probe_slot: "校准我的账号数 · 下探一格",
-  hold_within_deadband: "价差太小 · 不动",
-  hold_at_threshold: "已达折扣上限 · 不能更便宜",
-  hold_cooldown: "冷却中 · 待下发",
-  hold_write_cap: "本轮额度满 · 顺延",
+  undercut: "对手更多 · 压一格",
+  match: "对手不多 · 同价",
+  raise: "我已最便宜 · 涨价",
   hold_no_change: "无需调整",
-  hold_step_too_small: "走不动一格",
+  hold_at_threshold: "最高出价挡住 · 不能让",
+  hold_cooldown: "冷却中 · 待下发",
+  hold_write_cap: "本轮预算满 · 顺延",
+  hold_no_competition: "没有对手 · 不动",
+  hold_suspicious_floor: "疑似砸价 · 不跟",
+  hold_no_supply: "本模型没挂出去 · 不追价",
+  park_no_supply: "没挂出去 · 停在最低价下一格",
+  hold_no_calibration: "账号数还没量出来 · 先不涨",
   skip_not_listed: "未上架",
   skip_no_official_price: "缺官方价",
 }
@@ -99,10 +163,9 @@ export function reasonTone(
   if (reason.startsWith("hold_suspicious")) return "destructive"
   if (capped || reason === "hold_at_threshold") return "warning"
   if (reason === "hold_cooldown" || reason === "hold_write_cap" ||
-      reason === "hold_no_model_capacity" || reason === "park_no_supply") return "warning"
-  if (reason.startsWith("undercut") || reason === "already_cheapest_raise" ||
-      reason === "probe_slot" ||
-      reason.startsWith("no_competition")) return "default"
+      reason === "hold_no_supply" || reason === "hold_no_calibration" ||
+      reason === "park_no_supply") return "warning"
+  if (reason === "undercut" || reason === "raise" || reason === "match") return "default"
   if (reason === "match_rival_balanced" || reason === "enter_market_match_floor") return "success"
   return "secondary"
 }
