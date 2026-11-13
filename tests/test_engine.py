@@ -129,8 +129,8 @@ class TestCycle(unittest.TestCase):
         self.assertEqual(r.my_units, 3)                        # min(簿里 30, 能接单 3)
         self.assertEqual(r.my_units_total, 20)                 # upstream 账号总数（仅展示）
         self.assertEqual(r.routable, 3)
-        # 还没校准 -> 至少要留 1 家（可能是别人），绝不能把整档剔光
-        self.assertEqual(r.rival_units, 29)
+        # 还没校准 -> 用「能接单账号数」当剔除上界（3 家），剩下的才是对手
+        self.assertEqual(r.rival_units, 27)
 
     def test_swap_delta_measures_my_units(self):
         """改一次价 -> 拿"改前簿/改后簿"做双向差分 -> 精确量出我在这个模型有几家。
@@ -322,7 +322,7 @@ class TestCycle(unittest.TestCase):
         r = report.rows[0]
         self.assertEqual(r.my_units_source, "sold")
         self.assertEqual(r.my_units, 13)                       # min(214, 能接单 13)
-        self.assertEqual(r.rival_units, 213)                   # 214 - 我 1（未校准只剔 1）
+        self.assertEqual(r.rival_units, 201)                   # 214 - 能接单 13（未实测时按上界剔）
 
     def test_only_me_means_no_competition(self):
         """整档都是我自己的账号（已校准）-> 没有对手 -> 不动（不能自己跟自己竞价）。"""
@@ -701,7 +701,7 @@ class TestSupply(unittest.TestCase):
         r = report.rows[0]
         self.assertTrue(r.my_units > 0)
         self.assertEqual(r.my_units_source, "estimate")     # 簿里有我，只是最近没成交
-        self.assertGreaterEqual(r.rival_units, 49)          # 我自己的账号已剔除
+        self.assertEqual(r.rival_units, 43)                  # 50 - 能接单 7（我自己的账号已剔除）
 
     def test_unlisted_means_zero_supply(self):
         """我比公开最低价还便宜，撮合簿里却没有我这一档 -> 平台没挂我的单 = 我没有供给。

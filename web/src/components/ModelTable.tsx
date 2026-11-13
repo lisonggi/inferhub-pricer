@@ -1,5 +1,14 @@
-import { useMemo, useState } from "react"
-import { Loader2, PencilLine, Play, Search } from "lucide-react"
+import { Fragment, useMemo, useState } from "react"
+import {
+  ChevronDown,
+  ChevronRight,
+  Loader2,
+  PencilLine,
+  Play,
+  Search,
+  SlidersHorizontal,
+  Trash2,
+} from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -17,6 +26,12 @@ interface Props {
   dryRun: boolean
   onRun: () => void
   onPick: (row: Row) => void
+  /** 当前的单模型独立上限表（config.model_max_pct_off） */
+  modelCaps?: Record<string, number>
+  /** 批量把一批模型的最高出价设成同一个值 */
+  onSetCaps?: (models: string[], value: number) => Promise<void>
+  /** 清除独立上限：给模型名只清这些，不给就一键清掉全部 */
+  onClearCaps?: (models: string[]) => Promise<void>
 }
 
 /** 折扣是主角：大字显示百分比，价格缩成一行小字。 */
@@ -33,7 +48,9 @@ function Off({
 }) {
   return (
     <div className="flex flex-col items-end leading-tight">
-      <span className={`tabular ${strong ? "text-sm font-semibold" : "text-xs"} ${tone ?? ""}`}>{fmtPct(pct)}</span>
+      <span className={`tabular ${strong ? "text-sm font-semibold" : "text-xs"} ${tone ?? ""}`}>
+        {fmtPct(pct)}
+      </span>
       {price !== undefined && (
         <span className="tabular text-[10px] text-muted-foreground">${fmtPrice(price)}</span>
       )}
@@ -41,54 +58,59 @@ function Off({
   )
 }
 
-/** 我的有效供给这一格的说明：数 + 判据（撮合簿里我这一档 / 最近有没有成交）。 */
-function supplyTitle(r: Row): string {
-  const book =
-    r.myUnitsSource === "no-book"
-      ? `我 0 家：我的价已经比公开最低价还便宜，但撮合簿里连我这一档都没有` +
-        `（连续 ${r.unlistedRounds ?? 0} 轮）→ 平台没把我的卖单挂出去，` +
-        `这个模型我没有能接单的账号（不是价格问题）。因此不追价，只停在最低价下方一格；` +
-        `额度刷新 / 新增账号后会自动恢复比价。`
-      : r.myUnitsSource === "measured"
-        ? `我 ${r.myUnits ?? "—"} 家：双向差分实测（我改一次价，旧档少了几家 = 新档多了几家，` +
-          `两条等式相等才采信）→ 这是最准的口径，平台没有按模型的供给字段`
-        : r.myUnitsSource === "sold"
-          ? `我 ${r.myUnits ?? "—"} 家：最近成交过` +
-            `（${r.lastSaleAgo == null ? "刚刚" : `${Math.max(1, Math.round((r.lastSaleAgo ?? 0) / 60))} 分钟前`}，` +
-            `最近共 ${r.farmSales ?? 0} 笔）→ 供给有效（但成交不能证明"有几家"，所以数字取 min(该档家数, 能接单数)）`
-          : `我 ${r.myUnits ?? "—"} 家：按能接单账号估算；撮合簿里我这一档一共 ${(r.rivalUnits ?? 0) + (r.myUnits ?? 0)} 家` +
-            `（含我的账号）—— 还没量出来，所以只敢剔掉自己 1 家，绝不把整档当成我的`
-  const signals = [
-    r.capacityFull ? "产能吃满（有号被抽干 / 额度见底）→ 该涨价" : "",
-    r.util != null ? `产能利用率 ${Math.round(r.util * 100)}%` : "",
-    r.share != null ? `份额 ${Math.round(r.share * 100)}%` : "",
-    r.follow != null ? `对手跟降倾向 ${Math.round(r.follow * 100)}%` : "",
-    r.salesRate != null ? `成交速率 ${r.salesRate.toFixed(2)} 笔/分钟` : "",
-    r.trial ? "有降价试次正在观察" : "",
-  ].filter(Boolean).join("；")
-  return `${book}。${signals ? `在线统计：${signals}。` : ""}参考：upstream 级 ${r.myModelEnabled ?? "—"} 个账号启用、` +
-    `当前能接单 ${r.routable ?? "—"} 个、共 ${r.myUnitsTotal ?? "—"} 个账号` +
-    `（enabledProviderCount 是 upstream 级口径，21 个模型都一样，不能按模型用）`
-}
-
-/** 我的折扣 - 对手折扣：正 = 我便宜几格，负 = 我贵几格。 */
-function Gap({ mine, rival }: { mine: number | null; rival: number | null }) {
-  if (mine === null || rival === null) return <span className="text-muted-foreground">—</span>
-  const d = mine - rival
-  if (Math.abs(d) < 0.05) {
-    return <span className="tabular text-xs text-muted-foreground">同价</span>
-  }
-  const cheaper = d > 0
+/** 只在这里才展示"次要信息"：默认折叠，需要时再点开。 */
+function Details({ r }: { r: Row }) {
+  const items: [string, string][] = [
+    ["官方价", `$${fmtPrice(r.official, 4)}`],
+    ["最低挂单(含散户)", `${fmtPct(r.floorPctOff)} · $${fmtPrice(r.floor)}`],
+    ["市场主力价", `${fmtPct(r.refPctOff)} · $${fmtPrice(r.refPrice)}（${r.refUnits ?? "—"} 家）`],
+    ["零星更便宜", `${r.thinUnits ?? 0} 家（跟价机器人/僵尸挂单，不算市场）`],
+    ["次低价", `${fmtPct(r.secondPctOff)} · $${fmtPrice(r.second)}`],
+    ["最近成交", r.lastSaleAgo == null ? "最近没有" : `${Math.round(r.lastSaleAgo / 60)} 分钟前`],
+    ["我的成交", `${r.farmSales ?? 0} 笔 / 30 分钟`],
+    ["总供给", `${r.supply ?? "—"} 家（全部档位对手）`],
+    ["产能", r.capacityFull ? "吃满（该涨价）" : r.util == null ? "—" : `${Math.round(r.util * 100)}%`],
+    ["份额", r.share == null ? "—" : `${(r.share * 100).toFixed(1)}%`],
+    ["对手跟降", r.follow == null ? "—" : `${Math.round(r.follow * 100)}%`],
+    ["成交速率", r.salesRate == null ? "—" : `${r.salesRate.toFixed(2)} 笔/分钟`],
+    ["供给判据", r.myUnitsSource ?? "—"],
+    ["我的账号", `能接单 ${r.routable ?? "—"} / 共 ${r.myUnitsTotal ?? "—"}`],
+  ]
   return (
-    <span className={`tabular text-xs font-medium ${cheaper ? "text-success" : "text-warning"}`}>
-      {cheaper ? "便宜" : "贵"} {Math.abs(d).toFixed(1)}pp
-    </span>
+    <div className="space-y-1.5 px-3 py-2">
+      <div className="flex flex-wrap gap-x-5 gap-y-1">
+        {items.map(([k, v]) => (
+          <span key={k} className="text-[11px] text-muted-foreground">
+            {k}：<span className="text-foreground">{v}</span>
+          </span>
+        ))}
+      </div>
+      {r.note && (
+        <div className="rounded-md bg-muted/40 p-2 text-[11px] leading-relaxed text-muted-foreground">
+          {r.note}
+        </div>
+      )}
+    </div>
   )
 }
 
-export function ModelTable({ snap, busy, dryRun, onRun, onPick }: Props) {
+export function ModelTable({
+  snap,
+  busy,
+  dryRun,
+  onRun,
+  onPick,
+  modelCaps,
+  onSetCaps,
+  onClearCaps,
+}: Props) {
   const [q, setQ] = useState("")
   const [onlyChanges, setOnlyChanges] = useState(false)
+  const [picked, setPicked] = useState<Set<string>>(new Set())
+  const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  const [capValue, setCapValue] = useState("99.9")
+  const [savingCap, setSavingCap] = useState(false)
+  const running = busy
 
   const rows = useMemo(() => {
     let list = snap?.rows ?? []
@@ -102,173 +124,326 @@ export function ModelTable({ snap, busy, dryRun, onRun, onPick }: Props) {
     )
   }, [snap, q, onlyChanges])
 
+  const capCount = Object.keys(modelCaps ?? {}).length
+  const toggle = (model: string) =>
+    setPicked((prev) => {
+      const next = new Set(prev)
+      if (next.has(model)) next.delete(model)
+      else next.add(model)
+      return next
+    })
+  const toggleOpen = (model: string) =>
+    setExpanded((prev) => {
+      const next = new Set(prev)
+      if (next.has(model)) next.delete(model)
+      else next.add(model)
+      return next
+    })
+
+  const runCap = async (fn: () => Promise<void>) => {
+    setSavingCap(true)
+    try {
+      await fn()
+    } finally {
+      setSavingCap(false)
+    }
+  }
+
   return (
     <Card>
-      <CardHeader className="flex-row items-center justify-between space-y-0 gap-3">
-        <div>
-          <CardTitle className="text-sm">
-            我的挂单 vs 市场最低价
-            {snap?.partial && (
-              <Badge variant="secondary" className="ml-2 px-1.5 py-0 text-[10px]">
-                更新中 {snap.rows.length} 个
-              </Badge>
-            )}
-          </CardTitle>
-          <CardDescription className="text-xs">
-            全部用<b>折扣（pctOff）</b>看：数值越大越便宜。例如对手 95.1%、我 95.2%，就是“我比他便宜 0.1pp”。
-            「对手 / 我」= 最低价那一档的<b>对手家数</b> ÷ <b>我的有效供给</b>（你自己的账号已剔除，
-            且只算这个模型上真能卖的账号）。数量差不多就同价，对手明显更多才让一格。
-          </CardDescription>
-        </div>
-        <div className="flex items-center gap-2">
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-2 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
-            <Input
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder="搜索模型，如 cbcn/"
-              className="h-8 w-44 pl-7 text-xs"
-            />
+      <CardHeader className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <CardTitle className="text-sm">
+              我的挂单 vs 市场最低价
+              {snap?.partial && (
+                <Badge variant="secondary" className="ml-2 px-1.5 py-0 text-[10px]">
+                  更新中 {snap.rows.length} 个
+                </Badge>
+              )}
+            </CardTitle>
+            <CardDescription className="text-xs">
+              <b>折扣越大越便宜</b>。对手 95.1% / 我 95.2% = 我比他便宜 0.1pp。
+              「对手 / 我」是同一档的<b>对手家数</b> vs <b>我的有效供给</b>（我自己的号已剔除）。
+              点行尾的箭头看细节。
+              {snap?.ts ? (
+                <span className="ml-1 text-muted-foreground">
+                  · 更新于 {new Date(snap.ts * 1000).toLocaleTimeString()}
+                  {running ? "（刷新中）" : "（自动刷新）"}
+                </span>
+              ) : null}
+            </CardDescription>
           </div>
-          <label className="flex items-center gap-1.5 whitespace-nowrap text-[11px] text-muted-foreground">
-            只看需调整
-            <Switch checked={onlyChanges} onCheckedChange={setOnlyChanges} />
-          </label>
-          <Button size="sm" variant="outline" onClick={onRun} disabled={busy}>
-            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-            {dryRun ? "演练" : "运行"}
-          </Button>
+          <div className="flex items-center gap-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+              <Input
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder="搜索模型"
+                className="h-8 w-40 pl-7 text-xs"
+              />
+            </div>
+            <label className="flex items-center gap-1.5 whitespace-nowrap text-[11px] text-muted-foreground">
+              只看需调整
+              <Switch checked={onlyChanges} onCheckedChange={setOnlyChanges} />
+            </label>
+            <Button size="sm" variant="outline" onClick={onRun} disabled={busy}>
+              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+              {dryRun ? "演练" : "运行"}
+            </Button>
+          </div>
+        </div>
+
+        {/* 独立上限：批量设置 + 一键清除 */}
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2">
+          <SlidersHorizontal className="h-3.5 w-3.5 text-muted-foreground" />
+          <span className="text-xs">
+            <b>最高出价</b>（折扣上限）：
+            <span className="text-muted-foreground">
+              {capCount === 0
+                ? "全部用全局值"
+                : `${capCount} 个模型单独设了（其余用全局值）`}
+            </span>
+          </span>
+          {capCount > 0 && (
+            <span
+              className="max-w-[320px] truncate text-[10px] text-muted-foreground"
+              title={Object.entries(modelCaps ?? {})
+                .map(([m, v]) => `${m} → ${v}%`)
+                .join("\n")}
+            >
+              {Object.entries(modelCaps ?? {})
+                .map(([m, v]) => `${m.replace(/^.*\//, "")} ${v}%`)
+                .join("、")}
+            </span>
+          )}
+          <span className="ml-auto flex items-center gap-1.5">
+            <span className="text-[11px] text-muted-foreground">
+              {picked.size > 0 ? `已选 ${picked.size} 个 →` : "对选中项"}
+            </span>
+            <Input
+              value={capValue}
+              onChange={(e) => setCapValue(e.target.value)}
+              className="tabular h-8 w-20 text-right text-xs"
+              inputMode="decimal"
+            />
+            <span className="text-[11px] text-muted-foreground">%</span>
+            <Button
+              size="sm"
+              disabled={savingCap || picked.size === 0 || !onSetCaps}
+              onClick={() =>
+                void runCap(async () => {
+                  await onSetCaps?.([...picked], Number(capValue))
+                  setPicked(new Set())
+                })
+              }
+            >
+              批量设置
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={savingCap || picked.size === 0 || !onClearCaps}
+              onClick={() => void runCap(async () => {
+                await onClearCaps?.([...picked])
+                setPicked(new Set())
+              })}
+            >
+              清除选中
+            </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              disabled={savingCap || capCount === 0 || !onClearCaps}
+              title="把所有单模型的单独上限全部清掉，回落为全局值"
+              onClick={() => void runCap(async () => onClearCaps?.([]))}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              一键清除全部
+            </Button>
+          </span>
         </div>
       </CardHeader>
+
       <CardContent className="p-0">
         <div className="overflow-x-auto">
           <Table>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead className="min-w-[200px]">模型</TableHead>
-                <TableHead className="text-right">对手（最低价）</TableHead>
-                <TableHead className="text-right">我的出价</TableHead>
-                <TableHead className="text-right">差额</TableHead>
-                <TableHead className="text-center">对手 / 我（供给）</TableHead>
-                <TableHead className="text-center">总供给</TableHead>
-                <TableHead className="text-right">次低</TableHead>
-                <TableHead className="text-right">最近成交</TableHead>
+                <TableHead className="w-8" />
+                <TableHead className="min-w-[180px]">模型</TableHead>
+                <TableHead className="text-right">我的折扣</TableHead>
+                <TableHead className="text-right">市场主力价</TableHead>
+                <TableHead className="text-center">对手 / 我</TableHead>
+                <TableHead className="text-center">上限</TableHead>
                 <TableHead>决策</TableHead>
-                <TableHead className="text-right">目标折扣</TableHead>
-                <TableHead className="w-[56px]" />
+                <TableHead className="text-right">目标</TableHead>
+                <TableHead className="w-[72px]" />
               </TableRow>
             </TableHeader>
             <TableBody>
               {rows.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={11} className="py-10 text-center text-xs text-muted-foreground">
-                    {snap?.ts ? "没有匹配的模型" : "还没有数据，点右上角「跑一轮」抓取一次市场报价"}
+                  <TableCell colSpan={9} className="py-10 text-center text-xs text-muted-foreground">
+                    {snap?.ts ? "没有匹配的模型" : "还没有数据，点右上角「运行」抓取一次市场报价"}
                   </TableCell>
                 </TableRow>
               )}
               {rows.map((r) => {
                 const best = r.myPrice !== null && r.floor !== null && r.myPrice <= r.floor * 1.0005
                 const beaten = r.myPrice !== null && r.floor !== null && r.myPrice > r.floor * 1.0005
+                const isSel = picked.has(r.model)
+                const open = expanded.has(r.model)
+                const perModel = r.maxPctOffSource === "model"
                 return (
-                  <TableRow key={r.model} className={r.action === "set" ? "bg-primary/[0.04]" : undefined}>
-                    <TableCell className="font-mono text-xs">
-                      <div className="flex items-center gap-1.5">
-                        {r.model}
-                        {best && <Badge variant="success" className="px-1 py-0 text-[10px]">最低</Badge>}
-                        {beaten && <Badge variant="warning" className="px-1 py-0 text-[10px]">被压价</Badge>}
-                      </div>
-                      <div className="tabular text-[10px] text-muted-foreground">
-                        官方 ${fmtPrice(r.official, 4)}
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Off pct={r.floorPctOff} price={r.floor} strong />
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Off pct={r.myPctOff} price={r.myPrice} strong />
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Gap mine={r.myPctOff} rival={r.floorPctOff} />
-                    </TableCell>
-                    <TableCell className="text-center">
-                      <div className="flex flex-col items-center leading-tight">
+                  <Fragment key={r.model}>
+                    <TableRow
+                      className={
+                        r.action === "set"
+                          ? "bg-primary/[0.04]"
+                          : isSel
+                            ? "bg-accent/40"
+                            : undefined
+                      }
+                    >
+                      <TableCell>
+                        <input
+                          type="checkbox"
+                          checked={isSel}
+                          onChange={() => toggle(r.model)}
+                          aria-label={`选择 ${r.model}`}
+                        />
+                      </TableCell>
+                      <TableCell className="font-mono text-xs">
+                        <div className="flex items-center gap-1.5">
+                          {r.model}
+                          {best && (
+                            <Badge variant="success" className="px-1 py-0 text-[10px]">
+                              最低
+                            </Badge>
+                          )}
+                          {beaten && (
+                            <Badge variant="warning" className="px-1 py-0 text-[10px]">
+                              被压价
+                            </Badge>
+                          )}
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Off pct={r.myPctOff} price={r.myPrice} strong />
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <div
+                          className="flex flex-col items-end leading-tight"
+                          title={
+                            (r.thinUnits ?? 0) > 0
+                              ? `主力档 ${r.refUnits ?? "—"} 家；另有 ${r.thinUnits} 家零星挂单更便宜（不作为定价参照）`
+                              : `主力档 ${r.refUnits ?? "—"} 家`
+                          }
+                        >
+                          <Off pct={r.refPctOff ?? r.floorPctOff} price={r.refPrice ?? r.floor} />
+                          {(r.thinUnits ?? 0) > 0 && (
+                            <span className="text-[10px] text-muted-foreground">
+                              +{r.thinUnits} 家散户更便宜
+                            </span>
+                          )}
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-center">
                         <span className="tabular text-xs">
                           <span
                             className={r.rivalHeavy ? "font-semibold text-warning" : "text-muted-foreground"}
-                            title={`最低价那一档有 ${r.rivalUnits ?? "—"} 家「对手」在卖（你自己的账号已经剔除了）`}
+                            title={`同一档有 ${r.rivalUnits ?? "—"} 个对手在卖（我自己的号已剔除）`}
                           >
                             {r.rivalUnits ?? "—"}
                           </span>
                           <span className="text-muted-foreground/50"> / </span>
-                          <span
-                            className="text-primary"
-                            title={supplyTitle(r)}
-                          >
-                            {r.myUnitsSource === "no-book" ? "0（没挂出去）" : (r.myUnits ?? "—")}
+                          <span className="text-primary" title={r.myUnitsSource ?? ""}>
+                            {r.myUnitsSource === "no-book" ? "0" : (r.myUnits ?? "—")}
                           </span>
                         </span>
-                        <span className="tabular text-[10px] text-muted-foreground">
-                          {r.rivalOver != null ? `${r.rivalOver.toFixed(2)}×` : "—"}
-                          {r.rivalHeavy ? " 让价" : " 同价"}
-                        </span>
-                      </div>
-                    </TableCell>
-                    <TableCell className="tabular text-center text-xs text-muted-foreground">
-                      {r.supply ?? "—"}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Off pct={r.secondPctOff} price={r.second} />
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Off pct={r.lastRatePctOff} price={r.lastRate} />
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex flex-col gap-0.5">
-                        <Badge variant={reasonTone(r.reason, r.capped)} className="w-fit">
-                          {reasonLabel(r.reason)}
-                        </Badge>
-                        {r.note && (
+                      </TableCell>
+                      <TableCell className="text-center">
+                        <button
+                          className="inline-flex flex-col items-center leading-tight hover:underline"
+                          title={
+                            perModel
+                              ? "这个模型单独设了上限（点开可改）"
+                              : "用的是全局上限（点开可单独设）"
+                          }
+                          onClick={() => onPick(r)}
+                        >
                           <span
-                            className="max-w-[220px] truncate text-[10px] text-muted-foreground"
-                            title={r.note}
+                            className={`tabular text-xs ${perModel ? "font-semibold text-primary" : "text-muted-foreground"}`}
                           >
-                            {r.note}
+                            {r.maxPctOff == null ? "—" : `${fmtPct(r.maxPctOff)}`}
                           </span>
-                        )}
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-right">
-                      {r.targetPctOff !== null ? (
-                        <div className="flex flex-col items-end leading-tight">
-                          <span className="tabular text-sm font-semibold">{fmtPct(r.targetPctOff)}</span>
-                          <span className="tabular text-[10px] text-muted-foreground">
-                            ${fmtPrice(r.targetPrice)}
-                            {r.deltaPp ? ` · ${r.deltaPp > 0 ? "+" : ""}${r.deltaPp}pp` : ""}
+                          <span className="text-[10px] text-muted-foreground">
+                            {perModel ? "单模型" : "全局"}
                           </span>
-                          {r.written ? (
-                            <span className="text-[10px] text-success" title="已经下发到平台，回读会再校验一次">
-                              已下发
-                              {r.prevPctOff != null ? `（${fmtPct(r.prevPctOff)} → ${fmtPct(r.targetPctOff)}）` : ""}
+                        </button>
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex flex-col gap-0.5">
+                          <Badge variant={reasonTone(r.reason, r.capped)} className="w-fit">
+                            {reasonLabel(r.reason)}
+                          </Badge>
+                          {r.written && (
+                            <span className="text-[10px] text-success">
+                              已下发{r.prevPctOff != null ? `（${fmtPct(r.prevPctOff)} → ${fmtPct(r.targetPctOff)}）` : ""}
                             </span>
-                          ) : r.capped ? (
-                            <span
-                              className="text-[10px] text-warning"
-                              title="你的 max_pct_off / 底价挡住了：想再便宜就得放宽阈值"
-                            >
-                              阈值挡住
-                            </span>
-                          ) : null}
+                          )}
                         </div>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => onPick(r)}>
-                        <PencilLine className="h-3.5 w-3.5" />
-                      </Button>
-                    </TableCell>
-                  </TableRow>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {r.targetPctOff !== null ? (
+                          <div className="flex flex-col items-end leading-tight">
+                            <span className="tabular text-sm font-semibold">{fmtPct(r.targetPctOff)}</span>
+                            <span className="tabular text-[10px] text-muted-foreground">
+                              ${fmtPrice(r.targetPrice)}
+                              {r.deltaPp ? ` · ${r.deltaPp > 0 ? "+" : ""}${r.deltaPp}pp` : ""}
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <div className="flex items-center justify-end gap-1">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 w-7 p-0"
+                            title="看细节"
+                            onClick={() => toggleOpen(r.model)}
+                          >
+                            {open ? (
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5" />
+                            )}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 w-7 p-0"
+                            title="改折扣 / 改这个模型的上限"
+                            onClick={() => onPick(r)}
+                          >
+                            <PencilLine className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                    {open && (
+                      <TableRow className="hover:bg-transparent">
+                        <TableCell colSpan={9} className="p-0">
+                          <Details r={r} />
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </Fragment>
                 )
               })}
             </TableBody>

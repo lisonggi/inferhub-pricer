@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Optional, Tuple
@@ -26,6 +27,12 @@ SWAP_TTL = 8 * 60             # 一次改价的观测最多留这么久
 SLOT_TTL = 45 * 60            # 实测值多久内算"新鲜"（超过只标记陈旧，继续用）
 SLOT_MAX_TTL = 6 * 3600       # 超过这么久直接丢弃（额度会变）
 SLOT_ZERO_STRIKES = 3         # k=0 与"簿没刷新"表现相同 -> 连续这么多次才敢认 0
+
+# ---- 「市场主力价」的判据（内部常数，不是用户设置）------------------------
+# 一个价位要算"有分量"，得同时满足：至少 THIN_MIN_UNITS 家，且不少于对手总数的 THIN_SHARE
+# 低于这个量的档位视为零星挂单（跟价机器人、僵尸挂单），不作为定价参照。
+THIN_MIN_UNITS = 3
+THIN_SHARE = 0.01
 
 
 def f(value) -> Optional[float]:
@@ -122,6 +129,28 @@ def resolve_supply(slot_rec, swap, book, routable: Optional[int]) -> dict:
     }
 
 
+def market_reference(units, min_units: int = THIN_MIN_UNITS,
+                     share: float = THIN_SHARE):
+    """从「对手阶梯」里找出**市场主力价**：跳过零星小档，取第一个够分量的价位。
+
+    返回 (ref_price, ref_units, thin_units)：
+        ref_price   主力价（价低者在前；全都很零星时退回最便宜那一档）
+        ref_units   主力那一档的家数
+        thin_units  比主力价更便宜、但只是零星几家的卖家总数（给用户解释用）
+    """
+    tiers = [(float(p), int(c)) for p, c in (units or ()) if p and (c or 0) > 0]
+    if not tiers:
+        return None, 0, 0
+    total = sum(c for _, c in tiers)
+    need = max(int(min_units), int(math.ceil(total * float(share))))
+    thin = 0
+    for price, cnt in tiers:
+        if cnt >= need:
+            return price, cnt, thin
+        thin += cnt
+    return tiers[0][0], tiers[0][1], 0          # 全都零星：退回最便宜那一档
+
+
 # ---------------------------------------------------------------------------
 # 事实
 # ---------------------------------------------------------------------------
@@ -140,7 +169,10 @@ class ModelFacts:
     tier_units: int = 0                    # 我这个价位一共几家（含对手）
     rivals_same_price: int = 0             # 和我同价的对手 = tier_units − my_units
     # 竞品阶梯（已剔除我，升序）
-    floor: Optional[float] = None
+    floor: Optional[float] = None          # 最便宜的挂单价（可能是零星散单）
+    ref_price: Optional[float] = None      # 市场主力价（跳过零星小档后的参照价）
+    ref_units: int = 0                     # 主力那一档有几家
+    thin_units: int = 0                    # 比主力价更便宜、但只有零星几家的卖家数
     second: Optional[float] = None
     rival_units: int = 0                   # 最低价那一档的对手数
     deeper_supply: int = 0                 # 全部档位的对手总数
@@ -222,9 +254,18 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
         sup["k"] = k
 
     # 剔除自己：删掉"我这么多"家，剩下的才是真对手。
-    # 还没实测出来时只敢删 1 家 —— 删整档会把别人一起删掉，然后误判"我最便宜"去涨价。
-    remove = min(tier, max(0, int(k))) if k is not None else min(tier, 1)
+    # 已经实测出 k 就精确剔除；还没量出来时用「能接单账号数」当上界：
+    #   少剔 -> 我自己那一档看起来"很有分量" -> 参照价=我自己的价 -> 永远不动（不会自我纠正）
+    #   多剔 -> 参照价上移到真实市场 -> 抬价 -> 抬完用成交验证，掉了自动撤回（可自愈）
+    # 所以不确定时选"多剔"这个方向。
+    if k is not None:
+        remove = min(tier, max(0, int(k)))
+    elif routable:
+        remove = min(tier, max(1, int(routable)))
+    else:
+        remove = min(tier, 1)
     ladder = build_ladder(card_model, my_ask, remove, side="in")
+    ref_price, ref_units, thin_units = market_reference(ladder.units)
 
     # 我的成交 / 额度
     window = float((sales or {}).get("window") or 1800.0)
@@ -257,6 +298,7 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
         tier_units=tier,
         rivals_same_price=max(0, tier - (units or 0)),
         floor=ladder.floor,
+        ref_price=ref_price, ref_units=ref_units, thin_units=thin_units,
         second=(ladder.units[1][0] if len(ladder.units) > 1 else None),
         rival_units=ladder.floor_units,
         deeper_supply=ladder.supply_units,

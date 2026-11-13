@@ -551,6 +551,45 @@ class Console:
         self.bump()
         return out
 
+    # ---------- 单模型最高出价（独立折扣上限）：批量设置 / 一键清除 ----------
+    def caps_set(self, models, value) -> dict:
+        """把一批模型的「最高出价」写成同一个值（写进 config.model_max_pct_off）。"""
+        try:
+            v = round(float(value), 1)
+        except (TypeError, ValueError):
+            raise RuntimeError("最高出价必须是数字（50 ~ 99.9）") from None
+        if not (50.0 <= v <= 99.9):
+            raise RuntimeError("最高出价必须在 50 ~ 99.9 之间")
+        names = [str(m).strip() for m in (models or []) if str(m).strip()]
+        if not names:
+            raise RuntimeError("没有指定要设置的模型")
+        table = dict(self.cfg.get("model_max_pct_off") or {})
+        for name in names:
+            table[name] = v
+        self.update_cfg({"model_max_pct_off": table})
+        self.log.info(f"最高出价：{len(names)} 个模型设为 {v}%"
+                      f"（现在共 {len(table)} 个独立上限）")
+        return {"ok": True, "applied": len(names), "value": v,
+                "model_max_pct_off": table, "global": self.cfg.get("max_pct_off")}
+
+    def caps_clear(self, models=None) -> dict:
+        """清除独立上限：给了模型名就只清这些，不给就一键清掉全部（回到全局值）。"""
+        table = dict(self.cfg.get("model_max_pct_off") or {})
+        before = len(table)
+        names = [str(m).strip() for m in (models or []) if str(m).strip()]
+        if names:
+            for name in names:
+                table.pop(name, None)
+        else:
+            table = {}
+        self.update_cfg({"model_max_pct_off": table})
+        cleared = before - len(table)
+        self.log.info(f"最高出价：清除 {cleared} 个独立上限"
+                      f"（{'全部' if not names else '、'.join(names[:5])}"
+                      f"{'…' if len(names) > 5 else ''}）-> 回落到全局 {self.cfg.get('max_pct_off')}%")
+        return {"ok": True, "cleared": cleared, "model_max_pct_off": table,
+                "global": self.cfg.get("max_pct_off")}
+
     # ---------- 跑一轮 ----------
     def run(self, live_requested: bool = False, force_dry: bool = False) -> dict:
         live = bool(live_requested) and not force_dry and not bool(self.cfg.get("dry_run", True))
@@ -915,6 +954,11 @@ class Handler(BaseHTTPRequestHandler):
                                                         bool(body.get("enabled"))))
             if path == "/api/accounts/delete":
                 return self._json(CONSOLE.account_delete(body.get("ids") or []))
+            if path == "/api/caps/set":
+                return self._json(CONSOLE.caps_set(body.get("models") or [],
+                                                   body.get("value")))
+            if path == "/api/caps/clear":
+                return self._json(CONSOLE.caps_clear(body.get("models") or []))
             if path == "/api/accounts/delete-invalid":
                 return self._json(CONSOLE.account_delete_invalid(str(body.get("slug") or "")))
             if path == "/api/auto":

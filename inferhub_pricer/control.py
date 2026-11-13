@@ -65,6 +65,8 @@ class Reason(str, Enum):
     HOLD_LEARNING = "hold_learning"
     # 主动动作
     RAISE_SUPPLY_TIGHT = "raise_supply_tight"
+    RAISE_MARKET = "raise_market"                     # 比市场主力价便宜 -> 抬上去
+    REVERT_RAISE = "revert_raise"                     # 抬价后成交掉了 -> 撤回
     HOLD_PRICE_WAR = "hold_price_war"
     UNDERCUT = "undercut"
     MATCH = "match"
@@ -144,11 +146,19 @@ def decide(facts, est, p: dict) -> Decision:
         return replace(base, action=HOLD, reason=Reason.HOLD_NO_COMPETITION, rival_units=None,
                        note=_join(note_head, "这个模型没有别的卖家；不主动降价，也不乱涨价"))
 
-    floor_pct = _pct_of_price(official, floor)
-    cheapest_pct = next_cheaper_pct(floor_pct)          # 严格低于最低价的最高折扣
+    # 参照价 = 市场主力价（跳过零星小档）；没有主力档时才退回最便宜那一档。
+    # 为什么要这样：实测 cbcn/deepseek-v4-pro 上只有 3 个散户跟我同价，而市场主力在
+    # 94.3%（178 家）/93.5%（1179 家）。拿"最便宜那一档"当参照，会被这几个散户牵着
+    # 鼻子走，把自己钉在一个只有市场价 43% 的位置上（白送上倍利润）。
+    ref = facts.ref_price or floor
+    ref_pct = _pct_of_price(official, ref) or _pct_of_price(official, floor)
+    cheapest_pct = next_cheaper_pct(ref_pct)          # 严格低于市场主力价的最高折扣
+    if facts.ref_units:
+        base = replace(base, rival_units=int(facts.ref_units),
+                       rival_heavy=bool(int(facts.ref_units) > (facts.my_units or 0)))
 
     # ---- 3) 恶意砸价 / 僵尸挂单 -----------------------------------------
-    suspicion = _suspicion(facts, p, floor)
+    suspicion = _suspicion(facts, p, ref)
     if suspicion:
         return replace(base, action=HOLD, reason=Reason.HOLD_SUSPICIOUS_FLOOR,
                        note=_join(note_head, suspicion))
@@ -164,8 +174,15 @@ def decide(facts, est, p: dict) -> Decision:
                      _join(note_head, "我没货（0 个号能接单，撮合簿里也没有我的卖单）："
                                       "让价也抢不到单，只把挂单挪到最低价下方一格等着"))
 
-    # ---- 5) 回撤：上次降价没换来量 --------------------------------------
-    if est is not None and est.rollback and my_price < floor * (1 - 1e-9):
+    # ---- 5) 抬价后成交掉了 -> 撤回（lose-reverse）-----------------------
+    if est is not None and est.revert_to is not None and my_pct is not None:
+        return _emit(base, est.revert_to, bounds, Reason.REVERT_RAISE,
+                     _join(note_head, f"上次抬价后成交掉了 -> 撤回 {fmt(est.revert_to, 1)}%，"
+                                      f"这一档先不再抬"))
+
+    # ---- 6) 回撤：上次降价没换来量 --------------------------------------
+    if est is not None and est.rollback and my_price < ref * (1 - 1e-9) \
+            and my_price < floor * (1 - 1e-9):
         if my_pct is not None:
             back = _clamp_pct(my_pct - TICK, bounds)
             return _emit(base, back, bounds, Reason.ROLLBACK_INEFFECTIVE,
@@ -174,7 +191,7 @@ def decide(facts, est, p: dict) -> Decision:
     if est is not None and est.banned():
         base = replace(base, note=_join(note_head, "本额度周期内不再主动降价（上次降价无效）"))
 
-    # ---- 6) 产能吃满 -> 涨价（供不应求，涨价是纯利润）-------------------
+    # ---- 7) 产能吃满 -> 涨价（供不应求，涨价是纯利润）-------------------
     if facts.capacity_full:
         target = cheapest_pct
         if my_pct is not None and my_pct >= cheapest_pct - 1e-9:
@@ -183,34 +200,54 @@ def decide(facts, est, p: dict) -> Decision:
                      _join(note_head, "产能吃满（有账号被抽干 / 额度见底）："
                                       "供不应求，涨价不会少卖"))
 
-    # ---- 7) 定位：我在哪一档 --------------------------------------------
-    if my_price > floor * (1 + 1e-9):
-        # 我比市场贵：再贵就一单没有，必须跟下来
-        if (facts.rival_units or 0) > (facts.my_units or 0):
+    # ---- 8) 定位：我在市场主力价的哪一边 --------------------------------
+    if my_price > ref * (1 + 1e-9):
+        # 我比市场主力贵：再贵就一单没有，必须跟下来
+        if (facts.ref_units or 0) > (facts.my_units or 0):
             return _emit(base, cheapest_pct, bounds, Reason.UNDERCUT,
-                         _join(note_head, f"我比最低价 {fmt(floor)} 贵，且对手比我多："
-                                          f"压到最低价下方一格"))
-        return _emit(base, floor_pct, bounds, Reason.MATCH,
-                     _join(note_head, f"我比最低价 {fmt(floor)} 贵：跟到最低价，不再更低"))
+                         _join(note_head, f"我比市场主力价 {fmt(ref)} 贵，且对手比我多："
+                                          f"压到主力价下方一格"))
+        return _emit(base, ref_pct, bounds, Reason.MATCH,
+                     _join(note_head, f"我比市场主力价 {fmt(ref)} 贵：跟到主力价，不再更低"))
 
-    if close_price(my_price, floor):
-        # 我在最低价这一档
+    if close_price(my_price, ref):
+        # 我正踩在市场主力价上
         if facts.dominant:
             return replace(base, action=HOLD, reason=Reason.HOLD_PRICE_WAR,
                            note=_join(note_head,
-                                      f"我已经在最低价，且我的号不少于同价对手"
+                                      f"我已经在市场主力价，且我的号不少于同价对手"
                                       f"（{facts.my_units} vs {facts.rivals_same_price}）："
                                       f"同价不动 —— 我不发起价格战"))
         if est is not None and est.banned():
             return replace(base, action=HOLD, reason=Reason.HOLD_LEARNING,
                            note=_join(note_head, "上次降价没换来量，本额度周期内先不再降"))
         return _emit(base, cheapest_pct, bounds, Reason.UNDERCUT,
-                     _join(note_head, f"我在最低价这一档，但同价对手比我多"
-                                      f"（{facts.rival_units} vs {facts.my_units}）：压一格"))
+                     _join(note_head, f"我在市场主力价这一档，但同价对手比我多"
+                                      f"（{facts.ref_units} vs {facts.my_units}）：压一格"))
 
-    # ---- 8) 我最便宜 -> 涨到"仍然最便宜"的最高价（哪怕只涨一格）--------
-    return _emit(base, cheapest_pct, bounds, Reason.RAISE,
-                 _join(note_head, f"我比最低价 {fmt(floor)} 还便宜：涨到仍然最低的最高价"))
+    # ---- 9) 我比市场主力价便宜 -> 抬到"仍然便宜"的最高价 -----------------
+    below_abs_floor = (my_pct is not None and bounds.abs_floor_pct is not None
+                       and my_pct > bounds.abs_floor_pct + 1e-9)
+    if below_abs_floor:
+        # 已经掉到绝对底价以下（不该发生，但护栏要在）：先回到地板价，先别管市场主力
+        return _emit(base, bounds.abs_floor_pct, bounds, Reason.RAISE_MARKET,
+                     _join(note_head, f"当前价格低于绝对底价 {fmt(bounds.hi, 1)}%：先回到地板价"))
+    if est is not None and est.raise_banned():
+        return replace(base, action=HOLD, reason=Reason.HOLD_LEARNING,
+                       note=_join(note_head, "上次抬价后成交掉了，这一档先不抬（等下一个额度周期）"))
+    if cheapest_pct > bounds.hi + 1e-9:
+        # 自己的最高出价挡住了：抬不到"仍低于市场主力价"的位置。
+        # 硬抬到上限只会让我们比市场主力还贵、白白丢单，不如保持现在这个更便宜的价。
+        return replace(base, action=HOLD, reason=Reason.HOLD_AT_THRESHOLD, capped=True,
+                       note=_join(note_head,
+                                  f"我的最高出价 {fmt(bounds.hi, 1)}% 抬不到市场主力价以下"
+                                  f"（主力在 {fmt(ref_pct, 1)}%）：保持现在的更低价，"
+                                  f"要抬就得先放宽这个模型的最高出价"))
+    thin = f"（只有 {facts.thin_units} 家零星挂单比我更便宜，不算市场主力）" if facts.thin_units else ""
+    return _emit(base, cheapest_pct, bounds, Reason.RAISE_MARKET,
+                 _join(note_head,
+                       f"我比市场主力价 {fmt(ref)} 还便宜{thin}："
+                       f"抬到仍然低于主力价的最高价（哪怕一格也抬）"))
 
 
 # ---------------------------------------------------------------------------
@@ -220,6 +257,7 @@ def decide(facts, est, p: dict) -> Decision:
 class Bounds:
     lo: float          # 允许的最小折扣（最贵）
     hi: float          # 允许的最大折扣（最便宜）
+    abs_floor_pct: Optional[float] = None   # 绝对底价对应的折扣（价格不能低于它）
 
 
 def _bounds(facts, p: dict) -> Bounds:
@@ -232,12 +270,13 @@ def _bounds(facts, p: dict) -> Bounds:
         if pct is not None:
             hi = min(hi, pct)                                  # 绝对底价
     hi = max(hi, PCT_MIN)
+    abs_floor_pct = _pct_of_price(official, abs_floor) if abs_floor > 0 else None
     lo = PCT_MIN
     if facts.max_ask_price:
         pct = _pct_of_price(official, float(facts.max_ask_price))
         if pct is not None:
             lo = max(lo, pct)                                  # 平台允许的最贵价
-    return Bounds(lo=min(lo, hi), hi=hi)
+    return Bounds(lo=min(lo, hi), hi=hi, abs_floor_pct=abs_floor_pct)
 
 
 def _clamp_pct(pct: float, bounds: Bounds) -> float:
@@ -334,7 +373,9 @@ def _supply_note(facts, est) -> str:
         src = {"measured": "差分实测", "sold": "最近有成交", "no-book": "平台没挂我的单",
                "estimate": "按能接单账号估算", "routable0": "平台说没有可路由账号"}
         parts.append(f"我 {facts.my_units} 家（{src.get(facts.my_units_source, facts.my_units_source)}）")
-    if facts.rival_units:
+    if facts.ref_units:
+        parts.append(f"主力档对手 {facts.ref_units} 家")
+    elif facts.rival_units:
         parts.append(f"对手 {facts.rival_units} 家（最低价那一档）")
     if facts.capacity_full:
         parts.append("产能吃满")

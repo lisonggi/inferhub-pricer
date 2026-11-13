@@ -112,12 +112,28 @@ class TestTrial(unittest.TestCase):
         est = update(None, f, 0, now=T0)
         return update(est, f, sales, now=T0 + minutes * 60)
 
-    def test_only_cuts_start_a_trial(self):
+    def test_both_directions_start_a_trial(self):
+        """涨价和降价都要观察：这是 win-continue / lose-reverse 的两半。"""
         est = self.pre()
-        raised = start_trial(est, make_facts(my_pct=80.5), 79.0, now=T0 + 600)
-        self.assertIsNone(raised.trial)          # 涨价不开试次（涨价几乎无风险）
         cut = start_trial(est, make_facts(my_pct=80.5), 81.0, now=T0 + 600)
-        self.assertIsNotNone(cut.trial)
+        self.assertEqual(cut.trial["dir"], "cut")
+        raised = start_trial(est, make_facts(my_pct=80.5), 79.0, now=T0 + 600)
+        self.assertEqual(raised.trial["dir"], "raise")
+
+    def test_failed_raise_reverts(self):
+        """涨价后成交掉太多 -> 撤回原价。"""
+        est = start_trial(self.pre(), make_facts(my_pct=80.5), 79.0, now=T0 + 600)
+        later = T0 + 600 + TRIAL_WINDOW + 60
+        est = update(est, make_facts(my_pct=79.0), new_sales=0, now=later)
+        self.assertAlmostEqual(est.revert_to or 0, 80.5, places=6)
+        self.assertIsNone(est.trial)
+
+    def test_raise_that_keeps_sales_stays(self):
+        est = start_trial(self.pre(), make_facts(my_pct=80.5), 79.0, now=T0 + 600)
+        later = T0 + 600 + TRIAL_WINDOW + 60
+        est = update(est, make_facts(my_pct=79.0), new_sales=40, now=later)
+        self.assertIsNone(est.revert_to)
+        self.assertIsNone(est.trial)
 
     def test_trial_is_pending_until_window_ends(self):
         est = start_trial(self.pre(), make_facts(my_pct=80.5), 81.0, now=T0 + 600)

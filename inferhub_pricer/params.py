@@ -181,6 +181,22 @@ def _model_max(model_key: str, table: Any) -> Optional[float]:
     return None
 
 
+def effective_max_pct(cfg: dict, model_key: str) -> Tuple[float, str]:
+    """这个模型当前**实际生效**的最高出价，以及它是哪来的。
+
+    返回 (pct, source)，source ∈ {"model", "global"}：
+        单模型覆盖（精确名优先于通配符）-> "model"
+        用全局 max_pct_off              -> "global"
+    界面要能一眼看出"这个 99.9 是我单独给它开的，还是全局都是这个数"。
+    """
+    cfg = cfg or {}
+    base = float(cfg.get("max_pct_off") or 98.0)
+    override = _model_max(model_key or "", cfg.get("model_max_pct_off"))
+    if override is not None:
+        return min(max(float(override), 50.0), 99.9), "model"
+    return min(max(base, 50.0), 99.9), "global"
+
+
 def model_selected(cfg: dict, model_key: str) -> bool:
     only = cfg.get("only_models") or []
     excl = cfg.get("exclude_models") or []

@@ -76,17 +76,19 @@ def selftest() -> int:
          P0, SET, Reason.UNDERCUT, 80.1),
         # ---- 我已经最便宜：必须涨价（哪怕一格）---------------------------
         ("已最便宜->涨价", facts(my_pct=85.0, book=((2.0, 10), (3.0, 3)), slot=5),
-         P0, SET, Reason.RAISE, 80.1),
+         P0, SET, Reason.RAISE_MARKET, 80.1),
         ("只差一格也要涨", facts(my_pct=80.2, book=((2.0, 10),), slot=5),
-         P0, SET, Reason.RAISE, 80.1),
+         P0, SET, Reason.RAISE_MARKET, 80.1),
         # ---- 产能吃满：涨价（供不应求，涨价不会少卖）---------------------
         ("产能吃满->涨价", facts(my_pct=80.0, book=((2.0, 30),), slot=5, drained=1.0),
          P0, SET, Reason.RAISE_SUPPLY_TIGHT, 80.1),
         # ---- 保护：恶意砸价 / 僵尸挂单 ------------------------------------
         ("恶意砸价->不跟", facts(my_pct=60.0, book=((0.2, 3),), slot=1),
          p(suspicious_price_pct_of_official=3.0), HOLD, Reason.HOLD_SUSPICIOUS_FLOOR, None),
-        ("离群砸单->不跟", facts(my_pct=60.0, book=((0.05, 2), (2.0, 10)), slot=1),
-         P0, HOLD, Reason.HOLD_SUSPICIOUS_FLOOR, None),
+        ("零星僵尸挂单->忽略它", facts(my_pct=60.0, book=((0.05, 2), (2.0, 10)), slot=1),
+         P0, SET, Reason.UNDERCUT, 80.1),
+        ("有分量的崩盘->不跟", facts(my_pct=60.0, book=((0.02, 900),), slot=1),
+         p(suspicious_price_pct_of_official=3.0), HOLD, Reason.HOLD_SUSPICIOUS_FLOOR, None),
         # ---- 保护：我这个模型没货 -> 只停车，不追价 -----------------------
         ("我没货->停车", facts(my_pct=60.0, book=((2.0, 30),), slot=0),
          P0, SET, Reason.PARK_NO_SUPPLY, 80.1),
@@ -103,6 +105,10 @@ def selftest() -> int:
         ("单模型最高出价=99.9 就能让", facts(my_pct=98.0, book=((0.15, 300),), slot=1),
          resolve({"model_max_pct_off": {"cc/demo": 99.9}}, "cc/demo"),
          SET, Reason.UNDERCUT, 98.6),
+        ("散户压着->抬到主力价", facts(official=0.66, my_pct=97.2, slot=73,
+                                book=((0.01848, 76), (0.02376, 3), (0.033, 1),
+                                      (0.03762, 178), (0.04092, 27), (0.0429, 1180))),
+         P0, SET, Reason.RAISE_MARKET, 94.4),
         ("未上架跳过", facts(my_pct=None, not_priced=True, book=((2.0, 30),), slot=1),
          P0, SKIP, Reason.SKIP_NOT_LISTED, None),
     ]

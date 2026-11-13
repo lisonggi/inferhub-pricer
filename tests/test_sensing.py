@@ -14,8 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from inferhub_pricer import sensing                                     # noqa: E402
 from inferhub_pricer.sensing import (SLOT_MAX_TTL, count_at,            # noqa: E402
-                                     measure_supply, resolve_supply,
-                                     supply_units)
+                                     market_reference, measure_supply,
+                                     resolve_supply, supply_units)
 from tests.facts import make_facts                                      # noqa: E402
 
 
@@ -107,6 +107,31 @@ class TestSupplyUnits(unittest.TestCase):
 
     def test_estimate_uses_capacity_not_whole_tier(self):
         self.assertEqual(supply_units(None, 649, 0, None, 1800, False, 13, 173), (13, "estimate"))
+
+
+class TestMarketReference(unittest.TestCase):
+    """参照价必须取"市场主力价"，不能被零星小档牵着走。"""
+
+    def test_skips_thin_tiers(self):
+        """真实的 deepseek-v4-pro 档位（已剔除我的 73 个号）：3/1 家的零星档跳过，
+        参照价 = 94.3%（178 家）。"""
+        tiers = [(0.02376, 3), (0.033, 1), (0.03762, 178),
+                 (0.04092, 27), (0.0429, 1180)]
+        ref, units, thin = market_reference(tiers)
+        self.assertAlmostEqual(ref, 0.03762, places=9)
+        self.assertEqual(units, 178)
+        self.assertEqual(thin, 4)                # 比主力价便宜、但只是零星的卖家
+
+    def test_uses_cheapest_when_everything_is_fat(self):
+        self.assertEqual(market_reference([(1.0, 50), (1.2, 40)])[0], 1.0)
+
+    def test_falls_back_when_all_tiers_are_thin(self):
+        ref, units, _ = market_reference([(1.0, 1), (1.1, 2)])
+        self.assertAlmostEqual(ref, 1.0, places=9)      # 全零星 -> 退回最便宜
+        self.assertEqual(units, 1)
+
+    def test_empty(self):
+        self.assertEqual(market_reference([]), (None, 0, 0))
 
 
 class TestBuild(unittest.TestCase):

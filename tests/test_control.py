@@ -70,13 +70,13 @@ class TestPositioning(unittest.TestCase):
     def test_cheapest_must_raise_to_still_cheapest(self):
         """我最便宜 -> 涨到"仍然最便宜"的最高价（这是纯利润）。"""
         d = run(make_facts(my_pct=85.0, book=((2.0, 10), (3.0, 3)), slot=5))
-        self.assertEqual((d.action, d.reason), (SET, Reason.RAISE))
+        self.assertEqual((d.action, d.reason), (SET, Reason.RAISE_MARKET))
         self.assertAlmostEqual(d.target_pct_off, 80.1, places=6)       # $1.99 < $2.00
         self.assertLess(d.target_pct_off, 85.0)                        # 确实是涨价
 
     def test_raise_by_a_single_tick(self):
         d = run(make_facts(my_pct=80.2, book=((2.0, 10),), slot=5))
-        self.assertEqual(d.reason, Reason.RAISE)
+        self.assertEqual(d.reason, Reason.RAISE_MARKET)
         self.assertAlmostEqual(d.delta_pp, 0.1, places=6)               # 0.1pp 也是钱
 
     def test_cannot_raise_any_more(self):
@@ -108,16 +108,42 @@ class TestProtections(unittest.TestCase):
                 P(suspicious_price_pct_of_official=3.0))
         self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_SUSPICIOUS_FLOOR))
 
-    def test_outlier_zombie_listing_is_not_followed(self):
+    def test_thin_zombie_listing_is_simply_ignored(self):
+        """零星僵尸挂单（2 家）不算市场：不去跟它，直接按主力价定价。"""
         d = run(make_facts(my_pct=60.0, book=((0.05, 2), (2.0, 10)), slot=1))
+        self.assertGreater(d.target_price or 0, 0.05 * 10)     # 目标价远高于那个僵尸价
+        self.assertEqual(d.reason, Reason.UNDERCUT)            # 跟的是主力价那一档
+
+    def test_fat_dump_is_still_not_followed(self):
+        """有分量的崩盘（几百家一起砸到离谱价）才叫砸价，这种不跟。"""
+        f = make_facts(my_pct=60.0, book=((0.02, 900),), slot=1)
+        d = run(f, P(suspicious_price_pct_of_official=3.0))
         self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_SUSPICIOUS_FLOOR))
 
     def test_mad_outlier_is_caught_without_the_ratio_rule(self):
-        """比例规则抓不到的离群，用中位数 ± MAD 抓（稳健统计）。"""
-        book = ((0.5, 1), (1.0, 5), (1.02, 5), (1.05, 5))
+        """比例规则抓不到的离群，用中位数 ± MAD 抓（稳健统计）。
+
+        这里让离群档"有分量"（50 家），所以它成了参照价，再被 MAD 判成离群 -> 不跟。
+        """
+        book = ((0.5, 50), (1.0, 5), (1.02, 5), (1.05, 5))
         d = run(make_facts(my_pct=60.0, book=book, slot=1))
         self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_SUSPICIOUS_FLOOR))
         self.assertIn("离群", d.note)
+
+    def test_prices_against_market_bulk_not_thin_tails(self):
+        """真实的 deepseek-v4-pro 局面：3 个散户跟我同价，市场主力在 94.3%（178 家）。
+
+        旧实现：把"最低那档的 3 个散户"当对手 -> 同价不动 -> 永远钉在 97.2%（市场价 43%）。
+        新实现：参照价取市场主力价 94.3% -> 抬到 94.4%（仍然低于主力价）。
+        """
+        book = ((0.01848, 76), (0.02376, 3), (0.033, 1), (0.03762, 178),
+                (0.04092, 27), (0.0429, 1180))
+        d = run(make_facts(official=0.66, my_pct=97.2, book=book, slot=73))
+        self.assertEqual(d.action, SET)
+        self.assertEqual(d.reason, Reason.RAISE_MARKET)
+        self.assertAlmostEqual(d.target_pct_off, 94.4, places=6)
+        self.assertGreater(d.target_price or 0, 0.01848 * 1.9)   # 价格翻倍
+        self.assertIn("零星挂单", d.note)
 
     def test_no_supply_parks_one_tick_below_floor(self):
         d = run(make_facts(my_pct=60.0, book=((2.0, 30),), slot=0))
@@ -154,11 +180,19 @@ class TestLearning(unittest.TestCase):
         d = run(make_facts(my_pct=80.0, book=((2.0, 32),), slot=2), est=est)
         self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_LEARNING))
 
+    def test_revert_after_failed_raise(self):
+        """抬价后成交掉了 -> 撤回原价（lose-reverse）。"""
+        est = make_est(revert_to=97.2)
+        d = run(make_facts(official=0.66, my_pct=94.4,
+                           book=((0.03762, 178), (0.0429, 1180)), slot=73), est=est)
+        self.assertEqual((d.action, d.reason), (SET, Reason.REVERT_RAISE))
+        self.assertAlmostEqual(d.target_pct_off, 97.2, places=6)
+
     def test_ban_does_not_block_raising(self):
         """锁定的是"降价"，不是涨价 —— 涨价永远是安全的。"""
         est = make_est(ban_until=1e12)
         d = run(make_facts(my_pct=85.0, book=((2.0, 10),), slot=5), est=est)
-        self.assertEqual((d.action, d.reason), (SET, Reason.RAISE))
+        self.assertEqual((d.action, d.reason), (SET, Reason.RAISE_MARKET))
 
 
 class TestBounds(unittest.TestCase):
@@ -240,7 +274,7 @@ class TestInvariants(unittest.TestCase):
                 self.assertTrue(bounded or d.target_price < floor + 1e-12)
             if d.reason in (Reason.UNDERCUT, Reason.PARK_NO_SUPPLY):
                 self.assertTrue(bounded or d.target_price < floor + 1e-12)    # 让价必须真便宜
-            if d.reason is Reason.RAISE:
+            if d.reason is Reason.RAISE_MARKET:
                 self.assertTrue(bounded or d.target_price < floor + 1e-12)    # 涨价也必须最便宜
 
 

@@ -71,6 +71,12 @@ export const api = {
   recheck: (p: { slug?: string; target?: string } = {}) =>
     req<RecheckResult>("/api/recheck", { method: "POST", body: JSON.stringify(p) }),
 
+  // ---- 单模型最高出价（独立折扣上限）----
+  capsSet: (p: { models: string[]; value: number }) =>
+    req<CapsResult>("/api/caps/set", { method: "POST", body: JSON.stringify(p) }),
+  capsClear: (models: string[] = []) =>
+    req<CapsResult>("/api/caps/clear", { method: "POST", body: JSON.stringify({ models }) }),
+
   // ---- 账号管理 ----
   accounts: (slug = "") =>
     req<AccountList>(`/api/accounts${slug ? `?slug=${encodeURIComponent(slug)}` : ""}`),
@@ -93,6 +99,17 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ slug }),
     }),
+}
+
+export interface CapsResult {
+  ok: boolean
+  applied?: number
+  cleared?: number
+  value?: number
+  /** 清完之后剩下的独立上限表（空对象 = 全部回落全局值） */
+  model_max_pct_off: Record<string, number>
+  /** 全局上限 */
+  global: number
 }
 
 export interface ProviderAccount {
@@ -142,6 +159,8 @@ export const REASON_LABEL: Record<string, string> = {
   undercut: "对手更多 · 压一格",
   match: "跟到市场最低价",
   raise: "我最便宜 · 涨到仍最便宜",
+  raise_market: "只被零星挂单压着 · 抬到市场主力价",
+  revert_raise: "抬价后成交掉了 · 撤回原价",
   // 保护
   rollback_ineffective: "降价没用 · 回撤一格",
   hold_learning: "上次降价无效 · 暂不降",
@@ -171,7 +190,9 @@ export function reasonTone(
     return "destructive"
   if (capped || reason === "hold_at_threshold") return "warning"
   if (reason === "hold_price_war") return "success"
-  if (reason === "raise_supply_tight" || reason === "raise") return "success"
+  if (reason === "raise_supply_tight" || reason === "raise" ||
+      reason === "raise_market") return "success"
+  if (reason === "revert_raise") return "warning"
   if (reason === "hold_cooldown" || reason === "hold_write_cap" ||
       reason === "hold_no_supply" || reason === "hold_learning" ||
       reason === "park_no_supply") return "warning"

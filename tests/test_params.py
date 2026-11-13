@@ -9,8 +9,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from inferhub_pricer.params import (BY_KEY, CORE_KEYS, SPECS, defaults,   # noqa: E402
-                                    fill_defaults, model_selected, prune,
-                                    resolve, schema, validate_patch)
+                                    effective_max_pct, fill_defaults,
+                                    model_selected, prune, resolve, schema,
+                                    validate_patch)
 
 
 class TestSpecs(unittest.TestCase):
@@ -79,6 +80,30 @@ class TestResolve(unittest.TestCase):
         self.assertTrue(model_selected({"only_models": ["cc/*"]}, "cc/x"))
         self.assertFalse(model_selected({"only_models": ["aa/*"]}, "cc/x"))
         self.assertFalse(model_selected({"exclude_models": ["cc/*"]}, "cc/x"))
+
+
+class TestEffectiveMax(unittest.TestCase):
+    """界面要能一眼看出「这个上限是我单独给它开的，还是全局都是这个数」。"""
+
+    def test_global(self):
+        self.assertEqual(effective_max_pct({"max_pct_off": 98.0}, "cc/x"), (98.0, "global"))
+
+    def test_per_model(self):
+        cfg = {"max_pct_off": 98.0, "model_max_pct_off": {"cc/x": 99.9}}
+        self.assertEqual(effective_max_pct(cfg, "cc/x"), (99.9, "model"))
+        self.assertEqual(effective_max_pct(cfg, "cc/y"), (98.0, "global"))
+
+    def test_wildcard_counts_as_model(self):
+        cfg = {"max_pct_off": 98.0, "model_max_pct_off": {"cc/*": 99.5}}
+        self.assertEqual(effective_max_pct(cfg, "cc/x"), (99.5, "model"))
+
+    def test_clamped_to_platform(self):
+        cfg = {"max_pct_off": 98.0, "model_max_pct_off": {"cc/x": 200}}
+        self.assertEqual(effective_max_pct(cfg, "cc/x"), (99.9, "model"))
+
+    def test_garbage_table_is_ignored(self):
+        self.assertEqual(effective_max_pct({"max_pct_off": 97.0, "model_max_pct_off": []}, "cc/x"),
+                         (97.0, "global"))
 
 
 class TestValidate(unittest.TestCase):

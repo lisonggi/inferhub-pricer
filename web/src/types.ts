@@ -79,6 +79,17 @@ export interface Row {
   lastRate: number | null
   lastRatePctOff: number | null
   avgPriceIn: number | null
+  /** 市场主力价（跳过零星小档后的参照价）：定价就是相对它来定的 */
+  refPrice: number | null
+  refPctOff: number | null
+  /** 主力价那一档有几家 */
+  refUnits: number | null
+  /** 比主力价更便宜、但只是零星几家的卖家数（跟价机器人/僵尸挂单） */
+  thinUnits: number | null
+  /** 这个模型当前生效的最高出价（折扣上限） */
+  maxPctOff: number | null
+  /** 上限是哪来的：model = 这个模型单独设的 / global = 用全局值 */
+  maxPctOffSource: "model" | "global" | null
   /** 我的成交占市场成交的比例（0~1） */
   share: number | null
   /** 产能利用率（1 = 全卖光）；这是"该涨价"的主信号 */

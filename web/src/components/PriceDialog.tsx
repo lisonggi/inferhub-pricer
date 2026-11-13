@@ -27,9 +27,25 @@ interface Props {
   maxPctOff?: number
   /** 保存这个模型的最高出价（写进 config.model_max_pct_off） */
   onSaveMax?: (model: string, value: number) => Promise<void>
+  /** 清除这个模型的独立上限（回落全局值） */
+  onClearMax?: (model: string) => Promise<void>
+  /** 当前上限是单模型设的还是全局值 */
+  maxSource?: "model" | "global"
+  /** 全局上限（清除后回落到的值） */
+  globalMax?: number
 }
 
-export function PriceDialog({ row, dryRun, onClose, onSubmit, maxPctOff, onSaveMax }: Props) {
+export function PriceDialog({
+  row,
+  dryRun,
+  onClose,
+  onSubmit,
+  maxPctOff,
+  onSaveMax,
+  onClearMax,
+  maxSource,
+  globalMax,
+}: Props) {
   const [pct, setPct] = useState(90)
   const [force, setForce] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -129,6 +145,11 @@ export function PriceDialog({ row, dryRun, onClose, onSubmit, maxPctOff, onSaveM
             <span className="min-w-[200px] flex-1">
               这个模型的<b>最高出价</b>（折扣上限）
               <span className="block text-[11px] text-muted-foreground">
+                当前生效：
+                <b className={maxSource === "model" ? "text-primary" : ""}>
+                  {maxPctOff == null ? "—" : `${maxPctOff}%`}
+                </b>
+                （{maxSource === "model" ? "单模型单独设的" : `全局值 ${globalMax ?? "—"}%`}）。
                 有的模型本来就该打到 99.9，全局一刀切会把它卡死卖不出去
               </span>
             </span>
@@ -156,6 +177,24 @@ export function PriceDialog({ row, dryRun, onClose, onSubmit, maxPctOff, onSaveM
             >
               保存上限
             </Button>
+            {maxSource === "model" && onClearMax && (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={saving}
+                title={`清除独立上限，回落到全局 ${globalMax ?? "—"}%`}
+                onClick={async () => {
+                  setSaving(true)
+                  try {
+                    await onClearMax(row.model)
+                  } finally {
+                    setSaving(false)
+                  }
+                }}
+              >
+                清除
+              </Button>
+            )}
           </label>
         )}
 

@@ -16,7 +16,7 @@ from . import control, estimate, safety, sensing
 from .control import Decision, Reason
 from .ladder import build_ladder, parse_price_points
 from .log import Log
-from .params import model_selected, resolve
+from .params import effective_max_pct, model_selected, resolve
 from .price import close_price, fmt, pct_of, price_of
 from .sensing import measure_supply
 
@@ -145,6 +145,11 @@ class ModelResult:
     last_rate: Optional[float] = None
     avg_price_in: Optional[float] = None
     # ---- 估计层给出的在线统计量（用户要能看到"为什么"）------------------
+    ref_price: Optional[float] = None       # 市场主力价（跳过零星小档后的参照价）
+    ref_units: int = 0                      # 主力档有几家
+    thin_units: int = 0                     # 比主力价更便宜、但只是零星的卖家数
+    max_pct_off: Optional[float] = None     # 这个模型当前生效的最高出价（折扣上限）
+    max_pct_off_source: str = "global"      # model = 单模型单独设的 / global = 用全局
     share: Optional[float] = None           # 我的成交占市场成交的比例
     util: Optional[float] = None            # 产能利用率（1 = 全卖光）
     follow: Optional[float] = None          # 对手跟降倾向（0~1）
@@ -191,6 +196,9 @@ class ModelResult:
             "marketMin": self.market_min, "marketMinPctOff": as_pct(self.market_min),
             "lastRate": self.last_rate, "lastRatePctOff": as_pct(self.last_rate),
             "avgPriceIn": self.avg_price_in,
+            "refPrice": self.ref_price, "refPctOff": as_pct(self.ref_price),
+            "refUnits": self.ref_units, "thinUnits": self.thin_units,
+            "maxPctOff": self.max_pct_off, "maxPctOffSource": self.max_pct_off_source,
             "share": None if self.share is None else round(self.share, 4),
             "util": None if self.util is None else round(self.util, 4),
             "follow": None if self.follow is None else round(self.follow, 3),
@@ -493,6 +501,7 @@ class Engine:
             return None
 
         p = resolve(self.cfg, model_key)      # 单模型最高出价在这里生效
+        cap_pct, cap_src = effective_max_pct(self.cfg, model_key)
         card = by_uuid.get(uuid) or by_upid.get(upid)
         now = time.time()
         sales = sales or {}
@@ -562,6 +571,8 @@ class Engine:
         d = control.decide(facts, est, p)
         if d.reason is Reason.ROLLBACK_INEFFECTIVE:
             est.rollback = False          # 已经回撤，别每轮都重复回撤
+        if d.reason is Reason.REVERT_RAISE:
+            est.revert_to = None          # 已经撤回原价，别每轮都重复撤
 
         # ---- 安全层（动作屏蔽 + 熔断）-------------------------------------
         d, blocked = safety.screen(d, self.state, now)
@@ -584,6 +595,11 @@ class Engine:
         result.sales_rate = est.rate
         result.trial = "pending" if est.trial_pending(now) else ("" if not est.trial else "")
         result.capacity_full = facts.capacity_full
+        result.ref_price = facts.ref_price
+        result.ref_units = int(facts.ref_units or 0)
+        result.thin_units = int(facts.thin_units or 0)
+        result.max_pct_off = cap_pct
+        result.max_pct_off_source = cap_src
         self.log.decision({
             "model": model_key, "action": d.action, "reason": d.reason.value, "note": d.note,
             "official": facts.official, "my_pct_off": d.my_pct_off, "my_price": d.my_price,

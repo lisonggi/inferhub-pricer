@@ -41,7 +41,8 @@ PH_VAR_ALPHA = 0.10          # 在线 σ² 的 EWMA 折扣
 TRIAL_WINDOW = 20 * 60       # 降价后的观察窗（秒）：够长才看得出成交变化
 BAN_PERIOD = 60 * 60         # "降价无效"之后的锁定期（秒）：这段时间不再降
 FOLLOW_ALPHA = 0.30          # 对手跟随倾向的 EWMA 折扣
-TRIAL_MIN_GAIN = 1.15        # 成交要至少多 15% 才算"降价有效"（否则视为噪声）
+TRIAL_MIN_GAIN = 1.15        # 降价：成交要至少多 15% 才算有效（否则视为噪声）
+TRIAL_KEEP_RATE = 0.60       # 涨价：成交至少还要剩下 60% 才算"抬得住"
 UCB_C = 0.60                 # UCB 探索系数（乘在相对不确定度上）
 MAX_BUCKETS = 400            # 单模型最多记多少个价位（防止 state 无限膨胀）
 
@@ -74,8 +75,10 @@ class ModelEstimate:
     util: Optional[float] = None              # 产能利用率（0~1，1 = 全卖光）
     follow: Optional[float] = None            # 对手跟随倾向（0~1）
     cum: float = 0.0                          # 我累计成交笔数（单调递增，试次评估用）
-    trial: Optional[dict] = None              # 正在观察的那次改价
+    trial: Optional[dict] = None              # 正在观察的那次改价（降价/涨价都记）
     rollback: bool = False                    # 这次降价被判定"没换来量" -> 该回撤
+    revert_to: Optional[float] = None         # 涨价后成交掉了 -> 撤回这个折扣
+    raise_ban_until: float = 0.0              # 在这之前不再抬价（抬价失败后的冷却）
     ban_until: float = 0.0                    # 在这之前不再主动降价
     # Page-Hinkley 状态
     ph_mean: float = 0.0
@@ -112,7 +115,12 @@ class ModelEstimate:
         return rate + bonus
 
     def banned(self, now: Optional[float] = None) -> bool:
+        """这段时间不再**降价**（降价无效后的冷却）。"""
         return self.ban_until > (now if now is not None else time.time())
+
+    def raise_banned(self, now: Optional[float] = None) -> bool:
+        """这段时间不再**抬价**（抬价后成交掉了的冷却）。"""
+        return self.raise_ban_until > (now if now is not None else time.time())
 
     def trial_pending(self, now: Optional[float] = None) -> bool:
         if not self.trial:
@@ -126,6 +134,7 @@ class ModelEstimate:
             "buckets": self.buckets, "rate": self.rate, "rate_prev": self.rate_prev,
             "share": self.share, "util": self.util, "follow": self.follow,
             "cum": self.cum, "trial": self.trial, "rollback": self.rollback,
+            "revert_to": self.revert_to, "raise_ban_until": self.raise_ban_until,
             "ban_until": self.ban_until, "ph_mean": self.ph_mean, "ph_var": self.ph_var,
             "ph_sum": self.ph_sum, "ph_min": self.ph_min, "ph_max": self.ph_max,
             "ph_n": self.ph_n, "shift_ts": self.shift_ts,
@@ -136,13 +145,15 @@ class ModelEstimate:
     def from_state(cls, model: str, rec: Optional[dict]) -> "ModelEstimate":
         rec = rec if isinstance(rec, dict) else {}
         est = cls(model=model)
-        zero_ok = ("cum", "ban_until", "ph_mean", "ph_var", "ph_sum", "ph_min", "ph_max",
+        zero_ok = ("cum", "ban_until", "raise_ban_until", "ph_mean", "ph_var", "ph_sum", "ph_min", "ph_max",
                    "shift_ts", "updated")
         for key in ("rate", "rate_prev", "share", "util", "follow", "cum", "ban_until",
-                    "ph_mean", "ph_var", "ph_sum", "ph_min", "ph_max", "shift_ts", "updated"):
+                    "ph_mean", "ph_var", "ph_sum", "ph_min", "ph_max", "shift_ts",
+                    "raise_ban_until", "updated"):
             setattr(est, key, _f(rec.get(key)) or (0.0 if key in zero_ok else None))
         est.ph_n = int(rec.get("ph_n") or 0)
         est.rollback = bool(rec.get("rollback"))
+        est.revert_to = _f(rec.get("revert_to"))
         est.trial = rec.get("trial") if isinstance(rec.get("trial"), dict) else None
         est.notes = rec.get("notes") if isinstance(rec.get("notes"), dict) else {}
         buckets = rec.get("buckets")
@@ -218,19 +229,24 @@ def start_trial(est: ModelEstimate, facts, target_pct: float,
                 now: Optional[float] = None) -> ModelEstimate:
     """记下"我刚把价格从 p0 挪到 p1"，之后用等长窗口比较成交。
 
-    只有**降价**才开试次：涨价几乎无风险（最多少卖一点），不值得花额度去验证。
+    两个方向都要记（这是 win-continue / lose-reverse 的两半）：
+        降价（pct 变大）：成交没变多 -> 回撤 + 本周期不再降
+        涨价（pct 变小）：成交掉太多 -> 撤回原价（抬价是探索，亏了就退回去）
     """
     now = now if now is not None else time.time()
     if facts.my_pct is None or target_pct is None:
         return est
-    if float(target_pct) <= float(facts.my_pct) + 1e-9:      # 不是在降价
+    delta = float(target_pct) - float(facts.my_pct)
+    if abs(delta) < 1e-9:
         return est
     est.trial = {
         "p0": round(float(facts.my_pct), 2), "p1": round(float(target_pct), 2),
-        "ts": now, "sales0": est.cum,
+        "dir": "cut" if delta > 0 else "raise",
+        "ts": now, "sales0": est.cum, "rate0": est.rate,
         "floor0": facts.floor, "share0": est.share, "util0": est.util,
     }
     est.rollback = False
+    est.revert_to = None
     return est
 
 
@@ -249,6 +265,19 @@ def _evaluate_trial(est: ModelEstimate, facts, now: float) -> None:
     elapsed_min = max(1e-6, (now - started) / 60.0)
     got = max(0.0, est.cum - float(trial.get("sales0") or 0))
     expect = basis * elapsed_min
+    direction = str(trial.get("dir") or "cut")
+
+    if direction == "raise":
+        # 抬价：成交明显掉了就撤回去（lose-reverse）
+        kept = got >= max(1.0, expect * TRIAL_KEEP_RATE)
+        est.notes["trial"] = (f"抬价 {trial.get('p0')}->{trial.get('p1')} 后 {elapsed_min:.0f} 分钟成交 "
+                              f"{got:.0f} 笔（抬价前基线约 {expect:.1f} 笔）")
+        if not kept:
+            est.revert_to = _f(trial.get("p0"))
+            est.raise_ban_until = now + BAN_PERIOD
+            est.notes["rollback"] = "抬价后成交掉了 -> 撤回原价，这一档先不再抬"
+        est.trial = None
+        return
     # 双重差分：市场同期也在变（facts.my_sales 是全窗口的，拿不到同期增量时
     # 退化为"与降价前的基线比"，这也是保守方向 —— 只有在明显变多时才算有效）
     effective = got > max(1.0, expect * TRIAL_MIN_GAIN)

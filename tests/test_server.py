@@ -411,6 +411,62 @@ class TestAccountsAndRecheck(ServerTestBase):
         self.assertIn("planned", out)
 
 
+class TestCaps(ServerTestBase):
+    """单模型最高出价：批量设置 / 一键清除 / 看得见当前生效值。"""
+
+    def setUp(self):
+        self.console.update_cfg({"model_max_pct_off": {}, "max_pct_off": 98.0})
+
+    def test_batch_set(self):
+        out = self.post("/api/caps/set", {"models": ["cc/opus", "cc/sonnet"], "value": 99.9})
+        self.assertEqual(out["applied"], 2)
+        self.assertEqual(out["model_max_pct_off"],
+                         {"cc/opus": 99.9, "cc/sonnet": 99.9})
+        self.assertEqual(self.get("/api/config")["model_max_pct_off"],
+                         {"cc/opus": 99.9, "cc/sonnet": 99.9})
+
+    def test_set_validates_range(self):
+        self.post("/api/caps/set", {"models": ["cc/opus"], "value": 20}, expect=400)
+        self.post("/api/caps/set", {"models": ["cc/opus"], "value": "abc"}, expect=400)
+        self.post("/api/caps/set", {"models": [], "value": 99.9}, expect=400)
+
+    def test_set_keeps_existing_entries(self):
+        self.post("/api/caps/set", {"models": ["cc/opus"], "value": 99.9})
+        out = self.post("/api/caps/set", {"models": ["cc/sonnet"], "value": 99.0})
+        self.assertEqual(out["model_max_pct_off"], {"cc/opus": 99.9, "cc/sonnet": 99.0})
+
+    def test_clear_all_falls_back_to_global(self):
+        self.post("/api/caps/set", {"models": ["cc/opus", "cc/sonnet"], "value": 99.9})
+        out = self.post("/api/caps/clear", {})
+        self.assertEqual(out["cleared"], 2)
+        self.assertEqual(out["model_max_pct_off"], {})
+        self.assertEqual(out["global"], 98.0)
+
+    def test_clear_selected(self):
+        self.post("/api/caps/set", {"models": ["cc/opus", "cc/sonnet"], "value": 99.9})
+        out = self.post("/api/caps/clear", {"models": ["cc/opus"]})
+        self.assertEqual(out["model_max_pct_off"], {"cc/sonnet": 99.9})
+
+    def test_snapshot_shows_effective_cap(self):
+        """快照里每个模型都要带上"当前生效的上限 + 来源"，界面才好显示。"""
+        c = self.console
+        c.update_cfg({"model_max_pct_off": {"cc/opus": 99.9}})
+        c.hub = FakeHub(market={}, cards=[{"id": "c1", "slug": "cc", "prefix": "cc", "models": [
+            {"id": "cc-opus", "upstreamModelId": "opus", "pricePointsIn": [[2.0, 5]],
+             "officialIn": "5.0", "officialOut": "25.0", "enabled": True}]}],
+            pool={"upstreams": [{"upstreamSlug": "cc", "upstreamPrefix": "cc",
+                                 "total": 3, "routable": 2}]},
+            asks={"cc": {"upstreamSlug": "cc", "providerCount": 3, "asks": [
+                {"upstreamCatalogModelId": "cc-opus", "upstreamModelId": "opus",
+                 "enabled": True, "askInputPerMtok": "2.0", "pctOff": 60.0,
+                 "officialInputPerMtok": "5.0", "maxAskIn": 2.5,
+                 "enabledProviderCount": 1, "planBlockedProviderCount": 0}]}})
+        rep = ih.Engine(c.hub, c.cfg, {}, ih.Log(None, verbose=False)).run(live=False)
+        row = rep.rows[0].row()
+        self.assertEqual(row["maxPctOff"], 99.9)
+        self.assertEqual(row["maxPctOffSource"], "model")
+
+
 class TestAuth(ServerTestBase):
     def test_token_required_when_configured(self):
         srv.TOKEN = "secret123"

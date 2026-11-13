@@ -109,8 +109,10 @@ export default function App() {
 
   useEffect(() => {
     void loadAll()
-    // 状态靠 SSE 推送；这里只兜底：漏事件、页面被浏览器挂起后恢复、SSE 断线期间
-    const t = setInterval(() => void refreshLive(), 30000)
+    // 状态靠 SSE 推送；这里兜底：漏事件、页面被挂起后恢复、SSE 断线期间。
+    // 自动运行开着的时候刷新要更勤（否则改完价要等半分钟才看见）。
+    const every = status?.autoRun ? 8000 : 30000
+    const t = setInterval(() => void refreshLive(), every)
     const onWake = () => {
       if (document.visibilityState === "visible") void refreshLive()
     }
@@ -195,6 +197,14 @@ export default function App() {
     }
   }, [refreshLive])
 
+  // 一轮正在跑（手动或自动）时高频刷新：改价落地后界面几百毫秒内就能看到
+  const running = !!(busy || status?.running || status?.job === "running")
+  useEffect(() => {
+    if (!running) return
+    const t = setInterval(() => void refreshLive(), 1500)
+    return () => clearInterval(t)
+  }, [running, refreshLive])
+
   const runCycle = useCallback(
     async (opts: { live?: boolean } = {}) => {
       setBusy(true)
@@ -238,14 +248,14 @@ export default function App() {
             }${s?.mismatch ? ` · ⚠ ${s.mismatch} 个回读不一致` : ""}`,
           }
         )
-        void refreshStatus()
+        await refreshLive()          // 写完/回读校验后的最终快照，别再让用户手动刷新
       } catch (e) {
         toast.error("运行失败", { description: (e as Error).message, id: t })
       } finally {
         setBusy(false)
       }
     },
-    [cfg?.dry_run, refreshStatus]
+    [cfg?.dry_run, refreshLive]
   )
 
   const patch = useCallback((p: Partial<Config>) => {
@@ -312,6 +322,51 @@ export default function App() {
       toast.error("校准失败", { description: (e as Error).message, id: t })
     }
   }, [])
+
+  /** 单模型最高出价：批量设置 / 清除（空数组 = 一键清掉全部，回落全局值） */
+  const applyCaps = useCallback(
+    async (table: Record<string, number>, msg: string) => {
+      if (!cfg) return
+      try {
+        const res = await api.saveConfig({ ...cfg, model_max_pct_off: table })
+        setCfg(res.config)
+        setOrig(res.config)
+        setDirty(false)
+        toast.success(msg, {
+          description:
+            Object.keys(table).length === 0
+              ? `全部回落到全局上限 ${res.config.max_pct_off}%`
+              : `下一轮决策即生效`,
+        })
+      } catch (e) {
+        toast.error("保存失败", { description: (e as Error).message })
+      }
+    },
+    [cfg]
+  )
+
+  const setCaps = useCallback(
+    async (models: string[], value: number) => {
+      const table = { ...((cfg?.model_max_pct_off as Record<string, number>) || {}) }
+      for (const m of models) table[m] = value
+      await applyCaps(table, `${models.length} 个模型的最高出价已设为 ${value}%`)
+    },
+    [cfg, applyCaps]
+  )
+
+  const clearCaps = useCallback(
+    async (models: string[]) => {
+      const table = { ...((cfg?.model_max_pct_off as Record<string, number>) || {}) }
+      if (models.length === 0) {
+        for (const k of Object.keys(table)) delete table[k]
+        await applyCaps(table, "已清除全部独立上限")
+        return
+      }
+      for (const m of models) delete table[m]
+      await applyCaps(table, `已清除 ${models.length} 个模型的独立上限`)
+    },
+    [cfg, applyCaps]
+  )
 
   const toggleAuto = useCallback(async (v: boolean) => {
     try {
@@ -435,6 +490,9 @@ export default function App() {
                 dryRun={!!cfg?.dry_run}
                 onRun={() => void runCycle()}
                 onPick={setPicked}
+                modelCaps={(cfg?.model_max_pct_off as Record<string, number>) || {}}
+                onSetCaps={setCaps}
+                onClearCaps={clearCaps}
               />
             ) : (
               <MarketTable market={market} loading={marketLoading} onRefresh={(f) => void loadMarket(f)} />
@@ -474,10 +532,18 @@ export default function App() {
           (cfg?.model_max_pct_off as Record<string, number> | undefined)?.[picked?.model ?? ""] ??
           cfg?.max_pct_off
         }
+        maxSource={picked?.maxPctOffSource ?? "global"}
+        globalMax={cfg?.max_pct_off}
         onSaveMax={async (model, value) => {
           const table = { ...((cfg?.model_max_pct_off as Record<string, number>) || {}), [model]: value }
           await saveCfg({ model_max_pct_off: table } as Partial<Config>)
           toast.success(`${model} 的最高出价已设为 ${value}%`)
+        }}
+        onClearMax={async (model) => {
+          const table = { ...((cfg?.model_max_pct_off as Record<string, number>) || {}) }
+          delete table[model]
+          await saveCfg({ model_max_pct_off: table } as Partial<Config>)
+          toast.success(`${model} 已回落到全局上限 ${cfg?.max_pct_off ?? "—"}%`)
         }}
       />
 
