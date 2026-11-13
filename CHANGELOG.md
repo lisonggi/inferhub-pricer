@@ -2,6 +2,66 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [4.0.7] - 2026-11-14
+
+### 修：悬停高亮也被粘左列盖住（这次从根上改）；收入有了自己的刷新按钮
+
+**① 行高亮被粘左列遮挡 —— 根因不是"名字那个 DOM 有背景"**
+
+4.0.6 只在选中态上补了一层，悬停照样不对。用户点名要"从根解决"，查清楚了：
+
+模型名那一格是 `<td>`（不是里面的 `<button>`，preflight 已经把它设成 transparent），
+它必须 `position: sticky; left: 0`，所以横向滚动时**不能透光**。而整行高亮画在 `<tr>` 上，
+是**半透明**的。于是它自己画颜色就必然出问题：
+
+| 这一格画什么 | 结果 |
+|---|---|
+| 不透明底（原来 `bg-background`） | 高亮到格子边缘就断，左侧黄铜竖线也看不见 |
+| 半透明底（原来还带 `group-hover:bg-accent/50`） | 和 `<tr>` 的半透明底**叠成两层** → 这块比整行更深，像被盖住 |
+
+**现在的规则（`web/src/index.css` 里只有这一处）**：
+
+```css
+.desk-pin { background-color: hsl(var(--background)); }          /* 永远不透明 */
+.group:hover .desk-pin { background-image: linear-gradient(...accent / .5, ...) }
+.desk-row-selected .desk-pin { background-image: linear-gradient(...primary / .1, ...) }
+.desk-row-selected .desk-pin:first-of-type { box-shadow: inset 2px 0 0 hsl(var(--primary)) }
+```
+
+底色永远是 opacity 1 的 `--background`，行状态用**同 alpha 的渐变**叠上去 ——
+合成结果和整行逐像素一致，且这一格始终不透明。格子标签里**不许再写 `bg-*`**，
+`tests/test_pin_cell.py` 会盯着（还钉死了渐变用的 alpha 必须和 `<tr>` 一致）。
+
+顺带修掉同一类的另一个遮挡：**第一列（全选/单选复选框）原来不是 sticky**，
+表格一横向滚动就被粘左的模型列盖住。现在两列各自有序地粘住（复选框 `left-0`、
+模型 `left-7`），黄铜竖线只画在最左那一格（否则会有两条）。
+
+**② 收入有了单独刷新按钮**
+
+收入/待结/余额跟成交量走，几秒钟就变，之前只能靠整轮「刷新」带着走。
+现在账号条上「收入」右边有个小 ⟳：**1 次请求**（`/api/verify` → `/me`，
+服务端强制绕过 120 秒缓存），**不跑市场、不改价**。刷完弹一句差额：
+
+    收入 $94.231404 / 比刚才多 $0.008123
+    收入 $94.231404 / 和刚才一样（这段时间没有新成交）
+
+右侧时间戳也改名 **「收入更新于 HH:MM:SS」**，什么时候拉的一目了然。
+
+**③ 按模型收入：查了，拿不到（所以没做）**
+
+- 平台没有任何"按模型聚合"的接口：`/publisher/earnings/{summary,stats,models,by-model,
+  breakdown,daily}`、`/publisher/models/earnings`、`/publisher/stats`、`/publisher/overview`
+  —— 逐个试过，**全部 404**。
+- 唯一带金额的是成交流水 `/publisher/earnings/ledger`（每行有 `model` + `amount_usdc`），
+  但实测 **100 行只覆盖 1 分钟**；一个 24 小时窗口要一千多页，而限流是 30 次/分钟。
+- 每轮本来就取的 `/catalog` 和 `/publisher/upstreams/{slug}/asks` 里，
+  只有 `totalTokenRequests`（我的累计请求数，不是钱）和市场级的
+  `marketEarningsTodayUsdc`（**全市场**今日收入，不是我的）。
+
+所以按"如果不能就算了"，这一项没做。数据都在，只是拿不到"我的、按模型"的钱。
+
+测试：408 条全绿（新增 4 条钉死粘左列规则）；`tsc -b && vite build` 通过。
+
 ## [4.0.6] - 2026-11-14
 
 ### 修：选中一行时，模型名那一格没有高亮（被粘左列的底色盖住了）

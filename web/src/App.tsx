@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { Loader2, RefreshCw } from "lucide-react"
 import { toast } from "sonner"
 
 import { AccountsDialog } from "@/components/AccountsDialog"
@@ -137,6 +138,40 @@ export default function App() {
     setSelfAt(selfAtRef.current)
     return info
   }, [])
+
+  /**
+   * 只刷"钱"：收入 / 待结 / 余额。
+   *
+   * 一次请求（`/api/verify` -> `/me`，服务端强制不走 120 秒缓存）。平台上这几项跟成交量有关，
+   * 几秒钟就会变，所以给了它自己的按钮 —— 不用为了看一眼收入去跑一整轮市场。
+   */
+  const [incomeBusy, setIncomeBusy] = useState(false)
+  const refreshIncome = useCallback(async () => {
+    setIncomeBusy(true)
+    try {
+      const before = Number(account?.balances?.publisher_earnings ?? NaN)
+      const a = await api.verify()
+      const now = Number(a.balances?.publisher_earnings ?? NaN)
+      setAccount(a)
+      selfAtRef.current = Date.now()
+      setSelfAt(selfAtRef.current)
+      const diff = Number.isFinite(before) && Number.isFinite(now) ? now - before : null
+      toast.success(`收入 $${fmtUsd(a.balances?.publisher_earnings)}`, {
+        description:
+          diff === null
+            ? "收入 / 待结 / 余额已更新"
+            : diff > 0
+              ? `比刚才多 $${fmtUsd(diff)}`
+              : diff < 0
+                ? `比刚才少 $${fmtUsd(Math.abs(diff))}`
+                : "和刚才一样（这段时间没有新成交）",
+      })
+    } catch (e) {
+      toast.error("收入刷新失败", { description: (e as Error).message })
+    } finally {
+      setIncomeBusy(false)
+    }
+  }, [account])
 
   /** 状态 + 快照一起刷新（SSE 收到状态事件时用） */
   const refreshLive = useCallback(async (force = false) => {
@@ -610,7 +645,7 @@ export default function App() {
             <span key={r} className="rounded-sm border border-border px-1 text-[10px]">{r}</span>
           ))}
           {moneyRows(account.balances).map(([k, label, value]) => (
-            <span key={k} className="flex items-baseline gap-1" title={k}>
+            <span key={k} className="flex items-center gap-1" title={k}>
               <span className="text-[10px] text-muted-foreground">{label}</span>
               <span
                 className={cn(
@@ -620,12 +655,28 @@ export default function App() {
               >
                 ${fmtUsd(value)}
               </span>
+              {k === "publisher_earnings" && (
+                <button
+                  type="button"
+                  onClick={() => void refreshIncome()}
+                  disabled={incomeBusy}
+                  className="rounded-sm border border-border p-[2px] text-muted-foreground hover:border-primary/60 hover:text-primary disabled:opacity-50"
+                  aria-label="刷新收入"
+                  title="只刷新收入 / 待结 / 余额（1 次请求，不跑市场、不改价）"
+                >
+                  {incomeBusy ? (
+                    <Loader2 aria-hidden="true" className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <RefreshCw aria-hidden="true" className="h-3 w-3" />
+                  )}
+                </button>
+              )}
             </span>
           ))}
           <span className="num ml-auto flex items-center gap-2">
             {selfAt !== null && (
-              <span className="text-[10px]" title="上一次把账号 / 余额 / 收入拉下来的时刻">
-                刷新于 {new Date(selfAt).toLocaleTimeString("zh-CN", { hour12: false })}
+              <span className="text-[10px]" title="上一次把收入 / 待结 / 余额拉下来的时刻">
+                收入更新于 {new Date(selfAt).toLocaleTimeString("zh-CN", { hour12: false })}
               </span>
             )}
             <span>{status?.keyMasked}</span>

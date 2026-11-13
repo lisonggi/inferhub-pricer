@@ -359,7 +359,7 @@ export function DeskTable(props: Props) {
         <table className="w-full border-separate border-spacing-0 text-left" aria-label="我的挂单与这一轮的决策">
           <thead className="sticky top-0 z-20">
             <tr className="desk-head text-[10px] font-normal text-muted-foreground">
-              <th scope="col" className="w-7 px-1.5 py-1.5">
+              <th scope="col" className="sticky left-0 z-20 w-7 desk-head px-1.5 py-1.5">
                 <input
                   type="checkbox"
                   className="h-3.5 w-3.5 accent-[hsl(var(--primary))]"
@@ -368,7 +368,7 @@ export function DeskTable(props: Props) {
                   aria-label="全选"
                 />
               </th>
-              <th scope="col" className="sticky left-0 z-20 desk-head px-2 py-1.5 font-normal">模型</th>
+              <th scope="col" className="sticky left-7 z-20 desk-head px-2 py-1.5 font-normal">模型</th>
               <th scope="col" className="w-[92px] px-2 py-1.5 text-right font-normal">我的折扣</th>
               <th scope="col" className="w-[116px] px-2 py-1.5 font-normal">
                 <span aria-hidden="true">价尺（贵 → 便宜）</span>
@@ -397,7 +397,7 @@ export function DeskTable(props: Props) {
                     isSel && "desk-row-selected"
                   )}
                 >
-                  <td className="px-1.5 py-[6px]" onClick={(e) => e.stopPropagation()}>
+                  <td className="desk-pin sticky left-0 z-10 px-1.5 py-[6px]" onClick={(e) => e.stopPropagation()}>
                     <input
                       type="checkbox"
                       className="h-3.5 w-3.5 accent-[hsl(var(--primary))]"
@@ -407,24 +407,10 @@ export function DeskTable(props: Props) {
                     />
                   </td>
 
-                  {/* 模型（粘左）
-                      这一格必须是不透明底（横向滚动时不能透出后面的单元格），
-                      于是一行的高亮到这儿就断了 —— 所以选中时在这里再叠一层同样的黄铜底
-                      + 左边缘那根竖线，让"选中"一直连到最左边。 */}
-                  <td className="sticky left-0 z-10 bg-background px-2 py-[6px] group-hover:bg-accent/50">
-                    {isSel && (
-                      <>
-                        <span
-                          aria-hidden="true"
-                          className="pointer-events-none absolute inset-0 bg-primary/10"
-                        />
-                        <span
-                          aria-hidden="true"
-                          className="pointer-events-none absolute inset-y-0 left-0 w-[2px] bg-primary"
-                        />
-                      </>
-                    )}
-                    <div className="relative flex items-center gap-1.5">
+                  {/* 模型（粘左）：底色/悬停/选中全部由 .desk-pin 一处决定（见 index.css），
+                      这里不许再写任何 bg-*，否则又会盖住行高亮。 */}
+                  <td className="desk-pin sticky left-7 z-10 px-2 py-[6px]">
+                    <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         translate="no"

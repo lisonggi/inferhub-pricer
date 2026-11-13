@@ -158,6 +158,30 @@
     background: hsl(var(--primary) / 0.1);
     box-shadow: inset 2px 0 0 hsl(var(--primary));
   }
+  /*
+    粘左的模型列：全表唯一一个"必须不透明"的格子（横向滚动时不能透出后面的单元格）。
+
+    行高亮画在 <tr> 上、是半透明的，所以这一格不能自己再画一层颜色：
+      · 画不透明底 -> 高亮到格子边缘就断了（左侧竖线也看不见）
+      · 画半透明底 -> 和 <tr> 的半透明底叠成两层，这块比整行更深，像被盖住
+
+    解法：底色永远是 opacity 1 的 --background，行状态用**同 alpha 的渐变**叠上去。
+    合成结果 = 整行同色，且这一格始终不透明。悬停优先于选中，和 <tr> 上的规则一致。
+  */
+  .desk-pin {
+    background-color: hsl(var(--background));
+    background-image: none;
+  }
+  .group:hover .desk-pin {
+    background-image: linear-gradient(hsl(var(--accent) / 0.5), hsl(var(--accent) / 0.5));
+  }
+  .desk-row-selected .desk-pin {
+    background-image: linear-gradient(hsl(var(--primary) / 0.1), hsl(var(--primary) / 0.1));
+  }
+  /* 黄铜竖线只画一次：画在整行最左边那一格上（两列都粘住，不能画两条） */
+  .desk-row-selected .desk-pin:first-of-type {
+    box-shadow: inset 2px 0 0 hsl(var(--primary));
+  }
   .brass {
     color: hsl(var(--primary));
   }
