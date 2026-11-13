@@ -44,12 +44,13 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import List, Optional, Tuple
 
+from . import market as market_mod
 from .price import (PCT_MAX, PCT_MIN, close_price, finalize_pct, fmt,
                     next_cheaper_pct, pct_of, price_of)
 
 TICK = 0.1                       # 平台价格网格（百分点）
 FOLLOW_TIGHT = 0.5               # 对手跟价倾向 >= 这个值 -> 破价没用（我降一格它跟一格）
-DUMP_OUTLIER_RATIO = 4.0         # 最低价比次低便宜超过这么多倍 -> 判定为僵尸挂单
+DUMP_OUTLIER_RATIO = market_mod.DUMP_OUTLIER_RATIO   # 唯一来源在 market.py
 MAD_SIGMA = 5.0                  # 中位数 ± 这个倍数的稳健标准差以外 -> 离群
 
 

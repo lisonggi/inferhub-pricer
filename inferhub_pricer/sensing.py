@@ -18,6 +18,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Optional, Tuple
 
+from . import market as market_mod
 from .ladder import build_ladder, parse_price_points
 from .price import close_price, price_of
 
@@ -27,13 +28,6 @@ SWAP_TTL = 8 * 60             # 一次改价的观测最多留这么久（超时
 SLOT_TTL = 45 * 60            # 实测值多久内算"新鲜"（超过只标记陈旧，继续用）
 SLOT_MAX_TTL = 6 * 3600       # 超过这么久直接丢弃（额度会变）
 SLOT_ZERO_STRIKES = 3         # k=0 与"簿没刷新"表现相同 -> 连续这么多次才敢认 0
-
-# ---- 「市场主力价」的判据（内部常数，不是用户设置）------------------------
-# 一个价位要算"有分量"，得同时满足：至少 THIN_MIN_UNITS 家，且不少于对手总数的 THIN_SHARE
-# 低于这个量的档位视为零星挂单（跟价机器人、僵尸挂单），不作为定价参照。
-THIN_MIN_UNITS = 3
-THIN_SHARE = 0.01
-
 
 def f(value) -> Optional[float]:
     if value in (None, ""):
@@ -127,28 +121,6 @@ def resolve_supply(slot_rec, swap, book, routable: Optional[int]) -> dict:
         "stale": bool(ts and time.time() - ts > SLOT_TTL),
         "age": None if not ts else time.time() - ts,
     }
-
-
-def market_reference(units, min_units: int = THIN_MIN_UNITS,
-                     share: float = THIN_SHARE):
-    """从「对手阶梯」里找出**市场主力价**：跳过零星小档，取第一个够分量的价位。
-
-    返回 (ref_price, ref_units, thin_units)：
-        ref_price   主力价（价低者在前；全都很零星时退回最便宜那一档）
-        ref_units   主力那一档的家数
-        thin_units  比主力价更便宜、但只是零星几家的卖家总数（给用户解释用）
-    """
-    tiers = [(float(p), int(c)) for p, c in (units or ()) if p and (c or 0) > 0]
-    if not tiers:
-        return None, 0, 0
-    total = sum(c for _, c in tiers)
-    need = max(int(min_units), int(math.ceil(total * float(share))))
-    thin = 0
-    for price, cnt in tiers:
-        if cnt >= need:
-            return price, cnt, thin
-        thin += cnt
-    return tiers[0][0], tiers[0][1], 0          # 全都零星：退回最便宜那一档
 
 
 # ---------------------------------------------------------------------------
@@ -265,7 +237,8 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
     else:
         remove = min(tier, 1)
     ladder = build_ladder(card_model, my_ask, remove, side="in")
-    ref_price, ref_units, thin_units = market_reference(ladder.units)
+    view = market_mod.view(ladder.units, official)     # 「市场价」的唯一算法
+    ref_price, ref_units, thin_units = view.ref_price, view.ref_units, view.thin_units
 
     # 我的成交 / 额度
     window = float((sales or {}).get("window") or 1800.0)

@@ -33,7 +33,7 @@ from pathlib import Path
 
 from .__about__ import __version__ as VERSION
 from .api import PUBLIC_CATALOG_URL, ApiError, Hub, get_public_json
-from . import ladder, rowview, sensing
+from . import ladder, market as market_mod, rowview, sensing
 from . import pause as pause_mod
 from .engine import Engine
 from .fsutil import atomic_write_json, read_json
@@ -181,7 +181,6 @@ class PublicMarket:
             err = err or "行情接口暂时不可用，最近成交价沿用缓存"
 
         sus_pct = float(cfg.get("suspicious_price_pct_of_official") or 0.0)
-        ratio = 4.0            # 与 control.DUMP_OUTLIER_RATIO 一致：离群太多就不跟
         try:
             mine = (self.mine() or {}) if self.mine else {}
         except Exception:  # noqa: BLE001
@@ -196,7 +195,7 @@ class PublicMarket:
             asks_out = sorted(float(a) for a in (pricing.get("asks_out") or []) if a)
             o_in = float(pricing.get("official_in") or 0) or None
             o_out = float(pricing.get("official_out") or 0) or None
-            tick = (o_in or 0.0) * TICK_PP / 100.0 or 0.0
+            tick = market_mod.tick_of(o_in)
 
             # 公开目录里的挂单是「所有人的」，包含我自己。能定位到我的报价时先把我自己摘掉，
             # 这样"对手供给"才是纯对手（否则会把自己当成对手，白让利润）。
@@ -206,7 +205,7 @@ class PublicMarket:
             if o_in and item["id"] in mine:
                 my_pct, my_units = mine[item["id"]]
                 my_price = o_in * (1 - float(my_pct) / 100.0)
-                tol = max(0.5 * tick, my_price * 0.0005)
+                tol = max(market_mod.TICK_SHARE * tick, my_price * 0.0005)
                 kept = []
                 for a in asks_in:
                     if my_removed < int(my_units) and abs(a - my_price) <= tol:
@@ -235,15 +234,10 @@ class PublicMarket:
                 })
                 continue
 
-            floor = rivals[0]
-            tied = [a for a in rivals if a <= floor + 0.5 * tick]
-            higher = [a for a in rivals if a > floor + 0.5 * tick]
-            second = higher[0] if higher else None
-            flag = ""
-            if o_in and sus_pct and floor < o_in * sus_pct / 100.0:
-                flag = "dump"
-            elif ratio and second and floor * ratio < second:
-                flag = "outlier"
+            # 「市场价」的唯一算法：合档 -> 最低价 / 次低 / 供给 / 砸价标记
+            tiers = market_mod.collapse(rivals, o_in)
+            v = market_mod.view(tiers, o_in, sus_pct=sus_pct)
+            floor, second, flag = v.floor, v.second, v.flag
             rows.append({
                 "model": item["id"],
                 "family": item.get("upstream_label") or item.get("owned_by") or "",
@@ -252,15 +246,15 @@ class PublicMarket:
                 "floorIn": round(floor, 8),
                 "floorOut": round(asks_out[0], 8) if asks_out else None,
                 "floorPctOff": round(100 * (1 - floor / o_in), 2) if o_in else None,
-                "floorUnits": len(tied),
-                "tier": len(tied),
-                "supply": len(rivals),
+                "floorUnits": v.floor_units,
+                "tier": v.floor_units,
+                "supply": v.supply,
                 "myUnits": my_units,
                 "mineRemoved": my_removed,
                 "second": round(second, 8) if second else None,
                 "secondPctOff": round(100 * (1 - second / o_in), 2) if (o_in and second) else None,
-                "maxAskIn": round(rivals[-1], 8),
-                "spreadX": round(rivals[-1] / floor, 1) if floor else None,
+                "maxAskIn": round(v.max_price, 8) if v.max_price else None,
+                "spreadX": round(v.max_price / floor, 1) if (floor and v.max_price) else None,
                 "lastRate": rates.get(item["id"]),
                 "lastRatePctOff": (round(100 * (1 - rates[item["id"]] / o_in), 2)
                                    if (o_in and rates.get(item["id"])) else None),
@@ -294,18 +288,6 @@ class PublicMarket:
 # ---------------------------------------------------------------------------
 # 控制台状态（配置 / 状态 / 任务 / 日志）
 # ---------------------------------------------------------------------------
-def _market_ref_pct(card: Optional[dict], official: float) -> Optional[float]:
-    """从目录卡算这个模型现在的市场主力价（折扣 %）。停售期间界面就看这个。"""
-    if not card or not official:
-        return None
-    try:
-        units = ladder.build_ladder(card, None, 0, side="in").units
-    except Exception:                             # noqa: BLE001
-        return None
-    ref_price = sensing.market_reference(units)[0]
-    return pct_of(official, ref_price) if ref_price else None
-
-
 def _official_of(cards, uuid: str) -> Optional[float]:
     """目录卡里的官方价（input）。"""
     for card in cards or []:
@@ -991,7 +973,7 @@ class Console:
         for name, rec in store.items():
             card = by_uuid.get(rec.uuid) or by_upid.get(name.rsplit("/", 1)[-1])
             official = _official_of(cards, rec.uuid) or 0.0
-            ref_pct = _market_ref_pct(card, official)      # 适配器：从目录卡读市场价
+            ref_pct = Engine._market_snapshot(card, official)[0]   # 唯一的市场价算法
             ok, why = pause_mod.should_resume(rec, ref_pct, now)
             if not ok:
                 waiting.append(name)

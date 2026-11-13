@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from .api import Hub
-from . import control, estimate, pause as pause_mod, rowview, safety, sensing
+from . import control, estimate, market as market_mod, pause as pause_mod, rowview, safety, sensing
 from .control import Decision, Reason
 from .ladder import build_ladder, parse_price_points
 from .log import Log
@@ -903,10 +903,10 @@ class Engine:
             return None, 0, None
         if not units:
             return None, 0, None
-        ref_price, ref_units = sensing.market_reference(units)[:2]
-        floor_pct = pct_of(official, units[0][0])
-        return ((pct_of(official, ref_price) if ref_price else None),
-                int(ref_units or 0), floor_pct)
+        view = market_mod.view(units, official)
+        return ((pct_of(official, view.ref_price) if view.ref_price else None),
+                int(view.ref_units or 0),
+                (pct_of(official, view.floor) if view.floor else None))
 
     @staticmethod
     def _market_ref(card: Optional[dict], official: float) -> Tuple[Optional[float], int]:

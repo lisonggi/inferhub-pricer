@@ -123,7 +123,7 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 
 **参照价必须是「市场主力价」，不是最低挂单价。** 实测踩过的坑：`cbcn/deepseek-v4-pro`
 上只有 3 个散户跟我同价，而市场主力在 94.3%（178 家）/93.5%（1180 家）。拿 min() 当参照
-会被这几个散户钉死在市场价的 43% 上。实现见 `sensing.market_reference()`（跳过零星小档），
+会被这几个散户钉死在市场价的 43% 上。实现见 `market.view()`（跳过零星小档），
 别改回 `min()`。
 
 其余硬约定：
@@ -174,6 +174,7 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 | `inferhub_pricer/price.py` | pctOff ↔ 价格、0.1 格取整、`finalize_pct`（夹进区间 + 吸附） | 所有价格必须落回 0.1 网格 |
 | `inferhub_pricer/pause.py` | 停售：`PauseRecord`/`PauseStore`/`should_resume`/`status_text`/`row_fields` | **「回升一格就恢复」只此一份**；引擎与控制台都只调它 |
 | `inferhub_pricer/rowview.py` | **行契约单一真源**：`FIELDS` 字段表、`project()`、`patch()`、契约文件 | 加一列只改这张表；`tests/golden/row_contract.json` 与 `types.ts` 都被测试对账 |
+| `inferhub_pricer/market.py` | **市场价唯一算法**：`tick_of`/`collapse`/`view`，同价容差、零星档、主力价、砸价判定 | 撮合簿与公开挂单两条管线都走它；**不许**再各写一份 |
 | `inferhub_pricer/webapp.py` | 控制台后端（`Console`、SSE、`/api/*`） | `--demo` 必须 `persist=False`，绝不碰真实 config/state |
 | `inferhub_pricer/log.py` | 结构化日志 + 轮转 + SSE sink | 接收器抛异常不能影响调价 |
 | `web/src/**` | 前端（Vite + React + shadcn） | 折扣为主、价格为辅；`types.ts` 的 `Row` 由 `tests/test_rowview.py` 与字段表逐键对账 |

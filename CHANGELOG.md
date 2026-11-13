@@ -2,6 +2,39 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [3.8.0] - 2026-11-14
+
+### 重构：「市场什么价」只有一个算法（架构评审第 3 项）
+
+同一个问题以前有三套答案：
+
+| 在哪 | 干了什么 |
+|---|---|
+| `sensing.market_reference()` | 算「市场主力价」（跳过零星小档） |
+| `webapp.PublicMarket._build()` | **自己又来一遍**：自带 `0.5 × tick` 同价容差，还手抄了一个 `ratio = 4.0`（注释写着"与 control 一致"） |
+| `engine._market_snapshot()` + `webapp._market_ref_pct()` | 各自再包一层转成折扣百分比（两份逐行相同的代码） |
+
+后果：「我的模型」页签的市场主力价来自 `/catalog`，「全市场行情」页签的最低折扣来自
+`/v1/models` —— 两条管线、三种同价容差。改参照价只改了其中一侧，两个页签就可能互相矛盾。
+
+现在只有 `inferhub_pricer/market.py`：
+
+    tick_of(official)                          # 一格（0.1pp）在价格上是多少钱
+    collapse(prices, official) -> tiers        # 原始挂单价 -> ((价位, 家数), ...)
+    view(tiers, official, sus_pct=...)         # 最低价 / 主力价 / 次低 / 供给 / 砸价标记
+
+| 之前 | 现在 |
+|---|---|
+| `sensing.market_reference()` + `THIN_MIN_UNITS`/`THIN_SHARE` | 算法搬进 `market.view()`，sensing 只是调用方 |
+| `PublicMarket._build()` 自带 0.5 tick 与 4.0 | `market.collapse()` + `market.view()`，倍率只剩 `market.DUMP_OUTLIER_RATIO` |
+| `webapp._market_ref_pct()`（`engine._market_snapshot()` 的逐行拷贝） | 删除，控制台直接调引擎那一个适配器 |
+| `control.DUMP_OUTLIER_RATIO = 4.0` 与 webapp 里手抄的 `4.0` | 都指向 `market.DUMP_OUTLIER_RATIO` |
+
+行为零变化：撮合簿这条路的最低/主力/零星家数与以前逐值相同；`/api/market` 的
+`floorIn` / `floorUnits` / `second` / `supply` / `maxAskIn` / `flag` 也相同
+（`TestPublicMarket` 的既有断言原样通过）。测试 346 条全绿（新增 `tests/test_market.py` 18 条，
+`test_sensing` 里那 4 条跟着算法搬到 `test_market`）。
+
 ## [3.7.0] - 2026-11-14
 
 ### 重构：一条决策行只投影一次（架构评审第 1 项）
