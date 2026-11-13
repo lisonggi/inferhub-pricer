@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from .api import Hub
+from . import bounds as bounds_mod
 from . import control, estimate, market as market_mod, pause as pause_mod, rowview, safety, sensing
 from .control import Decision, Reason
 from .ladder import build_ladder, parse_price_points
@@ -737,8 +738,7 @@ class Engine:
                 continue                    # 未定价/图像模型：pctOff 没有意义
             book = parse_price_points(cards.get(mid) or {}, side="in")
             max_ask = _f(a.get("maxAskIn")) or 0.0
-            lo = pct_of(official, max_ask) if max_ask else 50.0
-            lo = max(50.0, 50.0 if lo is None else lo)
+            lo = bounds_mod.bounds(official, max_ask_price=max_ask).lo   # 最贵能贵到哪
             room = p0 - lo
             if room < 0.3:
                 continue                    # 已经贴着平台最贵价，没法再往上探

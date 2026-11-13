@@ -232,6 +232,8 @@ export interface SchemaField {
 export interface Schema {
   groups: { id: string; title: string; desc: string }[]
   fields: SchemaField[]
+  /** 平台接受的 pctOff 网格（唯一真源在后端 price.py，前端不许硬编码） */
+  grid?: { min: number; max: number; tick: number }
 }
 
 export interface MarketRow {

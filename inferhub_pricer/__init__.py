@@ -5,6 +5,7 @@
 
     params      参数唯一真源（一张 SPECS 表 -> 默认值 / 校验 / 前端 schema）
     price       价格 <-> pctOff 换算，0.1pp 网格取整
+    bounds      「这个价允不允许」：可行区间 + clamp/fits/explain（唯一真源）
     ladder      纯函数：把平台的挂单数据整理成 [(价位, 卖家数)] 并剔除我自己
     market      市场视图：同价容差 / 零星档剔除 / 市场主力价 / 砸价判定（唯一算法）
     sensing     感知层：平台数据 -> ModelFacts（含双向差分实测的"我挂出了几家"）
@@ -32,6 +33,7 @@ from .ladder import Ladder, build_ladder, parse_price_points
 from .log import Log
 from .params import (DEFAULTS, GROUPS, SPECS, Spec, defaults, model_selected,
                      resolve, schema, validate_patch)
+from .bounds import Bounds, bounds
 from .pause import PauseRecord, PauseStore, should_resume
 from .price import (PCT_MAX, PCT_MIN, TICK_PP, finalize_pct, pct_of, price_of,
                     close_price, fmt, snap_down, snap_up)
@@ -48,6 +50,7 @@ __all__ = [
     "Log",
     "DEFAULTS", "GROUPS", "SPECS", "Spec", "defaults", "model_selected",
     "resolve", "schema", "validate_patch",
+    "Bounds", "bounds",
     "PauseRecord", "PauseStore", "should_resume",
     "PCT_MAX", "PCT_MIN", "TICK_PP", "finalize_pct", "pct_of", "price_of",
     "close_price", "fmt", "snap_down", "snap_up",

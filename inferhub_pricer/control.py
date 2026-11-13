@@ -44,7 +44,9 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import List, Optional, Tuple
 
+from . import bounds as bounds_mod
 from . import market as market_mod
+from .bounds import Bounds
 from .price import (PCT_MAX, PCT_MIN, close_price, finalize_pct, fmt,
                     next_cheaper_pct, pct_of, price_of)
 
@@ -384,30 +386,12 @@ def decide(facts, est, p: dict) -> Decision:
 # ---------------------------------------------------------------------------
 # 边界 / 输出
 # ---------------------------------------------------------------------------
-@dataclass
-class Bounds:
-    lo: float          # 允许的最小折扣（最贵）
-    hi: float          # 允许的最大折扣（最便宜）
-    abs_floor_pct: Optional[float] = None   # 绝对底价对应的折扣（价格不能低于它）
-
-
 def _bounds(facts, p: dict) -> Bounds:
-    """pctOff 的可行区间。lo = 最贵能贵到哪，hi = 最便宜能便宜到哪。"""
-    official = float(facts.official or 0.0)
-    hi = min(float(p["max_pct_off"]), PCT_MAX)                 # 护城河 + 平台上限
-    abs_floor = official * float(p["min_price_pct_of_official"]) / 100.0
-    if abs_floor > 0:
-        pct = _pct_of_price(official, abs_floor)
-        if pct is not None:
-            hi = min(hi, pct)                                  # 绝对底价
-    hi = max(hi, PCT_MIN)
-    abs_floor_pct = _pct_of_price(official, abs_floor) if abs_floor > 0 else None
-    lo = PCT_MIN
-    if facts.max_ask_price:
-        pct = _pct_of_price(official, float(facts.max_ask_price))
-        if pct is not None:
-            lo = max(lo, pct)                                  # 平台允许的最贵价
-    return Bounds(lo=min(lo, hi), hi=hi, abs_floor_pct=abs_floor_pct)
+    """pctOff 的可行区间 —— 定义在 bounds 模块（决策与手动改价共用同一份）。"""
+    return bounds_mod.bounds(facts.official,
+                             max_pct_off=p.get("max_pct_off"),
+                             max_ask_price=facts.max_ask_price,
+                             min_price_pct_of_official=p.get("min_price_pct_of_official"))
 
 
 def _emit(base: Decision, target_pct: float, bounds: Bounds,

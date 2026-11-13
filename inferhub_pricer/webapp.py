@@ -33,6 +33,7 @@ from pathlib import Path
 
 from .__about__ import __version__ as VERSION
 from .api import PUBLIC_CATALOG_URL, ApiError, Hub, get_public_json
+from . import bounds as bounds_mod
 from . import ladder, market as market_mod, rowview, sensing
 from . import pause as pause_mod
 from .engine import Engine
@@ -873,26 +874,16 @@ class Console:
         row = next((r for r in ((self.last or {}).get("rows") or [])
                     if r.get("uuid") == uuid and r.get("slug") == slug), None) or {}
         p = resolve(self.cfg, row.get("model") or f"{slug}/{uuid}")
-        lo = PCT_MIN                                            # 平台固定下限
-        hi = min(PCT_MAX, float(p["max_pct_off"]))
         forced = bool(force)
-        if not (lo <= pct <= hi):
+        # 护栏只有一份定义（bounds 模块）：决策路径与手动改价路径用的是同一个区间
+        lim = bounds_mod.bounds(row.get("official"),
+                                max_pct_off=p.get("max_pct_off"),
+                                min_price_pct_of_official=p.get("min_price_pct_of_official"))
+        if not lim.fits(pct):
             if not forced:
-                raise RuntimeError(
-                    f"pctOff {pct} 超出这个模型的最高出价 {hi}"
-                    f"（全局 max_pct_off 或单模型 model_max_pct_off）；确实要越过请打开强制开关")
-            self.log.warn(f"手动改价越过最高出价：pctOff {pct} > {hi}（强制下发）")
-        official = row.get("official")
-        if official:
-            hard_min = float(official) * float(p["min_price_pct_of_official"]) / 100.0
-            if hard_min > 0:
-                floor_pct = min(PCT_MAX, 100.0 * (1.0 - hard_min / float(official)))
-                if pct > floor_pct + 1e-9:
-                    if not forced:
-                        raise RuntimeError(
-                            f"pctOff {pct} 会跌破你的绝对底价（官方价的 "
-                            f"{float(p['min_price_pct_of_official']):.2f}%），最多 {floor_pct:.1f}")
-                    self.log.warn(f"手动改价跌破绝对底价：pctOff {pct} > {floor_pct:.1f}（强制下发）")
+                raise RuntimeError(lim.explain(pct) +
+                                   "；确实要越过请打开强制开关")
+            self.log.warn(f"手动改价越过护栏：{lim.explain(pct)}（强制下发）")
         dry = bool(self.cfg.get("dry_run", True)) and not forced
         if not dry:
             self.get_hub().set_ask(slug, uuid, pct)
@@ -1134,7 +1125,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/job":
                 return self._json(CONSOLE.job)
             if path == "/api/schema":
-                return self._json(schema())
+                return self._json({**schema(),
+                                   "grid": {"min": PCT_MIN, "max": PCT_MAX, "tick": TICK_PP}})
             if path == "/api/market":
                 force = (q.get("force") or ["0"])[0] in ("1", "true", "yes")
                 return self._json(CONSOLE.public_market(force=force, wait=40.0 if force else 0.0))

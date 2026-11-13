@@ -607,6 +607,7 @@ export default function App() {
           (cfg?.model_max_pct_off as Record<string, number> | undefined)?.[picked?.model ?? ""] ??
           cfg?.max_pct_off
         }
+        grid={schema?.grid}
         maxSource={picked?.maxPctOffSource ?? "global"}
         globalMax={cfg?.max_pct_off}
         onSaveMax={async (model, value) => {

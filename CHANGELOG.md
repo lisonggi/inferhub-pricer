@@ -2,6 +2,39 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [3.10.0] - 2026-11-14
+
+### 重构：「这个价允不允许」只有一个定义（架构评审第 5 项）
+
+「你不能低于这里」以前被推导了三遍：
+
+| 在哪 | 怎么推的 |
+|---|---|
+| `control._bounds()` + `_clamp_pct()` | 决策路径：算出区间、夹住目标价 |
+| `webapp.manual_ask()` | 手动改价路径：**自己再推一遍**区间，错误文案还不一样 |
+| `PriceDialog.tsx` | 前端硬编码 `50` / `99.9`，不读 `/api/schema` |
+
+这里正是「手输一个价就能把利润漏掉」的地方，却是三份实现。
+
+现在只有 `inferhub_pricer/bounds.py`：
+
+    b = bounds(official, max_pct_off=…, max_ask_price=…, min_price_pct_of_official=…)
+    b.lo / b.hi             允许的最贵 / 最便宜（折扣 %）
+    b.clamp(pct)            收进区间并吸附到 0.1 格
+    b.fits(pct)             在区间内吗
+    b.explain(pct)          不在的话为什么（一句人话，界面直接显示）
+
+| 之前 | 现在 |
+|---|---|
+| `control.Bounds` 与 `control._bounds()` | 搬进 `bounds` 模块，`control` 只是调用方（`control.Bounds` 仍可用） |
+| `manual_ask` 里第二次推导 lo/hi + 两段不同文案 | `bounds(...)` + `explain()`，报错文案与决策路径同源 |
+| `engine` 里 `pct_of(...) if max_ask else 50.0` + `max(50.0, ...)` | `bounds(official, max_ask_price=max_ask).lo` |
+| `PriceDialog` 硬编码 50 / 99.9 / 0.1 | `/api/schema` 新增 `grid: {min,max,tick}`，前端读它；兜底默认值由测试钉死等于 `price.py` 常数 |
+
+测试：367 条全绿（新增 `tests/test_bounds.py` 15 条，其中一条比对前端兜底默认值与
+`PCT_MIN`/`PCT_MAX`/`TICK_PP`）。手动改价的报错文案变了（更具体：撞的是哪条护栏、
+超到哪一位），对应断言同步更新。
+
 ## [3.9.0] - 2026-11-14
 
 ### 重构：原因码自带分类，前端不再抄一份影子表（架构评审第 6 项）

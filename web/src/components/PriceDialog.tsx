@@ -33,6 +33,8 @@ interface Props {
   maxSource?: "model" | "global"
   /** 全局上限（清除后回落到的值） */
   globalMax?: number
+  /** 平台接受的 pctOff 网格（来自 /api/schema，不许在这里硬编码） */
+  grid?: { min: number; max: number; tick: number }
 }
 
 export function PriceDialog({
@@ -45,6 +47,7 @@ export function PriceDialog({
   onClearMax,
   maxSource,
   globalMax,
+  grid = { min: 50, max: 99.9, tick: 0.1 },
 }: Props) {
   const [pct, setPct] = useState(90)
   const [force, setForce] = useState(false)
@@ -70,7 +73,7 @@ export function PriceDialog({
         <DialogHeader>
           <DialogTitle className="font-mono text-base">{row.model}</DialogTitle>
           <DialogDescription>
-            平台只接受 <b>pctOff</b>（折扣百分比，越大越便宜，0.1 步进，50–99.9），同时作用于 input / output。
+            平台只接受 <b>pctOff</b>（折扣百分比，越大越便宜，{grid.tick} 步进，{grid.min}–{grid.max}），同时作用于 input / output。
             对手 95.1%、你 95.2% 就是「你比他便宜 0.1pp」。
           </DialogDescription>
         </DialogHeader>
@@ -105,17 +108,27 @@ export function PriceDialog({
             <div className="flex items-center gap-2">
               <Input
                 type="number"
-                min={50}
-                max={99.9}
+                min={grid.min}
+                max={grid.max}
                 step={0.1}
                 value={pct}
-                onChange={(e) => setPct(Math.max(50, Math.min(99.9, Number(e.target.value) || 50)))}
+                onChange={(e) =>
+                    setPct(
+                      Math.max(grid.min, Math.min(grid.max, Number(e.target.value) || grid.min))
+                    )
+                  }
                 className="tabular h-8 w-24 text-right"
               />
               <span className="text-xs text-muted-foreground">%</span>
             </div>
           </div>
-          <Slider value={[pct]} min={50} max={99.9} step={0.1} onValueChange={(v) => setPct(v[0])} />
+          <Slider
+                value={[pct]}
+                min={grid.min}
+                max={grid.max}
+                step={grid.tick}
+                onValueChange={(v) => setPct(v[0])}
+              />
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <Badge variant="secondary">成交价 ≈ ${fmtPrice(price)}</Badge>
             {gap !== null && (
@@ -150,14 +163,14 @@ export function PriceDialog({
                   {maxPctOff == null ? "—" : `${maxPctOff}%`}
                 </b>
                 （{maxSource === "model" ? "单模型单独设的" : `全局值 ${globalMax ?? "—"}%`}）。
-                有的模型本来就该打到 99.9，全局一刀切会把它卡死卖不出去
+                有的模型本来就该打到 {grid.max}，全局一刀切会把它卡死卖不出去
               </span>
             </span>
             <input
               type="number"
-              min={50}
-              max={99.9}
-              step={0.1}
+              min={grid.min}
+              max={grid.max}
+              step={grid.tick}
               value={cap}
               onChange={(e) => setCap(Number(e.target.value))}
               className="tabular w-24 rounded-md border bg-background px-2 py-1 text-right text-xs"
