@@ -407,9 +407,24 @@ export function DeskTable(props: Props) {
                     />
                   </td>
 
-                  {/* 模型（粘左） */}
+                  {/* 模型（粘左）
+                      这一格必须是不透明底（横向滚动时不能透出后面的单元格），
+                      于是一行的高亮到这儿就断了 —— 所以选中时在这里再叠一层同样的黄铜底
+                      + 左边缘那根竖线，让"选中"一直连到最左边。 */}
                   <td className="sticky left-0 z-10 bg-background px-2 py-[6px] group-hover:bg-accent/50">
-                    <div className="flex items-center gap-1.5">
+                    {isSel && (
+                      <>
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-0 bg-primary/10"
+                        />
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-y-0 left-0 w-[2px] bg-primary"
+                        />
+                      </>
+                    )}
+                    <div className="relative flex items-center gap-1.5">
                       <button
                         type="button"
                         translate="no"
