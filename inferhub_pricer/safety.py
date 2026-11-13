@@ -95,11 +95,11 @@ def screen(decision, state: dict, now: Optional[float] = None):
         if spent_model + depth > MAX_CUT_TICKS_PER_MODEL_DAY + 1e-9:
             return _hold(decision, Reason.HOLD_BUDGET,
                          f"这个模型今天让价比最低价已经低了 {spent_model:.1f} 格，"
-                         f"到上限了，明天再让"), "budget_model"
+                         f"今天的让价额度用完了，明天再让"), "budget_model"
         if spent_total + depth > MAX_CUT_TICKS_TOTAL_DAY + 1e-9:
             return _hold(decision, Reason.HOLD_BUDGET,
                          f"今天所有模型合计已经让了 {spent_total:.0f} 格价，"
-                         f"到上限了，明天再让"), "budget_total"
+                         f"今天的让价额度用完了，明天再让"), "budget_total"
         rec["cut_ticks"] = spent_model + depth
         store["cut_ticks"] = spent_total + depth
         models[decision.model] = rec
@@ -148,7 +148,7 @@ def clear(state: dict, models=None, now: Optional[float] = None) -> dict:
 
 
 def _hold(decision, reason, message: str):
-    # 原因码必须和「已经到最高折扣」分开：那是"想改、但上限不让"，
+    # 原因码必须和「已经到最高折扣」分开：那是"想改、但最高折扣不让"，
     # 这是"系统自己熔断"，两种情况用户该做的事完全不同（后者只要等）。
     # message 是直接显示给人的中文整句，别在这里塞代码名。
     return replace(decision, action=HOLD, reason=reason, reason_text=message,

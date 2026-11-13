@@ -16,7 +16,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { fmtPct, fmtPrice, priceOf } from "@/lib/utils"
+import { fmtPct, fmtPrice, priceOf, timeAgo } from "@/lib/utils"
 import type { Row } from "@/types"
 
 interface Props {
@@ -41,6 +41,8 @@ export function RangeDialog(props: Props) {
   const [force, setForce] = useState(false)
   const [cap, setCap] = useState(() => maxPctOff ?? Number(globalMax ?? 98))
   const [busy, setBusy] = useState(false)
+  // 打开那一刻的数据年龄（固定下来就够：这个框只活几十秒）
+  const [openedAt] = useState(() => Date.now() / 1000)
 
   if (!row) return null
 
@@ -48,6 +50,7 @@ export function RangeDialog(props: Props) {
   const lead = row.refPctOff !== null ? pct - row.refPctOff : null
   const hardStop = maxPctOff !== undefined && pct > maxPctOff + 1e-9
   const overGrid = pct > grid.max + 1e-9 || pct < grid.min - 1e-9
+  const staleData = row.dataAt !== null && row.dataAt !== undefined && openedAt - row.dataAt > 90
 
   const submit = async () => {
     setBusy(true)
@@ -198,6 +201,13 @@ export function RangeDialog(props: Props) {
             )}
           </div>
         </div>
+
+        {staleData && (
+          <p className="text-[11px] text-warning">
+            数据读于 {timeAgo(openedAt - (row.dataAt ?? openedAt))}，市场可能已经变了 ——
+            先点状态条上的「刷新」重算一遍，再来改价更稳。
+          </p>
+        )}
 
         <DialogFooter>
           <Button variant="ghost" size="sm" onClick={props.onClose} disabled={busy}>

@@ -87,6 +87,7 @@ class Reason(str, Enum):
     HOLD_HALTED = "hold_halted"        # 连续同方向改价太多次 -> 熔断休息
     HOLD_BUDGET = "hold_budget"        # 今天的让价额度用完了
     HOLD_ABSURD = "hold_absurd"        # 算出来的价格不合理，已拒绝
+    HOLD_STALE_DATA = "hold_stale_data"  # 这一行的数据已经旧了：宁可不动
 
     @property
     def kind(self) -> str:
@@ -126,6 +127,8 @@ REASON_TEXT = {
     Reason.HOLD_HALTED: "系统自己熔断了：连续多轮往同一个方向改价，休息一下",
     Reason.HOLD_BUDGET: "系统自己熔断了：今天的让价额度用完，明天恢复",
     Reason.HOLD_ABSURD: "系统自己熔断了：算出来的价格不合理，已拒绝",
+    # 数据新鲜度
+    Reason.HOLD_STALE_DATA: "这一轮读到的数据已经旧了（算得太慢），先不改价：下一轮重新读一遍再决定",
 }
 
 
@@ -149,7 +152,7 @@ REASON_KIND = {
     Reason.HOLD_ABSURD: "safety",
     # 用户自己停售的
     Reason.HOLD_PAUSED: "paused",
-    # 想动但被上限挡住
+    # 想动但被最高折扣挡住
     Reason.HOLD_AT_THRESHOLD: "capped",
     # 其余：没参与 / 不需要动
     Reason.SKIP_NOT_LISTED: "info",
@@ -161,6 +164,7 @@ REASON_KIND = {
     Reason.HOLD_TIER_TIE: "info",
     Reason.HOLD_NO_CHANGE: "info",
     Reason.HOLD_COOLDOWN: "info",
+    Reason.HOLD_STALE_DATA: "info",
 }
 
 REASON_KINDS = ("action", "safety", "paused", "capped", "info")
@@ -370,7 +374,7 @@ def decide(facts, est, p: dict) -> Decision:
                        note=_join(note_head, "上次抬价后成交掉了，这一档先不抬（等下一个额度周期）"))
     if cheapest_pct > bounds.hi + 1e-9:
         # 自己的最高折扣挡住了：抬不到"仍低于市场主力价"的位置。
-        # 硬抬到上限只会让我们比市场主力还贵、白白丢单，不如保持现在这个更便宜的价。
+        # 硬抬到最高折扣只会让我们比市场主力还贵、白白丢单，不如保持现在这个更便宜的价。
         return replace(base, action=HOLD, reason=Reason.HOLD_AT_THRESHOLD, capped=True,
                        note=_join(note_head,
                                   f"我的最高折扣 {fmt(bounds.hi, 1)}% 抬不到市场主力价以下"

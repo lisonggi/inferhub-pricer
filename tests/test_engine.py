@@ -2,6 +2,7 @@
 """引擎（一轮完整流程）与收敛性测试。"""
 from __future__ import annotations
 
+import copy
 import sys
 import time
 import unittest
@@ -188,7 +189,9 @@ class TestCycle(unittest.TestCase):
         with mock.patch.object(ih_sensing, "SWAP_MIN_AGE", 0):
             for i in range(1, 4):
                 state.setdefault("supply", {})["swap"] = dict(swap)   # 每次给一份"全 0"样本
-                ih.Engine(hub, cfg(), state, LOG).run(live=False)
+                eng = ih.Engine(hub, cfg(), state, LOG)
+                eng.run(live=False)
+                state = copy.deepcopy(eng.state)      # 演练不落盘：记忆由调用方往下传
                 slots = state["supply"].get("slots") or {}
                 if i < 3:
                     self.assertNotIn("cc/m1", slots, f"第 {i} 次还不该认 0：{slots}")
@@ -744,10 +747,18 @@ class TestSupply(unittest.TestCase):
     """有效供给的精准判据：撮合簿里有没有我这一档 + 我自己的成交流水。"""
 
     def run_rounds(self, hub, c=None, rounds=1, live=False):
+        """连续跑几轮。
+
+        注意：**演练（dry-run）是零副作用的** —— 引擎不会改调用方传进去的 state，
+        所以"跨轮记忆"要靠调用方自己接着往下传（服务端的 save_state 只在实盘做）。
+        这里显式 deepcopy 上一轮的记忆，就是在演服务端那一步。
+        """
         state: dict = {}
         report = None
         for _ in range(rounds):
-            report = ih.Engine(hub, c or cfg(), state, LOG).run(live=live)
+            eng = ih.Engine(hub, c or cfg(), state, LOG)
+            report = eng.run(live=live)
+            state = copy.deepcopy(eng.state)
         return report, state
 
     def test_in_book_means_supply(self):
@@ -844,17 +855,20 @@ class TestSupply(unittest.TestCase):
                       asks=asks(rows=[row(pct=80.0)]))
         state: dict = {}
         for _ in range(2):
-            ih.Engine(hub, cfg(), state, LOG).run(live=False)
+            eng = ih.Engine(hub, cfg(), state, LOG)
+            eng.run(live=False)
+            state = copy.deepcopy(eng.state)          # 演练不落盘：记忆由调用方往下传
         self.assertTrue(state["supply"]["nobook"]["cc/m1"]["on"])
 
         hub.cards_data = [card([[2.0, 400], [3.0, 5]])]      # 簿里最低价跌到我的 2.0
-        report = ih.Engine(hub, cfg(), state, LOG).run(live=False)
+        eng = ih.Engine(hub, cfg(), state, LOG)                # 演练不写调用方的 state
+        report = eng.run(live=False)
         r = report.rows[0]
         self.assertFalse(r.unlisted)
         self.assertEqual(r.unlisted_rounds, 0)
         self.assertEqual(r.my_units_source, "estimate")
         self.assertGreater(r.my_units, 0)
-        self.assertFalse(state["supply"]["nobook"]["cc/m1"]["on"])
+        self.assertFalse(eng.state["supply"]["nobook"]["cc/m1"]["on"])
 
     def test_laggy_catalog_is_ignored(self):
         """两份公开数据对不上（/catalog 档位 vs /market 最低价）-> 目录还没刷新，不下结论。"""

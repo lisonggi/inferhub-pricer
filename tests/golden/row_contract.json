@@ -59,6 +59,7 @@
     "reasonText",
     "note",
     "capped",
+    "dataAt",
     "modelEnabled",
     "pauseUntil",
     "pauseRefPct",
@@ -359,6 +360,11 @@
       "from": "capped",
       "round": null,
       "note": "目标价是否被最高折扣卡住"
+    },
+    "dataAt": {
+      "from": "data_at",
+      "round": 3,
+      "note": "这一行的决策是拿什么时刻从平台读到的数据算的（epoch 秒）。决策永远用当轮现读的价与撮合簿；这个数只是让你知道它有多新"
     },
     "modelEnabled": {
       "from": "model_enabled",

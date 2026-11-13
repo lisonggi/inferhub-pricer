@@ -120,7 +120,7 @@ export interface Row {
   thinUnits: number | null
   /** 这个模型当前生效的最高折扣 */
   maxPctOff: number | null
-  /** 上限是哪来的：model = 这个模型单独设的 / global = 用全局值 */
+  /** 最高折扣是哪来的：model = 这个模型单独设的 / global = 用全局值 */
   maxPctOffSource: "model" | "global" | null
   /** 我的成交占市场成交的比例（0~1） */
   share: number | null
@@ -140,6 +140,8 @@ export interface Row {
   reasonKind: "action" | "safety" | "paused" | "capped" | "info"
   /** 决策原因的中文整句 —— 界面只显示这个，别显示 reason 代码 */
   reasonText: string
+  /** 这一行的决策是拿什么时刻读到的数据算的（epoch 秒）—— 决策永远用当轮现读的数据 */
+  dataAt: number | null
   capped: boolean
   /** 这个模型我现在有没有在卖（停售 = false） */
   modelEnabled: boolean

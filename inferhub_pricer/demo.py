@@ -36,7 +36,7 @@ DEMO_MODELS: List[dict] = [
     dict(slug="cx", upid="gpt-6-luna", official_in=10.0, official_out=40.0,
          my_pct=95.0, comps_in=[(0.0022, 1), (0.35, 30), (0.42, 12)],
          last_rate=0.0192, avg_in=0.30, providers=3),
-    # 7) 让价会击穿自己的折扣上限 -> 停在阈值并标记 capped
+    # 7) 让价会击穿自己的最高折扣 -> 停在阈值并标记 capped
     dict(slug="ag", upid="gemini-3-flash", official_in=0.6, official_out=2.4,
          my_pct=95.0, comps_in=[(0.01, 40), (0.011, 8)], last_rate=0.0031, avg_in=0.02,
          providers=6),

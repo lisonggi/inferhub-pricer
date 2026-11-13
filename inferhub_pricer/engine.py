@@ -29,6 +29,9 @@ from .sensing import f as _f, i as _i
 
 SALES_WINDOW = 30 * 60            # 成交流水窗口：最近这么久内有这个模型的成交才算"卖得掉"
 BOOK_MIN_ROUNDS = 2               # 连续这么多轮"撮合簿里没我"才下结论（躲开改价后的目录延迟）
+# 这一行的价和撮合簿是 now 那一刻读的；如果算到要写的时候已经过去这么久，
+# 那就宁可这一轮不动 —— 拿旧数据下单比不动更糟（价格是实时变的东西）。
+DECISION_FRESH_SECONDS = 60
 LEDGER_KEEP = 4000                # 流水时间戳最多留这么多条（约 = 最近几千笔）
 # 一轮最多翻几页成交流水（平台一页最多 100 行）。
 # 原来固定 3 页 = 300 行，而实测流量约 111 行/分钟、一轮间隔 5 分钟 ≈ 550 行 —— 必然截断；
@@ -156,6 +159,7 @@ class ModelResult:
     written: bool = False
     prev_pct_off: Optional[float] = None    # 改价前的折扣（写了才有；前端显示 "97.7 → 97.1"）
     write_error: str = ""
+    data_at: Optional[float] = None         # 这一行的决策是拿什么时刻读到的数据算的（epoch 秒）
 
     @property
     def rival_over(self) -> Optional[float]:
@@ -426,6 +430,11 @@ class Engine:
     # -- 主流程 -------------------------------------------------------------
     def run(self, live: bool = False) -> CycleReport:
         t0 = time.time()
+        if not live:
+            # 演练 / 刷新 = **零副作用**：连跨轮记忆都不许动。
+            # 否则一次「刷新」就能把"该回撤 / 该同步市场价"的意图悄悄抹掉 ——
+            # 下一轮真跑时就不撤了，而用户以为只是看了你一眼。
+            self.state = copy.deepcopy(self.state)
         store = Store(self.state)          # 跨轮记忆的类型化视图（一次 run 复用一个）
         calls0 = self.hub.calls
         cfg = self.cfg
@@ -591,7 +600,8 @@ class Engine:
                     pause_ref_pct=fields.get("pauseRefPct"),
                     pause_gained_pp=fields.get("pauseGainedPp"),
                     pause_need_pp=fields.get("pauseNeedPp"),
-                    pause_ready=fields.get("pauseReady"))
+                    pause_ready=fields.get("pauseReady"),
+                    data_at=now)
             row = dict(row)
             row["enabled"] = True            # 本轮就当它已经恢复，继续正常比价 + 写价
 
@@ -670,6 +680,7 @@ class Engine:
             self.log.warn(f"  {model_key}: 系统自己熔断了 —— {d.reason_text or blocked}")
 
         result = _to_result(d, market.get(model_key), row, slug, uuid, upid, routable)
+        result.data_at = now                 # 这一行的决策是拿这一刻读到的数据算的
         result.my_units_source = facts.my_units_source
         result.last_sale_ago = facts.last_sale_ago
         # 这一行是"这个模型我最近窗口内成交几笔"；所有模型的合计放在 report.sales_window
@@ -734,6 +745,19 @@ class Engine:
                 f"  (价 {fmt(d.my_price)} -> {fmt(d.target_price)},"
                 f" 最低价 {fmt(d.floor)}, 对手 {d.rival_units} / 我 {d.my_units},"
                 f" {d.reason_text or d.reason.value})")
+        # 数据新鲜度硬闸：这一行的价和簿是 now 那一刻读的。如果算到这里已经过去太久
+        # （读取慢 / 限流排队 / 号池探测），那就**宁可不动** —— 拿旧数据下单比不动更糟。
+        data_age = time.time() - now
+        if data_age > DECISION_FRESH_SECONDS:
+            self.log.warn(f"  {model_key}: 这一行的数据已经 {data_age:.0f}s 旧了，"
+                          f"这一轮不改（下一轮重新读一遍再决定）")
+            result.action = "hold"
+            result.reason = Reason.HOLD_STALE_DATA.value
+            result.reason_text = control.text_for(Reason.HOLD_STALE_DATA)
+            result.note = _join(result.note, f"数据已 {int(data_age)}s 旧：宁可不动，下一轮重读")
+            result.target_pct_off = None
+            result.target_price = None
+            return result
         if not live:
             self.log.info(line + "   [dry-run]", sse=False)
             return result
@@ -821,6 +845,8 @@ class Engine:
 
         会真的改价！所以 live=False 时只演练（读一遍簿、算出要改成什么，不写）。
         """
+        if not live:
+            self.state = copy.deepcopy(self.state)     # 演练：一个字节都不落盘
         store = Store(self.state)
         report = {"ok": False, "live": live, "models": {}, "restored": None}
         slug = slug or self._pick_upstream()
@@ -855,6 +881,8 @@ class Engine:
             ask0, p0 = _f(a.get("askInputPerMtok")) or 0.0, _f(a.get("pctOff"))
             if official <= 0 or ask0 <= 0 or p0 is None:
                 continue                    # 未定价/图像模型：pctOff 没有意义
+            if a.get("enabled") is False:
+                continue                    # 停售中：停售 = 不派单，探针不该去动它的价
             book = parse_price_points(cards.get(mid) or {}, side="in")
             max_ask = _f(a.get("maxAskIn")) or 0.0
             lo = bounds_mod.bounds(official, max_ask_price=max_ask).lo   # 最贵能贵到哪

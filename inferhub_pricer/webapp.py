@@ -385,7 +385,7 @@ class Console:
             except Exception:                     # noqa: BLE001
                 pct, src = None, r.get("maxPctOffSource")
             if r.get("modelEnabled") is False:
-                rows.append(r)                    # 停售的行不显示上限，别动它
+                rows.append(r)                    # 停售的行不显示最高折扣，别动它
                 continue
             rows.append(rowview.patch(r, {"maxPctOff": pct, "maxPctOffSource": src}))
         self.last = {**self.last, "rows": rows, "ts": self.last.get("ts"), "rev": self.rev}

@@ -62,7 +62,7 @@ def bounds(official, max_pct_off=None, max_ask_price=None,
     official                    官方价（缺了就只剩平台区间）
     max_pct_off                 最高折扣（护城河：全局值或单模型覆盖后的结果）
     max_ask_price               平台允许的最贵挂单价（决定了 lo）
-    min_price_pct_of_official   绝对底价（占官方价的百分比，决定了 hi 的硬上限）
+    min_price_pct_of_official   绝对底价（占官方价的百分比，决定最高折扣的天花板）
     """
     try:
         price = float(official or 0.0)

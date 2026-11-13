@@ -206,7 +206,7 @@ def main(argv: Optional[list] = None) -> int:
 
     rules = hub.pricing_config()
     if rules:
-        log.info(f"平台规则: ask 上限 = 官方价的 {fmt(rules.get('maxAskPctOfOfficial'))} 倍, "
+        log.info(f"平台规则: ask 最多 = 官方价的 {fmt(rules.get('maxAskPctOfOfficial'))} 倍, "
                  f"平台抽成 {fmt(rules.get('platformFeePct'))}")
     log.info(f"InferHub 调价机器人启动，模式 = {'LIVE 真实改价' if live else 'DRY-RUN 只读演练'}，"
              f"间隔 {cfg.get('interval_seconds', 300)}s")

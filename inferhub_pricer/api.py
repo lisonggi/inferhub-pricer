@@ -5,7 +5,7 @@
     GET  /market                                     公开：每个模型的最低价/最高价 + 最近成交价
     GET  /catalog                                    我的目录卡：每个模型的 pricePointsIn/Out
     GET  /publisher/pool                             我的账号池健康度 / 剩余额度
-    GET  /publisher/upstreams/{slug}/asks            我自己的报价（pctOff）/ 平台上限
+    GET  /publisher/upstreams/{slug}/asks            我自己的报价（pctOff）/ 平台硬限制
     PUT  /publisher/upstreams/{slug}/asks/{modelId}  改报价（只接受 pctOff）
     GET  /publisher/earnings/ledger                  我的成交流水（按模型）—— 唯一能证明"我现在真卖得掉"的证据
     GET  /me                                         账号信息

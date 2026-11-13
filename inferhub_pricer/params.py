@@ -96,7 +96,7 @@ SPECS: Tuple[Spec, ...] = (
     Spec("cooldown_seconds_per_model", 180, INT, "advanced", "单模型冷却",
          "同一模型两次改价的最小间隔", minimum=0, maximum=86400, step=30, suffix="秒"),
     Spec("max_requests_per_minute", 25, INT, "advanced", "请求限速",
-         "平台硬上限 30 次/分钟（与 MCP 共享），留点余量",
+         "平台硬限制 30 次/分钟（与 MCP 共享），留点余量",
          minimum=5, maximum=30, step=1, suffix="次/分"),
     Spec("verify_writes", True, BOOL, "advanced", "改价后回读校验",
          "每个写过的 upstream 多 1 次请求，确认平台真的收下了新价"),
@@ -298,9 +298,9 @@ def validate_patch(patch: Optional[dict], base: Optional[dict] = None) -> PatchR
     hi = merged.get("max_pct_off")
     if isinstance(lo, (int, float)) and isinstance(hi, (int, float)):
         if float(hi) < 50.0:
-            errors.append("折扣上限 max_pct_off 不能低于平台下限 50%")
+            errors.append("最高折扣 max_pct_off 不能低于 50%")
         if 100.0 - float(hi) < float(lo):
-            errors.append("绝对底价 min_price_pct_of_official 与折扣上限 max_pct_off 冲突")
+            errors.append("绝对底价 min_price_pct_of_official 与最高折扣 max_pct_off 冲突")
     return PatchResult(applied=applied, rejected=rejected, errors=errors)
 
 

@@ -124,7 +124,7 @@ export interface CapsResult {
   value?: number
   /** 清完之后剩下哪些模型单独设了最高折扣（空对象 = 全部回落全局值） */
   model_max_pct_off: Record<string, number>
-  /** 全局上限 */
+  /** 全局最高折扣 */
   global: number
 }
 

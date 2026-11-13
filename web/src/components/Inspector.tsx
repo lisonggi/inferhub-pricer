@@ -65,6 +65,10 @@ export function Inspector(props: Props) {
   }
 
   const off = row.modelEnabled === false
+  // 这一行的决策有多新：决策永远用当轮现读的数据，但"当轮"也可能是几分钟前的那一轮。
+  // 超过 90 秒（公开撮合簿大约 40~60 秒才刷一次）就提醒先刷新，别拿旧数看决策。
+  const dataAge = row.dataAt === null || row.dataAt === undefined ? null : now / 1000 - row.dataAt
+  const staleData = dataAge !== null && dataAge > 90
   const lead = row.myPctOff !== null && row.refPctOff !== null ? row.myPctOff - row.refPctOff : null
   const upper = modelCaps[row.model]
 
@@ -262,6 +266,19 @@ export function Inspector(props: Props) {
 
       {/* 全部字段 */}
       <div className="mt-3">
+        <Field
+          label="数据读于"
+          value={
+            row.dataAt === null || row.dataAt === undefined
+              ? "—"
+              : `${timeAgo(now / 1000 - row.dataAt)}${staleData ? " · 建议刷新" : ""}`
+          }
+          tone={staleData ? "text-warning" : undefined}
+          title={
+            "这一行的决策是拿这一刻从平台读到的价和撮合簿算的（决策永远用当轮现读的数据，" +
+            "不用缓存、不用上一轮）。超过 90 秒市场可能已经变了，点状态条上的「刷新」重算一遍再看。"
+          }
+        />
         <Field label="官方价" value={`$${fmtPrice(row.official, 4)}`} />
         <Field label="我的挂单价" value={`$${fmtPrice(row.myPrice)}`} />
         <Field

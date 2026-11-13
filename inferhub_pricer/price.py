@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 
 PCT_MIN = 50.0          # 平台下限（ask ≤ 官方价 50%）
-PCT_MAX = 99.9          # 平台上限
+PCT_MAX = 99.9          # 平台硬限制
 TICK_PP = 0.1           # 平台最小步进
 
 
