@@ -140,6 +140,8 @@ export interface Snapshot {
   mode: Mode | null
   rows: Row[]
   summary: Summary | null
+  /** 这份快照对应的服务端版本号（用来判断是不是最新的） */
+  rev?: number
   live_requested?: boolean
   upstreams?: string[]
   /** true = 一轮还在跑，这份快照是中途推出来的 */

@@ -573,6 +573,54 @@ class TestPauseProbe(ServerTestBase):
         self.assertEqual(out["resumed"], [])
 
 
+class TestLiveAfterAction(ServerTestBase):
+    """用户的核心投诉："每次操作 UI 都不能自动更新"。
+
+    规则：所有会改变行显示的操作，都必须**当场**改到快照里的行 + bump rev，
+    前端每 2 秒对比 rev 就能立刻拿到新的一行，不用等下一轮引擎跑完。
+    """
+
+    def setUp(self):
+        self.console.cfg["dry_run"] = True
+        self.console.cfg["model_max_pct_off"] = {}
+        self.console.cfg["max_pct_off"] = 98.0
+        self.console.last = {"ts": time.time(), "summary": None, "rows": [
+            {"model": "cc/a", "slug": "cc", "uuid": "u-a", "modelEnabled": True,
+             "maxPctOff": 98.0, "maxPctOffSource": "global", "reason": "hold_no_change",
+             "reasonText": "价格合适，不用动", "action": "hold"},
+        ]}
+        self.console.state.setdefault("paused", {}).clear()
+
+    def test_snapshot_carries_rev(self):
+        out = self.get("/api/snapshot")
+        self.assertIn("rev", out)
+        self.assertEqual(out["rev"], self.console.rev)
+
+    def test_caps_set_updates_rows_immediately(self):
+        before = self.console.rev
+        self.post("/api/caps/set", {"models": ["cc/a"], "value": 99.9})
+        self.assertGreater(self.console.rev, before)                 # 前端能感知到
+        row = self.console.last["rows"][0]
+        self.assertAlmostEqual(row["maxPctOff"], 99.9)               # 行里当场就是新值
+        self.assertEqual(row["maxPctOffSource"], "model")
+
+    def test_caps_clear_reverts_rows_immediately(self):
+        self.post("/api/caps/set", {"models": ["cc/a"], "value": 99.9})
+        self.post("/api/caps/clear", {"models": ["cc/a"]})
+        row = self.console.last["rows"][0]
+        self.assertAlmostEqual(row["maxPctOff"], 98.0)               # 回到全局值
+        self.assertEqual(row["maxPctOffSource"], "global")
+
+    def test_halt_clear_updates_rows_immediately(self):
+        self.console.last["rows"][0].update(
+            {"reason": "hold_halted", "reasonText": "系统自己停手了"})
+        self.console.state.setdefault("safety", {})["halted"] = {"cc/a": 9e9}
+        self.post("/api/halt/clear", {"models": ["cc/a"]})
+        row = self.console.last["rows"][0]
+        self.assertEqual(row["reason"], "hold_no_change")
+        self.assertIn("解除", row["reasonText"])
+
+
 class TestHaltClear(ServerTestBase):
     """手动解除系统停手：一键全解 / 只解点名的。"""
 

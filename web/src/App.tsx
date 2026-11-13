@@ -77,10 +77,11 @@ export default function App() {
   }, [])
 
   /** 状态 + 快照一起刷新（SSE 收到状态事件时用） */
-  const refreshLive = useCallback(async () => {
+  const refreshLive = useCallback(async (force = false) => {
     const [st, sn] = await Promise.allSettled([
       api.status(),
-      api.snapshot(revRef.current),          // 没变化服务端回 304，这里就不 setState
+      // force=true 时跳过 304 短路：操作之后必须拿到"绝对最新"的一份
+      api.snapshot(force ? undefined : revRef.current),
     ])
     if (st.status === "fulfilled") {
       setStatus(st.value)
@@ -88,7 +89,10 @@ export default function App() {
         revRef.current = Math.max(revRef.current, st.value.rev)
       }
     }
-    if (sn.status === "fulfilled" && sn.value) setSnap(sn.value)
+    if (sn.status === "fulfilled" && sn.value) {
+      setSnap(sn.value)
+      if (typeof sn.value.rev === "number") revRef.current = sn.value.rev
+    }
   }, [])
 
   const loadAll = useCallback(async () => {
@@ -119,10 +123,22 @@ export default function App() {
     void loadAll()
     // 状态靠 SSE 推送；这里兜底：漏事件、页面被挂起后恢复、SSE 断线期间。
     // 自动运行开着的时候刷新要更勤（否则改完价要等半分钟才看见）。
-    const every = status?.autoRun ? 5000 : 30000   // 有 304 短路，刷勤一点几乎不花钱
-    const t = setInterval(() => void refreshLive(), every)
+    // 每 2 秒问一次 status（几百字节）；rev 一变就拉整份快照 ——
+    // 不管 SSE 有没有被代理挡住，界面最多 2 秒就同步（这是"操作完立刻能看到"的兜底）
+    const t = setInterval(async () => {
+      try {
+        const st = await api.status()
+        setStatus(st)
+        if (typeof st.rev === "number" && st.rev !== revRef.current) {
+          revRef.current = st.rev
+          await refreshLive(true)
+        }
+      } catch {
+        /* 后端可能正在重启 */
+      }
+    }, 2000)
     const onWake = () => {
-      if (document.visibilityState === "visible") void refreshLive()
+      if (document.visibilityState === "visible") void refreshLive(true)
     }
     window.addEventListener("focus", onWake)
     document.addEventListener("visibilitychange", onWake)
@@ -184,7 +200,7 @@ export default function App() {
         }
         if (typeof data.rev === "number" && data.rev !== revRef.current) {
           revRef.current = data.rev
-          void refreshLive()
+          void refreshLive(true)
         }
       }
       // 不用浏览器自带重连（它会把 since/rev 丢掉）：自己带游标重连
@@ -209,7 +225,7 @@ export default function App() {
   const running = !!(busy || status?.running || status?.job === "running")
   useEffect(() => {
     if (!running) return
-    const t = setInterval(() => void refreshLive(), 1500)
+    const t = setInterval(() => void refreshLive(true), 1500)
     return () => clearInterval(t)
   }, [running, refreshLive])
 
@@ -256,7 +272,7 @@ export default function App() {
             }${s?.mismatch ? ` · ⚠ ${s.mismatch} 个回读不一致` : ""}`,
           }
         )
-        await refreshLive()          // 写完/回读校验后的最终快照，别再让用户手动刷新
+        await refreshLive(true)          // 写完/回读校验后的最终快照，别再让用户手动刷新
       } catch (e) {
         toast.error("运行失败", { description: (e as Error).message, id: t })
       } finally {
@@ -343,7 +359,7 @@ export default function App() {
       } catch (e) {
         toast.error("解除失败", { description: (e as Error).message })
       }
-      await refreshLive()
+      await refreshLive(true)
     },
     [refreshLive]
   )
@@ -375,7 +391,7 @@ export default function App() {
       } catch (e) {
         toast.error("停售/恢复失败", { description: (e as Error).message })
       }
-      await refreshLive()
+      await refreshLive(true)
     },
     [refreshLive]
   )

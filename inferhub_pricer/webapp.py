@@ -37,7 +37,7 @@ from . import ladder, sensing
 from .engine import PAUSE_MINUTES, RECOVER_PP, Engine
 from .fsutil import atomic_write_json, read_json
 from .log import Log
-from .params import SPECS, fill_defaults, prune, resolve, schema, validate_patch
+from .params import effective_max_pct, SPECS, fill_defaults, prune, resolve, schema, validate_patch
 from .price import PCT_MAX, PCT_MIN, TICK_PP, fmt, pct_of
 from .transport import RateLimiter
 
@@ -373,6 +373,46 @@ class Console:
         self._stale_keys = stale
         return cfg
 
+    def snapshot_payload(self) -> dict:
+        """给前端的一整份快照。带上 rev —— 前端才知道自己这份是不是最新的。"""
+        payload = dict(self.last or {"ts": None, "rows": [], "summary": None})
+        payload["rev"] = self.rev
+        payload["sell"] = self.sell_job
+        payload["running"] = self.job.get("state") == "running"
+        return payload
+
+    def _refresh_rows_caps(self) -> None:
+        """配置里的"最高出价"变了 -> 立刻同步到快照的每一行（不等下一轮引擎）。"""
+        if not self.last:
+            return
+        rows = []
+        for r in self.last.get("rows") or []:
+            model = r.get("model") or ""
+            try:
+                pct, src = effective_max_pct(self.cfg, model)
+            except Exception:                     # noqa: BLE001
+                pct, src = None, r.get("maxPctOffSource")
+            if r.get("modelEnabled") is False:
+                rows.append(r)                    # 停售的行不显示上限，别动它
+                continue
+            r = dict(r)
+            r["maxPctOff"] = pct
+            r["maxPctOffSource"] = src
+            rows.append(r)
+        self.last = {**self.last, "rows": rows, "ts": self.last.get("ts"), "rev": self.rev}
+
+    def _patch_rows(self, models, **fields) -> None:
+        """把若干行的字段改成新值（操作后界面立刻反映的关键）。"""
+        if not self.last:
+            return
+        names = set(models or [])
+        rows = []
+        for r in self.last.get("rows") or []:
+            if r.get("model") in names:
+                r = {**r, **fields}
+            rows.append(r)
+        self.last = {**self.last, "rows": rows, "rev": self.rev}
+
     def public_cfg(self) -> dict:
         out = resolve(self.cfg)
         # 只读项（日志/状态文件名）不暴露给前端，避免"回写整份配置"时被拒
@@ -600,6 +640,7 @@ class Console:
         for name in names:
             table[name] = v
         self.update_cfg({"model_max_pct_off": table})
+        self._refresh_rows_caps()
         self.log.info(f"最高出价：{len(names)} 个模型设为 {v}%"
                       f"（现在共 {len(table)} 个独立上限）")
         return {"ok": True, "applied": len(names), "value": v,
@@ -711,6 +752,9 @@ class Console:
         """手动解除系统停手：不给模型名就一键全解，给了就只解这些。"""
         from . import safety
         out = safety.clear(self.state, models)
+        self._patch_rows(out["models"],
+                         reason="hold_no_change", action="hold",
+                         reasonText="已解除停手：下一轮就会恢复改价")
         if out["freed"]:
             self.log.info(f"手动解除停手：{out['freed']} 个模型"
                           f"（{'全部' if not models else '、'.join(out['models'][:5])}）")
@@ -729,6 +773,7 @@ class Console:
         else:
             table = {}
         self.update_cfg({"model_max_pct_off": table})
+        self._refresh_rows_caps()
         cleared = before - len(table)
         self.log.info(f"最高出价：清除 {cleared} 个独立上限"
                       f"（{'全部' if not names else '、'.join(names[:5])}"
@@ -1130,8 +1175,7 @@ class Handler(BaseHTTPRequestHandler):
                 want = (q.get("rev") or [""])[0]
                 if want.isdigit() and int(want) == int(getattr(CONSOLE, "rev", -1)):
                     return self._not_modified()      # 没变化：304，连 26KB 都不发
-                return self._json(CONSOLE.last or {"ts": None, "rows": [],
-                                                   "summary": None})
+                return self._json(CONSOLE.snapshot_payload())
             if path == "/api/accounts":
                 return self._json(CONSOLE.accounts((q.get("slug") or [""])[0]))
             if path == "/api/logs":
