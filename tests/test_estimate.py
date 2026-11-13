@@ -37,6 +37,14 @@ class TestRateEstimate(unittest.TestCase):
         self.assertAlmostEqual(est.rate_at(80.0), 0.6, places=6)
         self.assertEqual(est.samples_at(80.0), 1)
 
+    def test_rate_uses_window_average_not_the_burst(self):
+        """补拉流水时一次收到几百笔，不能把速率顶成几百/分钟（会毁掉降价试次基线）。"""
+        f = make_facts(my_pct=80.0)
+        est = update(None, f, 0, now=T0)
+        # 本轮"新增"300 笔，但 30 分钟窗口里其实一共 300 笔 -> 10 笔/分钟
+        est = update(est, f, 300, window_sales=300, window=1800.0, now=T0 + 600)
+        self.assertAlmostEqual(est.rate, 10.0, places=6)
+
     def test_ewma_weights_recent_more(self):
         f = make_facts(my_pct=80.0)
         est = update(None, f, 0, now=T0)

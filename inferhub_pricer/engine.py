@@ -556,7 +556,7 @@ class Engine:
             est_prev, facts,
             new_sales=int((sales.get("new_by_model") or {}).get(model_key) or 0),
             window_sales=int((sales.get("window_by_model") or {}).get(model_key) or 0),
-            now=now)
+            window=float(sales.get("window") or 1800.0), now=now)
 
         # ---- 控制层 ------------------------------------------------------
         d = control.decide(facts, est, p)

@@ -155,15 +155,21 @@ class ModelEstimate:
 # 更新
 # ---------------------------------------------------------------------------
 def update(prev: Optional[ModelEstimate], facts, new_sales: int = 0,
-           window_sales: Optional[int] = None, now: Optional[float] = None) -> ModelEstimate:
+           window_sales: Optional[int] = None, now: Optional[float] = None,
+           window: Optional[float] = None) -> ModelEstimate:
     """吃进一个模型的最新事实，推进所有在线统计量。
 
     参数
         prev          上一轮这个模型的估计（None = 第一次见）
         facts         sensing.ModelFacts
         new_sales     距上一轮新增的成交笔数（由 engine 从我自己的成交流水算）
-        window_sales  最近窗口内我的成交笔数（算份额用）
+        window_sales  最近窗口内我的成交笔数（算份额 + 算速率都用它）
         now           当前时间戳
+        window        那个窗口有多长（秒）
+
+    速率口径用「窗口均值」而不是「本轮增量 ÷ 本轮间隔」：成交流水是按水位往前翻页
+    补拉的，一次补回几百笔会把"本轮速率"顶到几百/分钟，进而把"降价前基线"抬得虚高，
+    之后任何降价都会被误判成"没换来量"。窗口均值天然平滑，也更接近"我现在卖得多快"。
     """
     now = now if now is not None else time.time()
     est = ModelEstimate.from_state(facts.model, prev.to_state() if prev else None)
@@ -173,7 +179,10 @@ def update(prev: Optional[ModelEstimate], facts, new_sales: int = 0,
 
     # ---- 1) 分桶 EWMA：这个价位上我能卖多快 -------------------------------
     if dt > 0 and facts.my_pct is not None:
-        inst = max(0.0, float(new_sales)) / (dt / 60.0)      # 笔/分钟
+        if window_sales is not None and window:
+            inst = max(0.0, float(window_sales)) / (float(window) / 60.0)   # 窗口均值
+        else:
+            inst = max(0.0, float(new_sales)) / (dt / 60.0)                 # 退化：本轮增量
         key = _pct_key(facts.my_pct)
         buck = est.buckets.get(key) or {"n": 0, "rate": inst}
         buck["rate"] = (_ema(inst, _f(buck.get("rate")), BUCKET_ALPHA))
