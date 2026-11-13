@@ -23,7 +23,7 @@ from .price import close_price, fmt, pct_of, price_of
 from . import ladder as ladder_map
 from .sensing import measure_supply
 
-PAUSE_MINUTES = 5                # 停售默认时长（到点自动恢复竞价）
+PAUSE_MINUTES = 3                # 停售默认时长（到点自动恢复竞价）
 RECOVER_PP = 0.1                 # 市场主力价往回抬一格（0.1pp）就算回升 —— 步进就是 0.1
 SALES_WINDOW = 30 * 60            # 成交流水窗口：最近这么久内有这个模型的成交才算"卖得掉"
 BOOK_MIN_ROUNDS = 2               # 连续这么多轮"撮合簿里没我"才下结论（躲开改价后的目录延迟）

@@ -679,15 +679,25 @@ class Console:
             if enabled:
                 paused.pop(name, None)
                 r.update({"modelEnabled": True, "reason": "hold_no_change",
-                          "reasonText": "刚恢复竞价：下一轮会按当前市场重新定价",
-                          "action": "hold"})
+                          "reasonText": "刚恢复竞价：正在按当前市场重新定价",
+                          "action": "hold", "pauseUntil": None, "pauseRefPct": None,
+                          "pauseGainedPp": None, "pauseNeedPp": None})
             else:
                 paused[name] = {"ts": now, "until": until, "auto": True,
                                 "refPct": r.get("refPctOff"), "slug": slug, "uuid": uuid,
                                 "minutes": pause_min or PAUSE_MINUTES}
-                r.update({"modelEnabled": False, "reason": "hold_paused",
-                          "reasonText": f"已停售（{'手动恢复' if minutes == 0 else str(pause_min or PAUSE_MINUTES) + ' 分钟后或市场价回升后自动恢复'}）",
-                          "action": "hold"})
+                r.update({
+                    "modelEnabled": False, "reason": "hold_paused", "action": "hold",
+                    # 界面立刻要有这几项，否则要等下一轮才显示"回升进度/剩余时间"
+                    "pauseUntil": until or None,
+                    "pauseRefPct": r.get("refPctOff"),
+                    "pauseGainedPp": 0.0 if r.get("refPctOff") is not None else None,
+                    "pauseNeedPp": RECOVER_PP,
+                    "reasonText": (
+                        "已停售（一直停 · 等市场价回升或你手动恢复）" if minutes == 0 else
+                        f"已停售 · 还有 {pause_min or PAUSE_MINUTES} 分 0 秒 · "
+                        f"等对手的自动程序把价抬回去（抬一格就自动恢复）"),
+                })
         verb = "恢复竞价" if enabled else ("停售" if pause_min != 0 else "停售（等你手动恢复）")
         if done:
             self.log.info(f"{verb}：{len(done)} 个模型"

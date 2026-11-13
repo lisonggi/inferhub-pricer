@@ -121,7 +121,7 @@ export function ModelTable({
   const [capValue, setCapValue] = useState("99.9")
   const [savingCap, setSavingCap] = useState(false)
   const [clearingHalt, setClearingHalt] = useState(false)
-  const [pauseMin, setPauseMin] = useState("30")
+  const [pauseMin, setPauseMin] = useState("3")
   const [sellingOff, setSellingOff] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -149,10 +149,21 @@ export function ModelTable({
   const pausedRows = rows.filter((r) => r.modelEnabled === false)
   const pausedCount = pausedRows.length
   const haltedRows = rows.filter((r) => r.reason === "hold_halted")
-  const sellOff = async (models: string[]) => {
+  /** 把"停多久"的选择变成分钟数：自定义时问一句；取消返回 null（什么都不做）。 */
+  const minutesOf = (choice: string): number | null => {
+    if (choice !== "custom") return Number(choice)
+    const raw = window.prompt("停售多少分钟？（1~1440，0 = 一直停）", "8")
+    if (raw === null) return null
+    const n = Number(raw)
+    if (!Number.isFinite(n) || n < 0) return null
+    return Math.round(n)
+  }
+  const sellOff = async (models: string[], choice = pauseMin) => {
+    const minutes = minutesOf(choice)
+    if (minutes === null) return
     setSellingOff(true)
     try {
-      await onSetSell?.(models, false, Number(pauseMin))
+      await onSetSell?.(models, false, minutes)
     } finally {
       setSellingOff(false)
     }
@@ -319,14 +330,26 @@ export function ModelTable({
             <span className="text-[11px] text-muted-foreground">停多久</span>
             <select
               value={pauseMin}
-              onChange={(e) => setPauseMin(e.target.value)}
+              onChange={(e) => {
+                const v = e.target.value
+                if (v === "custom") {
+                  const minutes = minutesOf("custom")
+                  if (minutes !== null) setPauseMin(String(minutes))
+                  return
+                }
+                setPauseMin(v)
+              }}
               className="h-8 rounded-md border bg-background px-2 text-xs"
-              title="停售时长：到点自动恢复；也可以选「一直停」等你手动恢复"
+              title="停多久：到点自动恢复；也可以「一直停售」等你手动恢复"
             >
-              <option value="30">30 分钟</option>
-              <option value="60">1 小时</option>
-              <option value="120">2 小时</option>
-              <option value="0">一直停（手动恢复）</option>
+              <option value="1">1 分钟</option>
+              <option value="3">3 分钟</option>
+              <option value="5">5 分钟</option>
+              <option value="0">一直停售</option>
+              <option value="custom">自定义…</option>
+              {!["0", "1", "3", "5", "custom"].includes(pauseMin) && (
+                <option value={pauseMin}>{pauseMin} 分钟（自定义）</option>
+              )}
             </select>
             <Button
               size="sm"
@@ -676,14 +699,24 @@ export function ModelTable({
                               恢复这个
                             </button>
                           ) : (
-                            <button
-                              className="w-fit text-[10px] text-muted-foreground underline-offset-2 hover:text-destructive hover:underline disabled:opacity-50"
+                            <select
+                              value=""
                               disabled={sellingOff}
-                              title="停售这个模型（平台层真的关掉，不派单）"
-                              onClick={() => void sellOff([r.model])}
+                              title="停售这个模型（平台层真的关掉，不派单）：选停多久"
+                              className="w-fit rounded border border-border bg-background px-1 py-0 text-[10px] text-muted-foreground hover:text-destructive disabled:opacity-50"
+                              onChange={(e) => {
+                                const v = e.target.value
+                                e.target.value = ""
+                                if (v) void sellOff([r.model], v)
+                              }}
                             >
-                              停售这个
-                            </button>
+                              <option value="">停售…</option>
+                              <option value="1">停 1 分钟</option>
+                              <option value="3">停 3 分钟</option>
+                              <option value="5">停 5 分钟</option>
+                              <option value="0">一直停售</option>
+                              <option value="custom">自定义…</option>
+                            </select>
                           )}
                           {r.reason === "hold_halted" && (
                             <button
