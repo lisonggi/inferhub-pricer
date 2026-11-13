@@ -1,0 +1,200 @@
+# -*- coding: utf-8 -*-
+"""估计层测试：在线统计量必须"少样本不乱动、有明显的量才改主意"。
+
+这一层决定"降价到底有没有用"，所以每个算法都要能单独验证：
+分桶 EWMA、UCB 上界、变化点检测、降价试次（延迟反馈 + 双重差分）。
+"""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from inferhub_pricer.estimate import (BAN_PERIOD, TRIAL_WINDOW,       # noqa: E402
+                                      ModelEstimate, start_trial, update)
+from tests.facts import make_facts                                    # noqa: E402
+
+T0 = 1_700_000_000.0
+SIX_MIN = 360.0
+
+
+class TestRateEstimate(unittest.TestCase):
+    """价位 -> 成交速率（笔/分钟）。"""
+
+    def test_first_round_has_no_rate(self):
+        """第一轮没有时间差，算不出速率（不能凭空给个 0 然后当成"卖不动"）。"""
+        est = update(None, make_facts(), new_sales=3, now=T0)
+        self.assertIsNone(est.rate)
+        self.assertEqual(est.cum, 3)
+
+    def test_rate_from_sales_per_minute(self):
+        f = make_facts(my_pct=80.0)
+        est = update(None, f, 0, now=T0)
+        est = update(est, f, 6, now=T0 + 600)          # 10 分钟 6 笔
+        self.assertAlmostEqual(est.rate, 0.6, places=6)
+        self.assertAlmostEqual(est.rate_at(80.0), 0.6, places=6)
+        self.assertEqual(est.samples_at(80.0), 1)
+
+    def test_ewma_weights_recent_more(self):
+        f = make_facts(my_pct=80.0)
+        est = update(None, f, 0, now=T0)
+        est = update(est, f, 6, now=T0 + 600)          # 0.6/min
+        est = update(est, f, 60, now=T0 + 1200)        # 下一秒 10 分钟 60 笔 -> 6/min
+        self.assertGreater(est.rate, 0.6)
+        self.assertLess(est.rate, 6.0)                 # 但不会一步跳到 6
+
+    def test_per_price_buckets(self):
+        """不同价位的成交速率分开记（这是学"价格-需求"曲线的最小单位）。"""
+        f80 = make_facts(my_pct=80.0)
+        f90 = make_facts(my_pct=90.0)
+        est = update(None, f80, 0, now=T0)
+        est = update(est, f80, 6, now=T0 + 600)        # 80% 处 0.6/min
+        est = update(est, f90, 30, now=T0 + 1200)      # 90% 处 3/min
+        self.assertAlmostEqual(est.rate_at(80.0), 0.6, places=6)
+        self.assertGreater(est.rate_at(90.0), 2.0)     # 便宜了卖得更快
+
+    def test_ucb_is_optimistic_when_samples_are_few(self):
+        f = make_facts(my_pct=80.0)
+        est = update(None, f, 0, now=T0)
+        est = update(est, f, 6, now=T0 + 600)
+        self.assertGreater(est.ucb(80.0), est.rate_at(80.0))
+
+    def test_ucb_shrinks_with_more_samples(self):
+        f = make_facts(my_pct=80.0)
+        est = update(None, f, 0, now=T0)
+        est = update(est, f, 6, now=T0 + 600)
+        first = est.ucb(80.0) - est.rate_at(80.0)
+        now = T0 + 600
+        for _ in range(30):
+            now += 600
+            est = update(est, f, 6, now=now)
+        later = est.ucb(80.0) - est.rate_at(80.0)
+        self.assertLess(later, first)
+
+    def test_ucb_unknown_bucket_is_none(self):
+        self.assertIsNone(ModelEstimate(model="cc/m1").ucb(80.0))
+
+
+class TestShareAndCapacity(unittest.TestCase):
+    def test_share_from_market_volume(self):
+        f = make_facts(my_pct=80.0, market_volume=50)
+        est = update(None, f, 5, window_sales=5, now=T0)
+        self.assertAlmostEqual(est.share, 0.1, places=6)
+
+    def test_no_market_volume_no_share(self):
+        est = update(None, make_facts(my_pct=80.0), 5, window_sales=5, now=T0)
+        self.assertIsNone(est.share)
+
+    def test_util_from_remaining_quota(self):
+        est = update(None, make_facts(remaining=40.0), 0, now=T0)
+        self.assertAlmostEqual(est.util, 0.6, places=6)
+
+    def test_util_from_drained_accounts(self):
+        est = update(None, make_facts(drained=0.8), 0, now=T0)
+        self.assertAlmostEqual(est.util, 0.8, places=6)
+
+
+class TestTrial(unittest.TestCase):
+    """降价试次：延迟反馈 + 前后对比。"""
+
+    def pre(self, my_pct=80.5, sales=6, minutes=10):
+        f = make_facts(my_pct=my_pct)
+        est = update(None, f, 0, now=T0)
+        return update(est, f, sales, now=T0 + minutes * 60)
+
+    def test_only_cuts_start_a_trial(self):
+        est = self.pre()
+        raised = start_trial(est, make_facts(my_pct=80.5), 79.0, now=T0 + 600)
+        self.assertIsNone(raised.trial)          # 涨价不开试次（涨价几乎无风险）
+        cut = start_trial(est, make_facts(my_pct=80.5), 81.0, now=T0 + 600)
+        self.assertIsNotNone(cut.trial)
+
+    def test_trial_is_pending_until_window_ends(self):
+        est = start_trial(self.pre(), make_facts(my_pct=80.5), 81.0, now=T0 + 600)
+        self.assertTrue(est.trial_pending(T0 + 600 + TRIAL_WINDOW - 10))
+        self.assertFalse(est.trial_pending(T0 + 600 + TRIAL_WINDOW + 10))
+
+    def test_no_extra_sales_means_rollback(self):
+        """降价后成交没变多 -> 判定无效，回撤并锁一个周期。"""
+        est = start_trial(self.pre(), make_facts(my_pct=80.5), 81.0, now=T0 + 600)
+        later = T0 + 600 + TRIAL_WINDOW + 60
+        est = update(est, make_facts(my_pct=81.0), new_sales=0, now=later)
+        self.assertTrue(est.rollback)
+        self.assertGreater(est.ban_until, later)
+        self.assertIsNone(est.trial)
+
+    def test_more_sales_means_keep_it(self):
+        est = start_trial(self.pre(), make_facts(my_pct=80.5), 81.0, now=T0 + 600)
+        later = T0 + 600 + TRIAL_WINDOW + 60
+        est = update(est, make_facts(my_pct=81.0), new_sales=60, now=later)
+        self.assertFalse(est.rollback)
+        self.assertEqual(est.ban_until, 0.0)
+
+    def test_ban_expires(self):
+        est = self.pre()
+        est.rollback, est.ban_until = True, T0 + BAN_PERIOD
+        self.assertTrue(est.banned(T0 + 10))
+        self.assertFalse(est.banned(T0 + BAN_PERIOD + 1))
+
+    def test_follow_detected_when_rivals_cut_too(self):
+        """我降价后对手也跟着降 -> follow 上调（控制层据此更不愿意再降）。"""
+        est = start_trial(self.pre(), make_facts(my_pct=80.5, book=((2.0, 30),)), 81.0,
+                          now=T0 + 600)
+        later = T0 + 600 + TRIAL_WINDOW + 60
+        est = update(est, make_facts(my_pct=81.0, book=((1.9, 30),)), new_sales=0, now=later)
+        self.assertAlmostEqual(est.follow, 1.0, places=6)
+
+    def test_no_follow_when_rivals_stand_still(self):
+        est = start_trial(self.pre(), make_facts(my_pct=80.5, book=((2.0, 30),)), 81.0,
+                          now=T0 + 600)
+        later = T0 + 600 + TRIAL_WINDOW + 60
+        est = update(est, make_facts(my_pct=81.0, book=((2.0, 30),)), new_sales=0, now=later)
+        self.assertAlmostEqual(est.follow, 0.0, places=6)
+
+
+class TestChangePoint(unittest.TestCase):
+    """Page-Hinkley：成交机制变了就把旧样本的置信度减半。"""
+
+    def test_sustained_jump_triggers_reset(self):
+        f = make_facts(my_pct=80.0)
+        est = update(None, f, 0, now=T0)
+        now = T0
+        for _ in range(10):                        # 先是一段"卖得很少"
+            now += SIX_MIN
+            est = update(est, f, 0, now=now)
+        quiet_n = est.samples_at(80.0)
+        for _ in range(40):                        # 成交量突然放大
+            now += SIX_MIN
+            est = update(est, f, 300, now=now)
+        self.assertGreater(est.shift_ts, 0)
+        self.assertLess(est.samples_at(80.0), quiet_n + 40)     # 样本没全留下
+
+
+class TestPersistence(unittest.TestCase):
+    def test_state_roundtrip(self):
+        f = make_facts(my_pct=80.0, market_volume=50)
+        est = update(None, f, 0, now=T0)
+        est = update(est, f, 6, window_sales=3, now=T0 + 600)
+        est = start_trial(est, f, 81.0, now=T0 + 700)
+        again = ModelEstimate.from_state("cc/m1", est.to_state())
+        self.assertEqual(again.model, "cc/m1")
+        self.assertAlmostEqual(again.rate, est.rate, places=9)
+        self.assertAlmostEqual(again.share, est.share, places=9)
+        self.assertEqual(again.samples_at(80.0), est.samples_at(80.0))
+        self.assertEqual(again.trial, est.trial)
+
+    def test_empty_state_is_safe(self):
+        est = ModelEstimate.from_state("cc/m1", None)
+        self.assertEqual(est.buckets, {})
+        self.assertIsNone(est.rate)
+
+    def test_garbage_state_is_safe(self):
+        est = ModelEstimate.from_state("cc/m1", {"buckets": ["nope"], "rate": "x"})
+        self.assertEqual(est.buckets, {})
+        self.assertIsNone(est.rate)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,123 @@
+# -*- coding: utf-8 -*-
+"""安全层：动作屏蔽（action shielding）+ 熔断器。
+
+为什么单独一层：控制层是"想干什么"，这一层是"允许干什么"。
+一条错代码、一个错误字段、一次平台语义变更，都可能让 71 个账号同时被打到 99.9%，
+十分钟就能把一天的利润打光。所有"往便宜方向走"的动作都必须先过这里。
+
+方法出处：
+    - 动作屏蔽 / 安全强化学习：Alshiekh, Bloem, Ehlers, Heinzemann, Könighofer,
+      Niekum, Topcu, "Safe Reinforcement Learning via Shielding", AAAI 2018
+      —— 在学习/控制器外面套一层屏蔽器，危险动作直接不可选，而不是事后惩罚
+    - 熔断器（circuit breaker）：工程上的标准容错模式（Nygard, Release It!, 2007）
+    - 变点监管（连续同向变动 = 可疑）：同变化点检测思路，Page 1954
+
+这一层只有内部常数，没有用户设置。用户不该为了让系统别自杀而去配参数。
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import replace
+from datetime import datetime, timezone
+from typing import Optional
+
+from .control import HOLD, SET, Reason
+from .price import pct_of
+
+# ---- 内部常数（不是用户设置）-----------------------------------------------
+MAX_CUT_TICKS_PER_MODEL_DAY = 30     # 单个模型一天累计最多让 30 格（= 3.0pp）
+MAX_CUT_TICKS_TOTAL_DAY = 200        # 全部模型一天累计最多让 200 格（= 20pp）
+MAX_DIRECTION_STREAK = 12            # 连续同向变动这么多轮 -> 停手等人工确认
+HALT_SECONDS = 30 * 60               # 停手持续多久
+MAX_BELOW_FLOOR = 0.10               # 永远不许比市场最低价再便宜超过 10%（真砸价的形态）
+
+
+def screen(decision, state: dict, now: Optional[float] = None):
+    """把控制层的决定过一遍屏蔽器。返回 (最终决定, 是否被拦下的说明)。"""
+    now = now if now is not None else time.time()
+    if decision.action != SET or decision.target_pct_off is None:
+        return decision, ""
+
+    # ---- 一致性检查：目标价必须能由「事实」解释 --------------------------
+    # 这一条比"限幅"更有用：它挡住的是"代码算错/字段读错"导致的荒谬目标，
+    # 而不是合法的"从很贵跟到市场最低价"（那可能一次跨 20pp，但它是对的）。
+    floor = decision.floor
+    target_price = decision.target_price
+    if floor and target_price and float(target_price) < float(floor) * (1 - MAX_BELOW_FLOOR):
+        return _hold(decision, f"目标价 {target_price} 比市场最低价 {floor} 还便宜 "
+                              f"{MAX_BELOW_FLOOR * 100:.0f}% 以上：判定为异常，拒绝下发"), "below_floor"
+
+    store = state.setdefault("safety", {})
+    day = _today(now)
+    if store.get("day") != day:                       # 跨天清零
+        store.clear()
+        store["day"] = day
+        store["cut_ticks"] = 0
+        store["models"] = {}
+
+    halted = float(store.get("halted_until") or 0)
+    if halted > now:                                   # 熔断中：一切改价都不许
+        left = int(halted - now)
+        return _hold(decision, f"安全熔断中（还有 {left // 60} 分 {left % 60} 秒）："
+                              f"已连续多次同向改价，等人工确认"), "halted"
+
+    my_pct = decision.my_pct_off
+    target = float(decision.target_pct_off)
+    if my_pct is None:
+        return decision, ""
+    delta = target - float(my_pct)
+    if abs(delta) < 1e-9:
+        return decision, ""
+
+    # ---- 只把"比市场最低价还便宜"算作让价 --------------------------------
+    # 从 60% 一步跟到最低价（可能跨 20pp）不是让价，是追平竞争；真正会让利润
+    # 持续流失的是"一直比最低价更便宜"，所以预算只按"低于最低价多深"来记。
+    floor_pct = pct_of(float(decision.official or 0.0), float(floor)) if floor else None
+    depth = 0.0 if floor_pct is None else max(0.0, target - float(floor_pct))
+
+    models = store.setdefault("models", {})
+    rec = models.get(decision.model) or {"cut_ticks": 0, "day": day}
+    if rec.get("day") != day:
+        rec = {"cut_ticks": 0, "day": day}
+
+    if depth > 1e-9:
+        spent_model = float(rec.get("cut_ticks") or 0)
+        spent_total = float(store.get("cut_ticks") or 0)
+        if spent_model + depth > MAX_CUT_TICKS_PER_MODEL_DAY + 1e-9:
+            return _hold(decision, f"这个模型今天的让价预算用完了"
+                                  f"（已比最低价低 {spent_model:.1f} 格 / 上限 "
+                                  f"{MAX_CUT_TICKS_PER_MODEL_DAY} 格）：明天再让"), "budget_model"
+        if spent_total + depth > MAX_CUT_TICKS_TOTAL_DAY + 1e-9:
+            return _hold(decision, f"今天的总让价预算用完了"
+                                  f"（{spent_total:.0f}/{MAX_CUT_TICKS_TOTAL_DAY} 格）"), "budget_total"
+        rec["cut_ticks"] = spent_model + depth
+        store["cut_ticks"] = spent_total + depth
+        models[decision.model] = rec
+
+    # 连续同向变动过多 -> 停手（防住"两边抖"或"我们自己在往下推"）
+    direction = 1 if depth > 1e-9 else 0
+    if direction == 0:
+        store["streak"] = 0
+        store["last_dir"] = 0
+        return decision, ""
+    if store.get("last_dir") == direction:
+        store["streak"] = int(store.get("streak") or 0) + 1
+    else:
+        store["streak"] = 1
+        store["last_dir"] = direction
+    if int(store.get("streak") or 0) >= MAX_DIRECTION_STREAK:
+        store["halted_until"] = now + HALT_SECONDS
+        store["streak"] = 0
+        return _hold(decision, f"连续 {MAX_DIRECTION_STREAK} 轮同向改价：触发熔断，"
+                              f"{HALT_SECONDS // 60} 分钟内不再自动改价"), "streak"
+    return decision, ""
+
+
+def _hold(decision, note: str):
+    return replace(decision, action=HOLD, reason=Reason.HOLD_AT_THRESHOLD,
+                   target_pct_off=None, target_price=None, delta_pp=None,
+                   note=("；".join([p for p in (decision.note, note) if p])))
+
+
+def _today(now: float) -> str:
+    return datetime.fromtimestamp(now, tz=timezone.utc).strftime("%Y-%m-%d")

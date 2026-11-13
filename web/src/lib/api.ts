@@ -134,20 +134,27 @@ export interface CalibrateResult {
   error?: string
 }
 
-/** 决策原因码 -> 中文说明（与 inferhub_pricer.decide.Reason 一一对应） */
+/** 决策原因码 -> 中文说明（与 inferhub_pricer.control.Reason 一一对应） */
 export const REASON_LABEL: Record<string, string> = {
+  // 主动动作
+  raise_supply_tight: "产能吃满 · 涨价",
+  hold_price_war: "我号不比他少 · 同价不动",
   undercut: "对手更多 · 压一格",
-  match: "对手不多 · 同价",
-  raise: "我已最便宜 · 涨价",
+  match: "跟到市场最低价",
+  raise: "我最便宜 · 涨到仍最便宜",
+  // 保护
+  rollback_ineffective: "降价没用 · 回撤一格",
+  hold_learning: "上次降价无效 · 暂不降",
+  hold_suspicious_floor: "疑似砸价 · 不跟",
+  hold_no_supply: "本模型没挂出去 · 停车",
+  park_no_supply: "没挂出去 · 停到最低价下一格",
+  hold_no_competition: "没有对手 · 不动",
+  // 不动
   hold_no_change: "无需调整",
   hold_at_threshold: "最高出价挡住 · 不能让",
   hold_cooldown: "冷却中 · 待下发",
   hold_write_cap: "本轮预算满 · 顺延",
-  hold_no_competition: "没有对手 · 不动",
-  hold_suspicious_floor: "疑似砸价 · 不跟",
-  hold_no_supply: "本模型没挂出去 · 不追价",
-  park_no_supply: "没挂出去 · 停在最低价下一格",
-  hold_no_calibration: "账号数还没量出来 · 先不涨",
+  // 不参与
   skip_not_listed: "未上架",
   skip_no_official_price: "缺官方价",
 }
@@ -160,12 +167,15 @@ export function reasonTone(
   reason: string,
   capped = false
 ): "success" | "warning" | "destructive" | "secondary" | "default" {
-  if (reason.startsWith("hold_suspicious")) return "destructive"
+  if (reason === "hold_suspicious_floor" || reason === "rollback_ineffective")
+    return "destructive"
   if (capped || reason === "hold_at_threshold") return "warning"
+  if (reason === "hold_price_war") return "success"
+  if (reason === "raise_supply_tight" || reason === "raise") return "success"
   if (reason === "hold_cooldown" || reason === "hold_write_cap" ||
-      reason === "hold_no_supply" || reason === "hold_no_calibration" ||
+      reason === "hold_no_supply" || reason === "hold_learning" ||
       reason === "park_no_supply") return "warning"
-  if (reason === "undercut" || reason === "raise" || reason === "match") return "default"
+  if (reason === "undercut" || reason === "match") return "default"
   if (reason === "match_rival_balanced" || reason === "enter_market_match_floor") return "success"
   return "secondary"
 }

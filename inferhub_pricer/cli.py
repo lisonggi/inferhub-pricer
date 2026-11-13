@@ -18,89 +18,110 @@ import time
 from typing import List, Optional
 
 from .api import ApiError, Hub
-from .decide import HOLD, SET, SKIP, Context, Reason, decide
+from . import control, estimate, sensing
+from .control import HOLD, SET, SKIP, Reason
 from .engine import Engine
 from .fsutil import atomic_write_json, read_json
 from .log import Log
 from .params import fill_defaults, prune, resolve
-from .price import fmt
+from .price import fmt, price_of
 from .transport import RateLimiter
 
 DEFAULT_BASE = "https://inferhub.dev/api"
 
 
 # ---------------------------------------------------------------------------
-# 离线自检：不联网，把三条规则和两类保护全钉一遍
+# 离线自检：不联网，走真实的"感知 -> 控制"链路，把七段规则钉一遍
 # ---------------------------------------------------------------------------
 def selftest() -> int:
-    P = resolve({}, "cc/demo")
-    OFF = 10.0            # 官方 input 价 $10/Mtok，pctOff 90 => $1.0
+    """不联网，但**不是**绕开感知层：直接构造平台行 + 撮合簿，让 sensing.build
+    真的去算"我几家 / 对手几家"，然后交给 control.decide。这样自检和线上同一条路径。"""
+    OFF = 10.0                     # 官方 input 价 $10/Mtok
 
-    def ctx(**kw) -> Context:
-        return Context(model="cc/demo", official=kw.pop("official", OFF), **kw)
+    def facts(my_pct=80.0, book=((2.0, 30),), slot=None, routable=None,
+              not_priced=False, drained=None, remaining=None, official=OFF):
+        """造一个 ModelFacts：book = [(价位, 该档卖家数)]，slot = 实测我几家。"""
+        ask = None if not_priced else (price_of(official, my_pct) if my_pct is not None else None)
+        row = {"officialInputPerMtok": str(official),
+               "pctOff": None if my_pct is None else str(my_pct),
+               "askInputPerMtok": "0" if not_priced else (str(ask) if ask else "0"),
+               "enabled": True, "enabledProviderCount": 10, "planBlockedProviderCount": 0}
+        card = {"pricePointsIn": [[p, c] for p, c in book]}
+        slot_rec = None if slot is None else {"k": slot, "ts": time.time(), "method": "probe"}
+        return sensing.build(row, card, {}, "cc/demo", routable=routable,
+                             drained_ratio=drained, remaining_pct=remaining,
+                             slot_rec=slot_rec)
 
     def p(**kw) -> dict:
         return resolve(kw, "cc/demo")
 
+    def run(f, params=None, est=None):
+        return control.decide(f, est, params or P0)
+
+    P0 = p()
     cases: List[tuple] = [
-        # ---- 规则 0：没有竞品就不动（平台默认折扣 100 = 白送）----
-        ("无竞品->不动", ctx(my_pct_off=60.0), P, HOLD, Reason.HOLD_NO_COMPETITION),
-
-        # ---- 规则 2：对手不比我多 -> 同价 ----
-        ("对手一样多->同价", ctx(my_pct_off=60.0, comp_prices=(2.0,), rival_units=50,
-                             my_units=50), P, SET, Reason.MATCH),
-        ("对手更少->同价", ctx(my_pct_off=60.0, comp_prices=(2.0,), rival_units=30,
-                            my_units=50), P, SET, Reason.MATCH),
-        ("已同价->不动", ctx(my_pct_off=80.0, comp_prices=(2.0,), rival_units=50,
-                           my_units=50), P, HOLD, Reason.HOLD_NO_CHANGE),
-
-        # ---- 规则 1：对手比我多 -> 压一格 ----
-        ("对手更多->压一格", ctx(my_pct_off=80.0, comp_prices=(2.0,), rival_units=200,
-                             my_units=50), P, SET, Reason.UNDERCUT),
-
-        # ---- 规则 3：我已最便宜 -> 必须涨（哪怕一格）----
-        ("已最便宜->涨价", ctx(my_pct_off=85.0, comp_prices=(2.0, 3.0), my_units=5),
-         P, SET, Reason.RAISE),
-        ("只差一格也要涨", ctx(my_pct_off=80.2, comp_prices=(2.0,), my_units=5),
-         P, SET, Reason.RAISE),
-
-        # ---- 保护 1：恶意砸价 / 离群挂单 ----
-        ("恶意砸价->不跟", ctx(my_pct_off=60.0, comp_prices=(0.2,), rival_units=1, my_units=1),
-         p(suspicious_price_pct_of_official=3.0), HOLD, Reason.HOLD_SUSPICIOUS_FLOOR),
-        ("离群砸单->不跟", ctx(my_pct_off=60.0, comp_prices=(0.05, 2.0), my_units=1),
-         P, HOLD, Reason.HOLD_SUSPICIOUS_FLOOR),
-
-        # ---- 保护 2：我这个模型没有能接单的账号 -> 不追价，只停车 ----
-        ("我没货->停车", ctx(my_pct_off=60.0, comp_prices=(2.0,), rival_units=50,
-                          my_units=0), P, SET, Reason.PARK_NO_SUPPLY),
-        ("我没货且已停车->不动", ctx(my_pct_off=80.1, comp_prices=(2.0,), my_units=0),
-         P, HOLD, Reason.HOLD_NO_SUPPLY),
-
-        # ---- 边界：护城河 / 绝对底价 / 未上架 / 单模型最高出价 ----
-        ("护城河挡住让价", ctx(my_pct_off=85.0, comp_prices=(0.6, 0.7), rival_units=300,
-                          my_units=10), p(max_pct_off=92.0), HOLD, Reason.HOLD_AT_THRESHOLD),
-        ("绝对底价挡住让价", ctx(my_pct_off=85.0, comp_prices=(0.4, 0.5), rival_units=300,
-                           my_units=10), p(min_price_pct_of_official=5.0, max_pct_off=99.9),
-         HOLD, Reason.HOLD_AT_THRESHOLD),
-        ("单模型最高出价放开", ctx(my_pct_off=85.0, comp_prices=(0.15, 0.2), rival_units=300,
-                             my_units=1), P, HOLD, Reason.HOLD_AT_THRESHOLD),
-        ("单模型最高出价=99.9 就能让", ctx(my_pct_off=85.0, comp_prices=(0.15, 0.2),
-                                   rival_units=300, my_units=1),
-         resolve({"model_max_pct_off": {"cc/demo": 99.9}}, "cc/demo"), SET, Reason.UNDERCUT),
-        ("未上架跳过", ctx(my_pct_off=None, my_price=None, comp_prices=(2.0,), my_units=1),
-         P, SKIP, Reason.SKIP_NOT_LISTED),
+        # ---- 没有别的卖家 -------------------------------------------------
+        ("无竞品->不动", facts(book=()), P0, HOLD, Reason.HOLD_NO_COMPETITION, None),
+        # ---- 我比市场贵：对手少就跟价，对手多就压一格 ---------------------
+        ("对手少->跟到最低价", facts(my_pct=75.0, book=((2.0, 5),), slot=25),
+         P0, SET, Reason.MATCH, 80.0),
+        ("对手多->压一格", facts(my_pct=75.0, book=((2.0, 30),), slot=2),
+         P0, SET, Reason.UNDERCUT, 80.1),
+        # ---- 我在最低价：我是主导供给就同价不动（不发动价格战）-----------
+        ("我 71 家 vs 对手 4 家->同价不动",
+         facts(my_pct=80.0, book=((2.0, 75), (3.0, 5)), slot=71),
+         P0, HOLD, Reason.HOLD_PRICE_WAR, None),
+        ("我 2 家 vs 对手 30 家->压一格",
+         facts(my_pct=80.0, book=((2.0, 32),), slot=2),
+         P0, SET, Reason.UNDERCUT, 80.1),
+        # ---- 我已经最便宜：必须涨价（哪怕一格）---------------------------
+        ("已最便宜->涨价", facts(my_pct=85.0, book=((2.0, 10), (3.0, 3)), slot=5),
+         P0, SET, Reason.RAISE, 80.1),
+        ("只差一格也要涨", facts(my_pct=80.2, book=((2.0, 10),), slot=5),
+         P0, SET, Reason.RAISE, 80.1),
+        # ---- 产能吃满：涨价（供不应求，涨价不会少卖）---------------------
+        ("产能吃满->涨价", facts(my_pct=80.0, book=((2.0, 30),), slot=5, drained=1.0),
+         P0, SET, Reason.RAISE_SUPPLY_TIGHT, 80.1),
+        # ---- 保护：恶意砸价 / 僵尸挂单 ------------------------------------
+        ("恶意砸价->不跟", facts(my_pct=60.0, book=((0.2, 3),), slot=1),
+         p(suspicious_price_pct_of_official=3.0), HOLD, Reason.HOLD_SUSPICIOUS_FLOOR, None),
+        ("离群砸单->不跟", facts(my_pct=60.0, book=((0.05, 2), (2.0, 10)), slot=1),
+         P0, HOLD, Reason.HOLD_SUSPICIOUS_FLOOR, None),
+        # ---- 保护：我这个模型没货 -> 只停车，不追价 -----------------------
+        ("我没货->停车", facts(my_pct=60.0, book=((2.0, 30),), slot=0),
+         P0, SET, Reason.PARK_NO_SUPPLY, 80.1),
+        ("我没货且已停车->不动", facts(my_pct=80.1, book=((2.0, 30),), slot=0),
+         P0, HOLD, Reason.HOLD_NO_SUPPLY, None),
+        # ---- 学习：降价没换来量 -> 回撤一格 ------------------------------
+        ("降价无效->回撤", facts(my_pct=80.5, book=((2.0, 30),), slot=5),
+         P0, SET, Reason.ROLLBACK_INEFFECTIVE, 80.4),
+        # ---- 边界：护城河 / 单模型最高出价 / 未上架 ----------------------
+        ("护城河挡住让价", facts(my_pct=92.0, book=((0.6, 300),), slot=10),
+         p(max_pct_off=92.0), HOLD, Reason.HOLD_AT_THRESHOLD, None),
+        ("单模型最高出价卡住", facts(my_pct=98.0, book=((0.15, 300),), slot=1),
+         P0, HOLD, Reason.HOLD_AT_THRESHOLD, None),
+        ("单模型最高出价=99.9 就能让", facts(my_pct=98.0, book=((0.15, 300),), slot=1),
+         resolve({"model_max_pct_off": {"cc/demo": 99.9}}, "cc/demo"),
+         SET, Reason.UNDERCUT, 98.6),
+        ("未上架跳过", facts(my_pct=None, not_priced=True, book=((2.0, 30),), slot=1),
+         P0, SKIP, Reason.SKIP_NOT_LISTED, None),
     ]
 
     fails = 0
-    for name, c, params, want_action, want_reason in cases:
-        d = decide(c, params)
-        ok = d.action == want_action and (want_reason is None or d.reason == want_reason)
+    for name, f, params, want_action, want_reason, want_pct in cases:
+        est = estimate.ModelEstimate(model="cc/demo")
+        if name == "降价无效->回撤":
+            est.rollback = True
+            est.ban_until = time.time() + 600
+        d = run(f, params, est)
+        ok = (d.action == want_action and d.reason == want_reason
+              and (want_pct is None or (d.target_pct_off is not None
+                                        and abs(d.target_pct_off - want_pct) < 1e-6)))
         if not ok:
             fails += 1
-        print(f"{'PASS' if ok else 'FAIL'}  {name:<18} action={d.action:<5} reason={d.reason.value:<30}"
+        print(f"{'PASS' if ok else 'FAIL'}  {name:<24} {d.action:<5} {d.reason.value:<22}"
               f" pctOff {fmt(d.my_pct_off, 1)} -> {fmt(d.target_pct_off, 1)}"
-              f" price {fmt(d.my_price)} -> {fmt(d.target_price)}"
-              + ("" if ok else f"   [期望 {want_action}/{want_reason}]"))
+              f"  我 {fmt(f.my_units, 0)} / 对手 {fmt(f.rival_units, 0)}")
     print("\n全部通过" if not fails else f"\n{fails} 个用例失败")
     return 0 if not fails else 1
 

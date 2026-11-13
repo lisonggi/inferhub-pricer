@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import inferhub_pricer as ih
 import inferhub_pricer.engine as ih_engine
+import inferhub_pricer.sensing as ih_sensing
 from inferhub_pricer.params import resolve
 from tests.fake_platform import FakeHub, SimPlatform, ask_of, price_of_unit, units
 from unittest import mock
@@ -150,7 +151,7 @@ class TestCycle(unittest.TestCase):
 
         hub.set_ask = set_ask
         state: dict = {}
-        with mock.patch.object(ih_engine, "SWAP_MIN_AGE", 0):
+        with mock.patch.object(ih_sensing, "SWAP_MIN_AGE", 0):
             r1 = ih.Engine(hub, cfg(), state, LOG).run(live=True)
             self.assertEqual(r1.rows[0].action, "set")
             self.assertEqual(len(hub.writes), 1, hub.writes)
@@ -185,7 +186,7 @@ class TestCycle(unittest.TestCase):
                       asks=asks(rows=rows))
         state: dict = {}
         swap = {"cc/m1": {"p0": 2.0, "p1": 2.9, "c00": 5, "c10": 0, "ts": time.time() - 300}}
-        with mock.patch.object(ih_engine, "SWAP_MIN_AGE", 0):
+        with mock.patch.object(ih_sensing, "SWAP_MIN_AGE", 0):
             for i in range(1, 4):
                 state.setdefault("supply", {})["swap"] = dict(swap)   # 每次给一份"全 0"样本
                 ih.Engine(hub, cfg(), state, LOG).run(live=False)
@@ -249,7 +250,7 @@ class TestCycle(unittest.TestCase):
 
         hub.set_ask = set_ask
         state: dict = {}
-        with mock.patch.object(ih_engine, "SWAP_MIN_AGE", 0):
+        with mock.patch.object(ih_sensing, "SWAP_MIN_AGE", 0):
             ih.Engine(hub, cfg(), state, LOG).run(live=True)
             target = (state["supply"]["swap"]["cc/m1"])["p1"]
             self.assertGreater(target, 0)

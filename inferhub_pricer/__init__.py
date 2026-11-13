@@ -6,10 +6,13 @@
     params      参数唯一真源（一张 SPECS 表 -> 默认值 / 校验 / 前端 schema）
     price       价格 <-> pctOff 换算，0.1pp 网格取整
     ladder      纯函数：把平台的挂单数据整理成 [(价位, 卖家数)] 并剔除我自己
-    decide      纯函数：给定上下文 + 参数 -> 决策（不做任何 IO）
+    sensing     感知层：平台数据 -> ModelFacts（含双向差分实测的"我挂出了几家"）
+    estimate    估计层：在线统计量（成交速率 / 份额 / 产能 / 对手跟随 / 变化点）
+    control     控制层：纯函数，给定事实 + 估计 -> 结论（七段式，先护栏后赚钱）
+    safety      安全层：动作屏蔽 + 熔断（危险改价直接不许下发）
     transport   HTTP 传输（urllib -> 自动回退 curl）、限速
     api         平台端点封装（管理 API + 公开目录）
-    engine      一轮完整流程：采集 -> 决策 -> 下发 -> 回读校验
+    engine      一轮完整流程：感知 -> 估计 -> 控制 -> 安全 -> 下发 -> 回读校验
     log         结构化日志（文件轮转 + 内存接收器）
     fsutil      JSON 原子读写
     demo        内置假市场（--demo）
@@ -20,21 +23,24 @@
 """
 from .__about__ import __author__, __license__, __version__
 from .api import ApiError, Hub
-from .decide import (HOLD, SET, SKIP, Context, Decision, Reason, decide)
-from .engine import CycleReport, Engine, ModelResult, build_context
+from .control import HOLD, SET, SKIP, Decision, Reason, decide
+from .engine import CycleReport, Engine, ModelResult
+from .estimate import ModelEstimate
 from .ladder import Ladder, build_ladder, parse_price_points
 from .log import Log
 from .params import (DEFAULTS, GROUPS, SPECS, Spec, defaults, model_selected,
                      resolve, schema, validate_patch)
 from .price import (PCT_MAX, PCT_MIN, TICK_PP, finalize_pct, pct_of, price_of,
                     clamp_step, close_price, fmt, snap_down, snap_up)
+from .sensing import ModelFacts
 from .transport import RateLimiter, http_json, http_request
 
 __all__ = [
     "__version__", "__author__", "__license__",
     "ApiError", "Hub",
-    "HOLD", "SET", "SKIP", "Context", "Decision", "Reason", "decide",
-    "CycleReport", "Engine", "ModelResult", "build_context",
+    "HOLD", "SET", "SKIP", "Decision", "Reason", "decide",
+    "CycleReport", "Engine", "ModelResult",
+    "ModelFacts", "ModelEstimate",
     "Ladder", "build_ladder", "parse_price_points",
     "Log",
     "DEFAULTS", "GROUPS", "SPECS", "Spec", "defaults", "model_selected",

@@ -177,7 +177,7 @@ class PublicMarket:
             err = err or "行情接口暂时不可用，最近成交价沿用缓存"
 
         sus_pct = float(cfg.get("suspicious_price_pct_of_official") or 0.0)
-        ratio = 4.0            # 与 decide.DUMP_OUTLIER_RATIO 一致：离群太多就不跟
+        ratio = 4.0            # 与 control.DUMP_OUTLIER_RATIO 一致：离群太多就不跟
         try:
             mine = (self.mine() or {}) if self.mine else {}
         except Exception:  # noqa: BLE001

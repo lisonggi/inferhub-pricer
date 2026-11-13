@@ -53,8 +53,8 @@ export interface Row {
   supply: number | null
   /** 我这个模型的有效供给：真能卖这个模型的账号数（不看累计计数，看撮合簿 + 成交流水） */
   myUnits: number | null
-  /** 供给是怎么判出来的：sold=最近真成交 / no-book=平台没挂我的单 / estimate=还在比价 */
-  myUnitsSource: "sold" | "no-book" | "estimate" | null
+  /** 供给是怎么判出来的：measured=双向差分实测 / sold=最近真成交 / no-book=平台没挂我的单 / estimate=估算 */
+  myUnitsSource: "measured" | "sold" | "no-book" | "estimate" | "routable0" | null
   /** 这个模型上一次成交是多少秒前（null = 最近没成交） */
   lastSaleAgo: number | null
   /** 我最近窗口内一共成交了多少笔（证明号池在出货） */
@@ -79,6 +79,18 @@ export interface Row {
   lastRate: number | null
   lastRatePctOff: number | null
   avgPriceIn: number | null
+  /** 我的成交占市场成交的比例（0~1） */
+  share: number | null
+  /** 产能利用率（1 = 全卖光）；这是"该涨价"的主信号 */
+  util: number | null
+  /** 对手跟降倾向（0~1）；高说明我一降价他就跟，价格战打不得 */
+  follow: number | null
+  /** 我这个模型的成交速率（笔/分钟） */
+  salesRate: number | null
+  /** 正在验证的降价试次 */
+  trial: string
+  /** 产能是否吃满（有号被抽干 / 额度见底） */
+  capacityFull: boolean | null
   action: "set" | "hold" | "skip"
   reason: string
   capped: boolean

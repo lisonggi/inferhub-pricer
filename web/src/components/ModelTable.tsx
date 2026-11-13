@@ -49,13 +49,24 @@ function supplyTitle(r: Row): string {
         `（连续 ${r.unlistedRounds ?? 0} 轮）→ 平台没把我的卖单挂出去，` +
         `这个模型我没有能接单的账号（不是价格问题）。因此不追价，只停在最低价下方一格；` +
         `额度刷新 / 新增账号后会自动恢复比价。`
-      : r.myUnitsSource === "sold"
-        ? `我 ${r.myUnits ?? "—"} 家：最近成交过` +
-          `（${r.lastSaleAgo == null ? "刚刚" : `${Math.max(1, Math.round((r.lastSaleAgo ?? 0) / 60))} 分钟前`}，` +
-          `最近共 ${r.farmSales ?? 0} 笔）→ 供给有效`
-        : `我 ${r.myUnits ?? "—"} 家：撮合簿里我这一档就是这么多家（平台按模型算的真实账号数）；` +
-          `最近没成交（最近共 ${r.farmSales ?? 0} 笔）—— 还在比价阶段，不能断定是额度问题`
-  return `${book}。参考：upstream 级 ${r.myModelEnabled ?? "—"} 个账号启用、` +
+      : r.myUnitsSource === "measured"
+        ? `我 ${r.myUnits ?? "—"} 家：双向差分实测（我改一次价，旧档少了几家 = 新档多了几家，` +
+          `两条等式相等才采信）→ 这是最准的口径，平台没有按模型的供给字段`
+        : r.myUnitsSource === "sold"
+          ? `我 ${r.myUnits ?? "—"} 家：最近成交过` +
+            `（${r.lastSaleAgo == null ? "刚刚" : `${Math.max(1, Math.round((r.lastSaleAgo ?? 0) / 60))} 分钟前`}，` +
+            `最近共 ${r.farmSales ?? 0} 笔）→ 供给有效（但成交不能证明"有几家"，所以数字取 min(该档家数, 能接单数)）`
+          : `我 ${r.myUnits ?? "—"} 家：按能接单账号估算；撮合簿里我这一档一共 ${(r.rivalUnits ?? 0) + (r.myUnits ?? 0)} 家` +
+            `（含我的账号）—— 还没量出来，所以只敢剔掉自己 1 家，绝不把整档当成我的`
+  const signals = [
+    r.capacityFull ? "产能吃满（有号被抽干 / 额度见底）→ 该涨价" : "",
+    r.util != null ? `产能利用率 ${Math.round(r.util * 100)}%` : "",
+    r.share != null ? `份额 ${Math.round(r.share * 100)}%` : "",
+    r.follow != null ? `对手跟降倾向 ${Math.round(r.follow * 100)}%` : "",
+    r.salesRate != null ? `成交速率 ${r.salesRate.toFixed(2)} 笔/分钟` : "",
+    r.trial ? "有降价试次正在观察" : "",
+  ].filter(Boolean).join("；")
+  return `${book}。${signals ? `在线统计：${signals}。` : ""}参考：upstream 级 ${r.myModelEnabled ?? "—"} 个账号启用、` +
     `当前能接单 ${r.routable ?? "—"} 个、共 ${r.myUnitsTotal ?? "—"} 个账号` +
     `（enabledProviderCount 是 upstream 级口径，21 个模型都一样，不能按模型用）`
 }

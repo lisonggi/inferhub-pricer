@@ -1,0 +1,350 @@
+# -*- coding: utf-8 -*-
+"""控制层：给定「事实」+「在线估计」，输出这一轮该干什么。
+
+这是整个系统唯一会动钱的地方，所以规则写死、顺序写死、纯函数、无 IO。
+
+## 规则顺序（先护栏，后赚钱）
+
+    0  硬边界       平台 0.1 格 / 50–99.9 / 绝对底价 / 单模型最高出价   -> 不满足就夹住或不动
+    1  没上架       ask=0（我没定价）                                   -> 跳过，不主动上架
+    2  恶意砸价     最低价低于砸价线，或比次低便宜 4 倍以上（僵尸挂单） -> 不跟
+    3  没货         k = 0（一个号都接不了单）                           -> 停到最低价下方一格
+    4  回撤         上次降价没换来量                                    -> 涨回一格 + 锁定
+    5  产能吃满     drained / 额度见底                                   -> 涨价（供不应求）
+    6  我比市场贵   我 > 最低价                                          -> 跟到最低价（或压一格）
+    7  我在最低价   我 = 最低价                                          -> 我是主导供给就同价不动（不打价格战）
+    8  我最便宜     我 < 最低价                                          -> 涨到"仍然最便宜"的最高价
+
+## 为什么是这个顺序
+
+**降价是唯一有成本的动作**，所以它要穿过五道门（硬边界 / 砸价 / 没货 / 回撤 / 非主导供给）；
+**涨价几乎无风险**，所以默认放行，只受"必须仍然最便宜"约束（涨价不可能涨到对手头上）。
+
+体量不对称下这是最优的：每让 0.1pp，我损失 my_units 份利润率，对手只损失 rival 份。
+主导厂商模型（dominant firm + competitive fringe）说得很清楚：大供给方是价格制定者，
+小供给方是价格接受者 —— 我跟着小供给方降价，是把利润白送。
+
+## 成熟方法出处
+
+    - 主导厂商模型 / 价格领导：产业组织标准模型（Tirole, The Theory of Industrial
+      Organization, 1988, ch.5）
+    - 算法定价的默契高价与"以牙还牙"式惩罚：Calvano, Calzolari, Denicolò & Pastorello,
+      "Artificial Intelligence, Algorithmic Pricing and Collusion", AER 110(10), 2020；
+      Axelrod, The Evolution of Cooperation, 1984
+    - 产能受限时的最优定价（先卖高价，产能紧就涨价）：Littlewood 规则 1972 / EMSR-b
+      Belobaba 1989 / Talluri & van Ryzin, The Theory and Practice of Revenue Management, 2004
+    - 带容量约束的探索与"降价无效就收手"：Bandits with Knapsacks, Badanidiyuru,
+      Kleinberg & Slivkins, FOCS 2013 / JACM 65(4) 2018
+    - 稳健参照价（剔除砸价/僵尸挂单）：Huber 1964；Rousseeuw & Croux 1993（MAD）
+    - 变化率限幅 / 滞回（防震荡）：控制理论常识 + MPC 综述 Mayne et al. 2000
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+from enum import Enum
+from typing import List, Optional, Tuple
+
+from .price import (PCT_MAX, PCT_MIN, close_price, fmt, next_cheaper_pct, pct_of,
+                    price_of, snap_down, snap_up)
+
+TICK = 0.1                       # 平台价格网格（百分点）
+DUMP_OUTLIER_RATIO = 4.0         # 最低价比次低便宜超过这么多倍 -> 判定为僵尸挂单
+MAD_SIGMA = 5.0                  # 中位数 ± 这个倍数的稳健标准差以外 -> 离群
+
+
+class Reason(str, Enum):
+    # 不参与
+    SKIP_NOT_LISTED = "skip_not_listed"
+    SKIP_NO_OFFICIAL_PRICE = "skip_no_official_price"
+    HOLD_NO_COMPETITION = "hold_no_competition"
+    # 保护
+    HOLD_SUSPICIOUS_FLOOR = "hold_suspicious_floor"
+    HOLD_NO_SUPPLY = "hold_no_supply"
+    PARK_NO_SUPPLY = "park_no_supply"
+    ROLLBACK_INEFFECTIVE = "rollback_ineffective"
+    HOLD_LEARNING = "hold_learning"
+    # 主动动作
+    RAISE_SUPPLY_TIGHT = "raise_supply_tight"
+    HOLD_PRICE_WAR = "hold_price_war"
+    UNDERCUT = "undercut"
+    MATCH = "match"
+    RAISE = "raise"
+    # 不动
+    HOLD_NO_CHANGE = "hold_no_change"
+    HOLD_AT_THRESHOLD = "hold_at_threshold"
+    HOLD_COOLDOWN = "hold_cooldown"
+    HOLD_WRITE_CAP = "hold_write_cap"
+
+
+SET = "set"
+HOLD = "hold"
+SKIP = "skip"
+
+
+@dataclass
+class Decision:
+    """一个模型这一轮的结论。字段与 engine.ModelResult 一一对应。"""
+
+    model: str
+    action: str = HOLD
+    reason: Reason = Reason.HOLD_NO_CHANGE
+    official: float = 0.0
+    my_pct_off: Optional[float] = None
+    my_price: Optional[float] = None
+    floor: Optional[float] = None
+    second: Optional[float] = None
+    depth: int = 0
+    rival_units: Optional[int] = None
+    my_units: Optional[int] = None
+    supply: Optional[int] = None
+    rival_heavy: bool = False
+    market_min: Optional[float] = None
+    target_pct_off: Optional[float] = None
+    target_price: Optional[float] = None
+    delta_pp: Optional[float] = None
+    capped: bool = False
+    note: str = ""
+
+    @property
+    def will_write(self) -> bool:
+        return self.action == SET and self.target_pct_off is not None
+
+
+# ---------------------------------------------------------------------------
+# 主函数
+# ---------------------------------------------------------------------------
+def decide(facts, est, p: dict) -> Decision:
+    """一个模型的定价决策。facts = sensing.ModelFacts；est = estimate.ModelEstimate。"""
+    official = float(facts.official or 0.0)
+    if official <= 0:
+        return Decision(model=facts.model, action=SKIP, reason=Reason.SKIP_NO_OFFICIAL_PRICE)
+
+    bounds = _bounds(facts, p)
+    note_head = _supply_note(facts, est)
+
+    base = Decision(
+        model=facts.model, official=official,
+        my_pct_off=facts.my_pct, my_price=facts.my_price, floor=facts.floor,
+        second=facts.second, rival_units=facts.rival_units, my_units=facts.my_units,
+        supply=facts.deeper_supply, market_min=facts.market_min,
+        rival_heavy=bool((facts.rival_units or 0) > (facts.my_units or 0)),
+    )
+
+    # ---- 1) 没上架 -------------------------------------------------------
+    if facts.not_priced or facts.my_price is None:
+        return replace(base, action=SKIP, reason=Reason.SKIP_NOT_LISTED,
+                       note="这个模型我还没定价（ask=0）；不主动上架，等你手动设一次")
+
+    my_pct = float(facts.my_pct) if facts.my_pct is not None else None
+    my_price = float(facts.my_price)
+    floor = facts.floor
+
+    # ---- 2) 没有别的卖家 ------------------------------------------------
+    if floor is None:
+        return replace(base, action=HOLD, reason=Reason.HOLD_NO_COMPETITION, rival_units=None,
+                       note=_join(note_head, "这个模型没有别的卖家；不主动降价，也不乱涨价"))
+
+    floor_pct = _pct_of_price(official, floor)
+    cheapest_pct = next_cheaper_pct(floor_pct)          # 严格低于最低价的最高折扣
+
+    # ---- 3) 恶意砸价 / 僵尸挂单 -----------------------------------------
+    suspicion = _suspicion(facts, p, floor)
+    if suspicion:
+        return replace(base, action=HOLD, reason=Reason.HOLD_SUSPICIOUS_FLOOR,
+                       note=_join(note_head, suspicion))
+
+    # ---- 4) 我这个模型一个号都接不了单 ----------------------------------
+    if (facts.my_units or 0) <= 0:
+        park = _clamp_pct(cheapest_pct, bounds)
+        if my_pct is not None and my_pct >= park - 1e-9:
+            return replace(base, action=HOLD, reason=Reason.HOLD_NO_SUPPLY,
+                           note=_join(note_head, "我已经停在最低价下方，但撮合簿里仍然没有我的卖单；"
+                                                "这是额度问题，不是价格问题 —— 额度一恢复就自动回到比价"))
+        return _emit(base, cheapest_pct, bounds, Reason.PARK_NO_SUPPLY,
+                     _join(note_head, "我没货（0 个号能接单，撮合簿里也没有我的卖单）："
+                                      "让价也抢不到单，只把挂单挪到最低价下方一格等着"))
+
+    # ---- 5) 回撤：上次降价没换来量 --------------------------------------
+    if est is not None and est.rollback and my_price < floor * (1 - 1e-9):
+        if my_pct is not None:
+            back = _clamp_pct(my_pct - TICK, bounds)
+            return _emit(base, back, bounds, Reason.ROLLBACK_INEFFECTIVE,
+                         _join(note_head, "上次降价后成交没变多 -> 回撤一格，"
+                                          "本额度周期内不再主动降价"))
+    if est is not None and est.banned():
+        base = replace(base, note=_join(note_head, "本额度周期内不再主动降价（上次降价无效）"))
+
+    # ---- 6) 产能吃满 -> 涨价（供不应求，涨价是纯利润）-------------------
+    if facts.capacity_full:
+        target = cheapest_pct
+        if my_pct is not None and my_pct >= cheapest_pct - 1e-9:
+            target = my_pct + TICK                     # 已经在"仍最便宜"的顶，还能再涨一格
+        return _emit(base, target, bounds, Reason.RAISE_SUPPLY_TIGHT,
+                     _join(note_head, "产能吃满（有账号被抽干 / 额度见底）："
+                                      "供不应求，涨价不会少卖"))
+
+    # ---- 7) 定位：我在哪一档 --------------------------------------------
+    if my_price > floor * (1 + 1e-9):
+        # 我比市场贵：再贵就一单没有，必须跟下来
+        if (facts.rival_units or 0) > (facts.my_units or 0):
+            return _emit(base, cheapest_pct, bounds, Reason.UNDERCUT,
+                         _join(note_head, f"我比最低价 {fmt(floor)} 贵，且对手比我多："
+                                          f"压到最低价下方一格"))
+        return _emit(base, floor_pct, bounds, Reason.MATCH,
+                     _join(note_head, f"我比最低价 {fmt(floor)} 贵：跟到最低价，不再更低"))
+
+    if close_price(my_price, floor):
+        # 我在最低价这一档
+        if facts.dominant:
+            return replace(base, action=HOLD, reason=Reason.HOLD_PRICE_WAR,
+                           note=_join(note_head,
+                                      f"我已经在最低价，且我的号不少于同价对手"
+                                      f"（{facts.my_units} vs {facts.rivals_same_price}）："
+                                      f"同价不动 —— 我不发起价格战"))
+        if est is not None and est.banned():
+            return replace(base, action=HOLD, reason=Reason.HOLD_LEARNING,
+                           note=_join(note_head, "上次降价没换来量，本额度周期内先不再降"))
+        return _emit(base, cheapest_pct, bounds, Reason.UNDERCUT,
+                     _join(note_head, f"我在最低价这一档，但同价对手比我多"
+                                      f"（{facts.rival_units} vs {facts.my_units}）：压一格"))
+
+    # ---- 8) 我最便宜 -> 涨到"仍然最便宜"的最高价（哪怕只涨一格）--------
+    return _emit(base, cheapest_pct, bounds, Reason.RAISE,
+                 _join(note_head, f"我比最低价 {fmt(floor)} 还便宜：涨到仍然最低的最高价"))
+
+
+# ---------------------------------------------------------------------------
+# 边界 / 输出
+# ---------------------------------------------------------------------------
+@dataclass
+class Bounds:
+    lo: float          # 允许的最小折扣（最贵）
+    hi: float          # 允许的最大折扣（最便宜）
+
+
+def _bounds(facts, p: dict) -> Bounds:
+    """pctOff 的可行区间。lo = 最贵能贵到哪，hi = 最便宜能便宜到哪。"""
+    official = float(facts.official or 0.0)
+    hi = min(float(p["max_pct_off"]), PCT_MAX)                 # 护城河 + 平台上限
+    abs_floor = official * float(p["min_price_pct_of_official"]) / 100.0
+    if abs_floor > 0:
+        pct = _pct_of_price(official, abs_floor)
+        if pct is not None:
+            hi = min(hi, pct)                                  # 绝对底价
+    hi = max(hi, PCT_MIN)
+    lo = PCT_MIN
+    if facts.max_ask_price:
+        pct = _pct_of_price(official, float(facts.max_ask_price))
+        if pct is not None:
+            lo = max(lo, pct)                                  # 平台允许的最贵价
+    return Bounds(lo=min(lo, hi), hi=hi)
+
+
+def _clamp_pct(pct: float, bounds: Bounds) -> float:
+    pct = snap_up(float(pct))
+    if pct > bounds.hi:
+        pct = snap_down(bounds.hi)
+    if pct < bounds.lo:
+        pct = snap_up(bounds.lo)
+    return round(min(max(pct, bounds.lo), bounds.hi), 1)
+
+
+def _emit(base: Decision, target_pct: float, bounds: Bounds,
+          reason: Reason, note: str) -> Decision:
+    """把"想去哪"变成合法、落 0.1 网格、且在边界内的目标价。"""
+    want = _clamp_pct(target_pct, bounds)
+    official = float(base.official or 0.0)
+    my_pct = base.my_pct_off
+    capped = abs(want - round(float(target_pct), 1)) > 1e-9
+    if my_pct is not None and abs(want - float(my_pct)) < 1e-9:
+        return replace(base, action=HOLD,
+                       reason=Reason.HOLD_AT_THRESHOLD if capped else Reason.HOLD_NO_CHANGE,
+                       capped=capped,
+                       note=_join(note, f"（已在 {fmt(my_pct, 1)}%，动不了"
+                                        f"：最高折扣 {fmt(bounds.hi, 1)}%）") if capped else note)
+    price = price_of(official, want)
+    delta = None if my_pct is None else round(my_pct - want, 2)
+    return replace(base, action=SET, reason=reason, target_pct_off=want,
+                   target_price=price, delta_pp=delta, capped=capped, note=note)
+
+
+# ---------------------------------------------------------------------------
+# 判定辅助
+# ---------------------------------------------------------------------------
+def _suspicion(facts, p: dict, floor: float) -> str:
+    """最低价是不是砸价/离群？是就返回人话说明，否返回空串。
+
+    两道互相独立的判据（都只用"两个数比大小"）：
+        ① 绝对线：最低价 < 官方价 × suspicious_price_pct_of_official%
+        ② 相对线：最低价比次低便宜 > 4 倍（僵尸挂单的典型形态）
+    另外用中位数 ± MAD 做一次稳健复核（样本 ≥ 3 个价位时才用）。
+    """
+    official = float(facts.official or 0.0)
+    sus_pct = float(p.get("suspicious_price_pct_of_official") or 0.0)
+    sus = official * sus_pct / 100.0
+    if sus > 0 and floor < sus:
+        return (f"最低价 {fmt(floor)} 低于恶意砸价线 {fmt(sus)}"
+                f"（官方价 {fmt(official)} × {fmt(sus_pct, 2)}%）：不跟")
+    second = facts.second
+    if second and floor * DUMP_OUTLIER_RATIO < second:
+        return (f"最低价 {fmt(floor)} 比次低 {fmt(second)} 便宜 "
+                f"{fmt(second / floor, 1)} 倍（> {fmt(DUMP_OUTLIER_RATIO, 1)} 倍）："
+                f"疑似僵尸挂单/恶意砸价，不跟")
+    out = _mad_outlier(facts.book_raw, floor)
+    if out:
+        return out
+    return ""
+
+
+def _mad_outlier(book, floor: float) -> str:
+    """中位数 ± MAD 判定（稳健统计）：样本够且有明显离群时给出说明。"""
+    prices: List[float] = sorted(float(p) for p, c in (book or ()) if (c or 0) > 0 and p)
+    if len(prices) < 3:
+        return ""
+    med = _median(prices)
+    dev = sorted(abs(x - med) for x in prices)
+    mad = _median(dev)
+    sigma = 1.4826 * mad                                   # 换算成正态一致的稳健标准差
+    if sigma <= 0:
+        return ""
+    if floor < med - MAD_SIGMA * sigma:
+        return (f"最低价 {fmt(floor)} 低于稳健区间（中位 {fmt(med)}，稳健σ {fmt(sigma)}）"
+                f" 超过 {fmt(MAD_SIGMA, 0)}σ：判定为离群挂单，不跟")
+    return ""
+
+
+def _median(values: List[float]) -> float:
+    n = len(values)
+    if not n:
+        return 0.0
+    mid = n // 2
+    return values[mid] if n % 2 else (values[mid - 1] + values[mid]) / 2.0
+
+
+def _pct_of_price(official: float, price: float) -> Optional[float]:
+    return pct_of(official, price)
+
+
+def _supply_note(facts, est) -> str:
+    """给用户看的"依据"：我几家 / 对手几家 / 这个数怎么来的 / 关键信号。"""
+    parts: List[str] = []
+    if facts.my_units is None:
+        parts.append("我的有效挂出还没量出来")
+    else:
+        src = {"measured": "差分实测", "sold": "最近有成交", "no-book": "平台没挂我的单",
+               "estimate": "按能接单账号估算", "routable0": "平台说没有可路由账号"}
+        parts.append(f"我 {facts.my_units} 家（{src.get(facts.my_units_source, facts.my_units_source)}）")
+    if facts.rival_units:
+        parts.append(f"对手 {facts.rival_units} 家（最低价那一档）")
+    if facts.capacity_full:
+        parts.append("产能吃满")
+    if est is not None:
+        if est.share is not None:
+            parts.append(f"份额 {est.share * 100:.0f}%")
+        if est.follow is not None and est.follow >= 0.5:
+            parts.append(f"对手跟降倾向 {est.follow * 100:.0f}%")
+    return "｜".join(parts)
+
+
+def _join(*parts) -> str:
+    return "；".join([p for p in parts if p])
