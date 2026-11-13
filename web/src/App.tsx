@@ -782,6 +782,7 @@ export default function App() {
               onClearCap={clearCaps}
               onRecalibrate={(models) => calibrate(models)}
               probing={!!selectedRow && probing.has(selectedRow.model)}
+              lateAfter={Math.max(120, (status?.intervalSeconds ?? 300) * 1.5)}
             />
           </div>
         )}

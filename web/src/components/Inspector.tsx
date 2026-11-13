@@ -24,6 +24,8 @@ interface Props {
   onRecalibrate: (models: string[]) => Promise<void>
   /** 这一格正在校准 */
   probing?: boolean
+  /** 数据超过这个年龄才算"那一轮真迟到了"（秒）；正常轮询间隔内的年龄只是信息 */
+  lateAfter?: number
 }
 
 function Field({ label, value, tone, title }: { label: string; value: React.ReactNode; tone?: string; title?: string }) {
@@ -68,7 +70,9 @@ export function Inspector(props: Props) {
   // 这一行的决策有多新：决策永远用当轮现读的数据，但"当轮"也可能是几分钟前的那一轮。
   // 超过 90 秒（公开撮合簿大约 40~60 秒才刷一次）就提醒先刷新，别拿旧数看决策。
   const dataAge = row.dataAt === null || row.dataAt === undefined ? null : now / 1000 - row.dataAt
-  const staleData = dataAge !== null && dataAge > 90
+  // 迟到 = 比"自动跑间隔"还旧，说明该跑的那一轮没跑（那才是真出事）；
+  // 间隔以内的年龄只是信息 —— 每行都标黄就没人看了。
+  const staleData = dataAge !== null && dataAge > (props.lateAfter ?? 360)
   const lead = row.myPctOff !== null && row.refPctOff !== null ? row.myPctOff - row.refPctOff : null
   const upper = modelCaps[row.model]
 
@@ -271,12 +275,13 @@ export function Inspector(props: Props) {
           value={
             row.dataAt === null || row.dataAt === undefined
               ? "—"
-              : `${timeAgo(now / 1000 - row.dataAt)}${staleData ? " · 建议刷新" : ""}`
+              : `${timeAgo(now / 1000 - row.dataAt)}${staleData ? " · 那一轮迟到了，刷新一下" : ""}`
           }
           tone={staleData ? "text-warning" : undefined}
           title={
             "这一行的决策是拿这一刻从平台读到的价和撮合簿算的（决策永远用当轮现读的数据，" +
-            "不用缓存、不用上一轮）。超过 90 秒市场可能已经变了，点状态条上的「刷新」重算一遍再看。"
+            "不用缓存、不用上一轮快照）。市场 40~60 秒就会变，所以真要改价之前，" +
+            "点状态条上的「刷新」重算一遍最稳。"
           }
         />
         <Field label="官方价" value={`$${fmtPrice(row.official, 4)}`} />
