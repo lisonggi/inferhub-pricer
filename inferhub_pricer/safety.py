@@ -114,7 +114,9 @@ def screen(decision, state: dict, now: Optional[float] = None):
 
 
 def _hold(decision, note: str):
-    return replace(decision, action=HOLD, reason=Reason.HOLD_AT_THRESHOLD,
+    # 原因码必须和「被自己的最高出价挡住」分开：那是"想改、但上限不让"，
+    # 这是"安全层不许"，两种情况用户该做的事完全不同（后者只需要等）。
+    return replace(decision, action=HOLD, reason=Reason.HOLD_SAFETY,
                    target_pct_off=None, target_price=None, delta_pp=None,
                    note=("；".join([p for p in (decision.note, note) if p])))
 

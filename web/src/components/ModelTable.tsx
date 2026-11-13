@@ -126,7 +126,9 @@ export function ModelTable({
 
   const capCount = Object.keys(modelCaps ?? {}).length
   const sum = snap?.summary
-  const blockedCount = rows.filter((r) => r.reason === "hold_at_threshold").length
+  // 只统计"真的被最高出价挡住"的（capped），安全层熔断的不算 —— 给它们放开上限没有意义
+  const blockedCount = rows.filter((r) => r.capped).length
+  const safetyCount = rows.filter((r) => r.reason === "hold_safety").length
   const toggle = (model: string) =>
     setPicked((prev) => {
       const next = new Set(prev)
@@ -209,6 +211,11 @@ export function ModelTable({
               <span className="text-destructive">不一致 <b className="tabular">{sum.mismatch}</b></span>
             )}
             <span>耗时 <b className="text-foreground tabular">{sum.duration}s</b></span>
+            {safetyCount > 0 && (
+              <span className="text-destructive" title="熔断/让价预算用完/目标价异常：系统自己停手，不需要你做任何事">
+                安全层停手 <b className="tabular">{safetyCount}</b>
+              </span>
+            )}
             {blockedCount > 0 && (
               <button
                 className="ml-auto rounded-md border border-warning/40 bg-warning/10 px-2 py-0.5 text-warning hover:bg-warning/20"
@@ -217,7 +224,7 @@ export function ModelTable({
                 onClick={() =>
                   void runCap(async () => {
                     await onSetCaps?.(
-                      rows.filter((r) => r.reason === "hold_at_threshold").map((r) => r.model),
+                      rows.filter((r) => r.capped).map((r) => r.model),
                       99.9
                     )
                   })

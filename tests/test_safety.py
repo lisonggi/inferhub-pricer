@@ -1,0 +1,146 @@
+# -*- coding: utf-8 -*-
+"""安全层测试：动作屏蔽（不该发的绝不发）+ 熔断。
+
+这一层之前一条测试都没有，而它恰好是"最后一道防线"：
+一条错代码把 71 个号打到 99.9%，十分钟就能把一天的利润打光。
+拦下来的原因必须和「被最高出价挡住」区分开 —— 界面上给熔断模型"放开上限"是没意义的。
+"""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from inferhub_pricer.control import HOLD, SET, Reason, decide   # noqa: E402
+from inferhub_pricer.params import resolve                      # noqa: E402
+from inferhub_pricer.price import pct_of                        # noqa: E402
+from inferhub_pricer.safety import (HALT_SECONDS,               # noqa: E402
+                                    MAX_CUT_TICKS_PER_MODEL_DAY,
+                                    MAX_DIRECTION_STREAK, screen)
+from tests.facts import make_est, make_facts                    # noqa: E402
+
+NOW = 1_700_000_000.0
+
+
+def P(**kw) -> dict:
+    return resolve(kw, "cc/m1")
+
+
+def cut(**kw):
+    """造一个"往下让价"的决策：我在 $2.00，市场最低 $1.60。"""
+    facts = make_facts(my_pct=80.0, book=((1.6, 300),), slot=10, **kw)
+    d = decide(facts, make_est(facts.model), P(max_pct_off=99.9))
+    assert d.action == SET, d
+    return d
+
+
+def raise_(**kw):
+    """造一个"往上抬价"的决策：我比市场主力价便宜。"""
+    facts = make_facts(my_pct=94.0, book=((2.0, 300),), slot=10, **kw)
+    d = decide(facts, make_est(facts.model), P(max_pct_off=99.9))
+    assert d.action == SET, d
+    return d
+
+
+class TestShielding(unittest.TestCase):
+    """动作屏蔽：危险的改价直接不可选，而不是事后追悔。"""
+
+    def test_normal_cut_passes(self):
+        d = cut()
+        out, why = screen(d, {}, now=NOW)
+        self.assertEqual(out.action, SET)
+        self.assertEqual(why, "")
+
+    def test_target_far_below_floor_is_rejected(self):
+        """目标价比市场最低价还便宜 10% 以上 -> 只有算错了才会这样，直接拒。"""
+        d = cut()
+        d.target_price = float(d.floor) * 0.5
+        out, why = screen(d, {}, now=NOW)
+        self.assertEqual((out.action, why), (HOLD, "below_floor"))
+        self.assertIsInstance(out.note, str)
+
+    def test_blocked_reason_is_not_at_threshold(self):
+        """安全层拦下的原因码必须是 hold_safety。
+
+        以前它复用 hold_at_threshold，结果界面上「N 个被最高出价挡住 → 一键 99.9%」
+        会把熔断中的模型也算进去，用户点了也没用（它们不是被上限挡的）。
+        """
+        d = cut()
+        d.target_price = float(d.floor) * 0.5
+        out, _ = screen(d, {}, now=NOW)
+        self.assertEqual(out.reason, Reason.HOLD_SAFETY)
+        self.assertFalse(out.capped)                     # 不是"上限挡住"
+
+
+class TestBudget(unittest.TestCase):
+    """让价预算：低于市场最低价的部分才记账（跟平价不算让价）。"""
+
+    def test_deep_cut_burns_budget(self):
+        d = cut()
+        d.target_pct_off = 99.9                          # 比最低价深很多 = 真让价
+        state = {}
+        out, why = screen(d, state, now=NOW)
+        self.assertEqual(out.action, SET)
+        self.assertGreater(state["safety"]["cut_ticks"], 0)
+
+    def test_budget_exhausted_blocks(self):
+        d = cut()
+        d.target_pct_off = 99.9
+        state = {"safety": {"day": None, "cut_ticks": 0, "models": {}}}
+        screen(d, state, now=NOW)
+        # 把该模型今天的预算直接烧到上限
+        state["safety"]["models"][d.model] = {
+            "cut_ticks": MAX_CUT_TICKS_PER_MODEL_DAY, "day": state["safety"]["day"]}
+        out, why = screen(d, state, now=NOW)
+        self.assertEqual((out.action, why), (HOLD, "budget_model"))
+        self.assertEqual(out.reason, Reason.HOLD_SAFETY)
+
+    def test_matching_floor_does_not_burn_budget(self):
+        """跟到最低价（不比它更深）不算让价，不花预算。"""
+        d = cut()
+        d.target_pct_off = pct_of(d.official, d.floor)   # 正好等于市场最低价
+        state = {}
+        out, why = screen(d, state, now=NOW)
+        self.assertEqual((out.action, why), (SET, ""))
+        self.assertEqual(state["safety"]["cut_ticks"], 0)
+
+    def test_raising_never_blocked_by_budget(self):
+        """涨价永不花预算、永不被预算拦。"""
+        state = {"safety": {"day": None, "cut_ticks": 10 ** 6, "models": {}}}
+        out, why = screen(raise_(), state, now=NOW)
+        self.assertEqual((out.action, why), (SET, ""))
+
+
+class TestHalt(unittest.TestCase):
+    """熔断：连续多轮往同一个方向改 -> 停手 30 分钟，之后自己恢复。"""
+
+    def test_streak_halts_and_recovers(self):
+        state = {}
+        d = cut()
+        streaks = 0
+        for _ in range(MAX_DIRECTION_STREAK):
+            out, why = screen(d, state, now=NOW)
+            if why == "streak":
+                streaks += 1
+                break
+            self.assertEqual(out.action, SET)
+        self.assertEqual(streaks, 1, "连续同向改价必须触发熔断")
+        self.assertGreater(state["safety"]["halted_until"], NOW)
+
+        out, why = screen(d, state, now=NOW + 60)
+        self.assertEqual((out.action, why), (HOLD, "halted"))
+        self.assertEqual(out.reason, Reason.HOLD_SAFETY)
+
+        out, why = screen(d, state, now=NOW + HALT_SECONDS + 1)
+        self.assertEqual((out.action, why), (SET, ""))   # 冷却结束，自己恢复
+
+    def test_halt_does_not_touch_holds(self):
+        """本来就是 HOLD 的行不该去碰熔断状态。"""
+        facts = make_facts(book=())
+        d = decide(facts, make_est(facts.model), P())
+        state = {}
+        out, why = screen(d, state, now=NOW)
+        self.assertEqual((out.action, why), (HOLD, ""))
+        self.assertEqual(state, {})

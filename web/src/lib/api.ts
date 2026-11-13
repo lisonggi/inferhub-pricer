@@ -175,6 +175,7 @@ export const REASON_LABEL: Record<string, string> = {
   hold_no_change: "无需调整",
   hold_at_threshold: "最高出价挡住 · 不能让",
   hold_cooldown: "冷却中 · 待下发",
+  hold_safety: "安全层停手 · 详情里写原因",
   // 不参与
   skip_not_listed: "未上架",
   skip_no_official_price: "缺官方价",
@@ -188,6 +189,7 @@ export function reasonTone(
   reason: string,
   capped = false
 ): "success" | "warning" | "destructive" | "secondary" | "default" {
+  if (reason === "hold_safety") return "destructive"
   if (reason === "hold_suspicious_floor" || reason === "rollback_ineffective")
     return "destructive"
   if (capped || reason === "hold_at_threshold") return "warning"

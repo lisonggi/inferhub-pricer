@@ -75,6 +75,7 @@ class Reason(str, Enum):
     HOLD_NO_CHANGE = "hold_no_change"
     HOLD_AT_THRESHOLD = "hold_at_threshold"
     HOLD_COOLDOWN = "hold_cooldown"
+    HOLD_SAFETY = "hold_safety"        # 安全层拦下（熔断/让价预算/异常目标价）
 
 
 SET = "set"
