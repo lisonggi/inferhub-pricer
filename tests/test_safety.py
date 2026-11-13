@@ -62,16 +62,26 @@ class TestShielding(unittest.TestCase):
         self.assertIsInstance(out.note, str)
 
     def test_blocked_reason_is_not_at_threshold(self):
-        """安全层拦下的原因码必须是 hold_safety。
+        """安全层拦下的原因码不能是 hold_at_threshold（那是"已经到最高折扣"）。
 
-        以前它复用 hold_at_threshold，结果界面上「N 个被最高出价挡住 → 一键 99.9%」
-        会把熔断中的模型也算进去，用户点了也没用（它们不是被上限挡的）。
+        以前它复用了 hold_at_threshold，结果界面上「N 个到顶了 → 一键 99.9%」
+        会把停手的模型也算进去，用户点了也没用（它们不是被上限挡的）。
         """
         d = cut()
         d.target_price = float(d.floor) * 0.5
         out, _ = screen(d, {}, now=NOW)
-        self.assertEqual(out.reason, Reason.HOLD_SAFETY)
+        self.assertEqual(out.reason, Reason.HOLD_ABSURD)
         self.assertFalse(out.capped)                     # 不是"上限挡住"
+        self.assertTrue(out.reason_text.startswith("算出来的价"))
+
+    def test_every_reason_has_plain_chinese_text(self):
+        """每个原因码都要有一句中文明白话，而且不能是代码名（界面只显示这句）。"""
+        from inferhub_pricer.control import REASON_TEXT, text_for
+        for reason in Reason:
+            text = text_for(reason)
+            self.assertTrue(text, f"{reason.value} 没有中文说明")
+            self.assertNotIn("_", text, f"{reason.value} 的中文说明里混进了代码名: {text}")
+            self.assertIs(REASON_TEXT.get(reason), text)
 
 
 class TestBudget(unittest.TestCase):
@@ -95,7 +105,8 @@ class TestBudget(unittest.TestCase):
             "cut_ticks": MAX_CUT_TICKS_PER_MODEL_DAY, "day": state["safety"]["day"]}
         out, why = screen(d, state, now=NOW)
         self.assertEqual((out.action, why), (HOLD, "budget_model"))
-        self.assertEqual(out.reason, Reason.HOLD_SAFETY)
+        self.assertEqual(out.reason, Reason.HOLD_BUDGET)
+        self.assertIn("明天", out.reason_text)
 
     def test_matching_floor_does_not_burn_budget(self):
         """跟到最低价（不比它更深）不算让价，不花预算。"""
@@ -131,7 +142,8 @@ class TestHalt(unittest.TestCase):
 
         out, why = screen(d, state, now=NOW + 60)
         self.assertEqual((out.action, why), (HOLD, "halted"))
-        self.assertEqual(out.reason, Reason.HOLD_SAFETY)
+        self.assertEqual(out.reason, Reason.HOLD_HALTED)
+        self.assertIn("不用你操作", out.reason_text)      # 明确告诉用户不需要做什么
 
         out, why = screen(d, state, now=NOW + HALT_SECONDS + 1)
         self.assertEqual((out.action, why), (SET, ""))   # 冷却结束，自己恢复

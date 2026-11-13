@@ -25,7 +25,7 @@ function lineText(l: LogLine): string {
     const floorPct = pctOffOf(r.floor === null || r.floor === undefined ? null : Number(r.floor), official)
     const bits = [
       String(r.model),
-      reasonLabel(String(r.reason ?? "")),
+      String(r.reasonText || reasonLabel(String(r.reason ?? ""))),
       `${pct(r.my_pct_off)} → ${pct(r.target_pct_off)}`,
       `对手 ${pct(floorPct)}`,
     ]

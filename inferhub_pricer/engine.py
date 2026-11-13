@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+import copy
+
 import json
 import time
 from dataclasses import dataclass, field
@@ -160,6 +162,7 @@ class ModelResult:
     target_price: Optional[float] = None
     delta_pp: Optional[float] = None
     capped: bool = False
+    reason_text: str = ""                   # 决策原因的中文整句（界面只显示这个）
     note: str = ""
     written: bool = False
     prev_pct_off: Optional[float] = None    # 改价前的折扣（写了才有；前端显示 "97.7 → 97.1"）
@@ -205,6 +208,7 @@ class ModelResult:
             "salesRate": None if self.sales_rate is None else round(self.sales_rate, 3),
             "trial": self.trial, "capacityFull": self.capacity_full,
             "action": self.action, "reason": self.reason, "capped": self.capped,
+            "reasonText": self.reason_text,
             "note": self.note, "targetPctOff": self.target_pct_off,
             "targetPrice": self.target_price, "deltaPp": self.delta_pp,
             "written": self.written, "prevPctOff": self.prev_pct_off,
@@ -570,10 +574,15 @@ class Engine:
         if d.reason is Reason.REVERT_RAISE:
             est.revert_to = None          # 已经撤回原价，别每轮都重复撤
 
+        d.reason_text = control.text_for(d.reason)
+
         # ---- 安全层（动作屏蔽 + 熔断）-------------------------------------
-        d, blocked = safety.screen(d, self.state, now)
+        # 试算（dry-run）用一份状态副本：只读地告诉你"会不会被拦"，绝不记账、
+        # 也绝不触发熔断 —— 否则用户点几次「试算」就把当天额度烧光、把模型熔断。
+        safety_state = self.state if live else copy.deepcopy(self.state)
+        d, blocked = safety.screen(d, safety_state, now)
         if blocked:
-            self.log.warn(f"  {model_key}: 安全层拦下改价（{blocked}）")
+            self.log.warn(f"  {model_key}: 系统自己停手了 —— {d.reason_text or blocked}")
 
         result = _to_result(d, market.get(model_key), row, slug, uuid, upid, routable)
         result.my_units_source = facts.my_units_source
@@ -597,7 +606,8 @@ class Engine:
         result.max_pct_off = cap_pct
         result.max_pct_off_source = cap_src
         self.log.decision({
-            "model": model_key, "action": d.action, "reason": d.reason.value, "note": d.note,
+            "model": model_key, "action": d.action, "reason": d.reason.value,
+            "reasonText": d.reason_text, "note": d.note,
             "official": facts.official, "my_pct_off": d.my_pct_off, "my_price": d.my_price,
             "floor": d.floor, "rival_units": d.rival_units, "my_units": d.my_units,
             "my_units_source": facts.my_units_source, "unlisted": facts.unlisted,
@@ -635,7 +645,8 @@ class Engine:
 
         line = (f"  {model_key}: pctOff {fmt(d.my_pct_off, 1)} -> {fmt(target, 1)}"
                 f"  (价 {fmt(d.my_price)} -> {fmt(d.target_price)},"
-                f" 最低价 {fmt(d.floor)}, 对手 {d.rival_units} / 我 {d.my_units}, {d.reason.value})")
+                f" 最低价 {fmt(d.floor)}, 对手 {d.rival_units} / 我 {d.my_units},"
+                f" {d.reason_text or d.reason.value})")
         if not live:
             self.log.info(line + "   [dry-run]", sse=False)
             return result
@@ -982,5 +993,5 @@ def _to_result(d: Decision, market_row: Optional[dict], asks_row: Optional[dict]
         last_rate=_f((market_row or {}).get("lastRate")),
         avg_price_in=_f((market_row or {}).get("avgPriceIn")),
         target_pct_off=d.target_pct_off, target_price=d.target_price, delta_pp=d.delta_pp,
-        capped=d.capped, note=d.note,
+        capped=d.capped, reason_text=d.reason_text, note=d.note,
     )

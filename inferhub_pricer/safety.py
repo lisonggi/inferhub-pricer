@@ -44,8 +44,9 @@ def screen(decision, state: dict, now: Optional[float] = None):
     floor = decision.floor
     target_price = decision.target_price
     if floor and target_price and float(target_price) < float(floor) * (1 - MAX_BELOW_FLOOR):
-        return _hold(decision, f"目标价 {target_price} 比市场最低价 {floor} 还便宜 "
-                              f"{MAX_BELOW_FLOOR * 100:.0f}% 以上：判定为异常，拒绝下发"), "below_floor"
+        return _hold(decision, Reason.HOLD_ABSURD,
+                     f"算出来的价 ${target_price:.4f} 比市场最低价 ${floor:.4f} 还低 "
+                     f"{MAX_BELOW_FLOOR * 100:.0f}% 以上，判断是算错了，已拒绝"), "below_floor"
 
     store = state.setdefault("safety", {})
     day = _today(now)
@@ -58,8 +59,9 @@ def screen(decision, state: dict, now: Optional[float] = None):
     halted = float(store.get("halted_until") or 0)
     if halted > now:                                   # 熔断中：一切改价都不许
         left = int(halted - now)
-        return _hold(decision, f"安全熔断中（还有 {left // 60} 分 {left % 60} 秒）："
-                              f"已连续多次同向改价，等人工确认"), "halted"
+        return _hold(decision, Reason.HOLD_HALTED,
+                     f"连着好几轮往同一个方向改价，系统自己停手了："
+                     f"还有 {left // 60} 分 {left % 60} 秒恢复，不用你操作"), "halted"
 
     my_pct = decision.my_pct_off
     target = float(decision.target_pct_off)
@@ -84,12 +86,13 @@ def screen(decision, state: dict, now: Optional[float] = None):
         spent_model = float(rec.get("cut_ticks") or 0)
         spent_total = float(store.get("cut_ticks") or 0)
         if spent_model + depth > MAX_CUT_TICKS_PER_MODEL_DAY + 1e-9:
-            return _hold(decision, f"这个模型今天的让价预算用完了"
-                                  f"（已比最低价低 {spent_model:.1f} 格 / 上限 "
-                                  f"{MAX_CUT_TICKS_PER_MODEL_DAY} 格）：明天再让"), "budget_model"
+            return _hold(decision, Reason.HOLD_BUDGET,
+                         f"这个模型今天让价比最低价已经低了 {spent_model:.1f} 格，"
+                         f"到上限了，明天再让"), "budget_model"
         if spent_total + depth > MAX_CUT_TICKS_TOTAL_DAY + 1e-9:
-            return _hold(decision, f"今天的总让价预算用完了"
-                                  f"（{spent_total:.0f}/{MAX_CUT_TICKS_TOTAL_DAY} 格）"), "budget_total"
+            return _hold(decision, Reason.HOLD_BUDGET,
+                         f"今天所有模型合计已经让了 {spent_total:.0f} 格价，"
+                         f"到上限了，明天再让"), "budget_total"
         rec["cut_ticks"] = spent_model + depth
         store["cut_ticks"] = spent_total + depth
         models[decision.model] = rec
@@ -108,17 +111,19 @@ def screen(decision, state: dict, now: Optional[float] = None):
     if int(store.get("streak") or 0) >= MAX_DIRECTION_STREAK:
         store["halted_until"] = now + HALT_SECONDS
         store["streak"] = 0
-        return _hold(decision, f"连续 {MAX_DIRECTION_STREAK} 轮同向改价：触发熔断，"
-                              f"{HALT_SECONDS // 60} 分钟内不再自动改价"), "streak"
+        return _hold(decision, Reason.HOLD_HALTED,
+                     f"连着 {MAX_DIRECTION_STREAK} 轮往同一个方向改价，系统自己停手 "
+                     f"{HALT_SECONDS // 60} 分钟，到点自动恢复"), "streak"
     return decision, ""
 
 
-def _hold(decision, note: str):
-    # 原因码必须和「被自己的最高出价挡住」分开：那是"想改、但上限不让"，
-    # 这是"安全层不许"，两种情况用户该做的事完全不同（后者只需要等）。
-    return replace(decision, action=HOLD, reason=Reason.HOLD_SAFETY,
+def _hold(decision, reason, message: str):
+    # 原因码必须和「已经到最高折扣」分开：那是"想改、但上限不让"，
+    # 这是"系统自己停手"，两种情况用户该做的事完全不同（后者只要等）。
+    # message 是直接显示给人的中文整句，别在这里塞代码名。
+    return replace(decision, action=HOLD, reason=reason, reason_text=message,
                    target_pct_off=None, target_price=None, delta_pp=None,
-                   note=("；".join([p for p in (decision.note, note) if p])))
+                   note=("；".join([p for p in (decision.note, message) if p])))
 
 
 def _today(now: float) -> str:

@@ -128,7 +128,10 @@ export function ModelTable({
   const sum = snap?.summary
   // 只统计"真的被最高出价挡住"的（capped），安全层熔断的不算 —— 给它们放开上限没有意义
   const blockedCount = rows.filter((r) => r.capped).length
-  const safetyCount = rows.filter((r) => r.reason === "hold_safety").length
+  const safetyCount = rows.filter(
+    (r) => r.reason === "hold_halted" || r.reason === "hold_budget" ||
+      r.reason === "hold_absurd"
+  ).length
   const toggle = (model: string) =>
     setPicked((prev) => {
       const next = new Set(prev)
@@ -427,8 +430,12 @@ export function ModelTable({
                       </TableCell>
                       <TableCell>
                         <div className="flex flex-col gap-0.5">
-                          <Badge variant={reasonTone(r.reason, r.capped)} className="w-fit">
-                            {reasonLabel(r.reason)}
+                          <Badge
+                            variant={reasonTone(r.reason, r.capped)}
+                            className="w-fit max-w-[15rem] truncate"
+                            title={`${r.reasonText || reasonLabel(r.reason)}（${r.reason}）`}
+                          >
+                            {r.reasonText || reasonLabel(r.reason)}
                           </Badge>
                           {r.written && (
                             <span className="text-[10px] text-success">

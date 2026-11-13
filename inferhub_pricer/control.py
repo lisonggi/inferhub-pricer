@@ -75,7 +75,49 @@ class Reason(str, Enum):
     HOLD_NO_CHANGE = "hold_no_change"
     HOLD_AT_THRESHOLD = "hold_at_threshold"
     HOLD_COOLDOWN = "hold_cooldown"
-    HOLD_SAFETY = "hold_safety"        # 安全层拦下（熔断/让价预算/异常目标价）
+    # 安全层停手：三种情况分开，用户一看就懂
+    HOLD_HALTED = "hold_halted"        # 连续同方向改价太多次 -> 熔断休息
+    HOLD_BUDGET = "hold_budget"        # 今天的让价额度用完了
+    HOLD_ABSURD = "hold_absurd"        # 算出来的价格不合理，已拒绝
+
+
+# 每个原因码对应的一句中文明白话（Web 直接显示这句，不再显示代码名）
+REASON_TEXT = {
+    # 不参与
+    Reason.SKIP_NOT_LISTED: "我还没上架这个模型",
+    Reason.SKIP_NO_OFFICIAL_PRICE: "缺官方价，算不出折扣",
+    Reason.HOLD_NO_COMPETITION: "市场上没有对手，先不动",
+    # 保护
+    Reason.HOLD_SUSPICIOUS_FLOOR: "有人挂出离谱低价，判断是砸价，不跟",
+    Reason.HOLD_NO_SUPPLY: "我这个模型没有可卖的号，先不动",
+    Reason.PARK_NO_SUPPLY: "没挂出去，先把价格停到最低价下面一格",
+    Reason.ROLLBACK_INEFFECTIVE: "上次降价没换来成交，撤回一格",
+    Reason.HOLD_LEARNING: "上次动价没有效果，先观察一会儿",
+    # 主动动作
+    Reason.RAISE_SUPPLY_TIGHT: "货快卖光了，往贵里调",
+    Reason.RAISE_MARKET: "我比市场主力价便宜，抬到主力价下面",
+    Reason.REVERT_RAISE: "涨价后成交掉太多，撤回原价",
+    Reason.HOLD_PRICE_WAR: "和对手同价，但我的号不比对手少，不动",
+    Reason.UNDERCUT: "同一价档里对手比我多，便宜一格抢单",
+    Reason.MATCH: "我比市场贵，跟到最低价",
+    Reason.RAISE: "我最便宜，涨到仍然最便宜",
+    # 不动
+    Reason.HOLD_NO_CHANGE: "价格合适，不用动",
+    Reason.HOLD_AT_THRESHOLD: "已经到最高折扣，不能再让",
+    Reason.HOLD_COOLDOWN: "刚改过价，冷却完再下发",
+    # 安全层停手
+    Reason.HOLD_HALTED: "系统自己停手了：连续多轮往同一个方向改价，休息一下",
+    Reason.HOLD_BUDGET: "系统自己停手了：今天的让价额度用完，明天恢复",
+    Reason.HOLD_ABSURD: "系统自己停手了：算出来的价格不合理，已拒绝",
+}
+
+
+def text_for(reason) -> str:
+    """原因码 -> 一句中文人话。"""
+    try:
+        return REASON_TEXT.get(Reason(reason) if not isinstance(reason, Reason) else reason, "")
+    except ValueError:
+        return ""
 
 
 SET = "set"
@@ -105,6 +147,7 @@ class Decision:
     target_price: Optional[float] = None
     delta_pp: Optional[float] = None
     capped: bool = False
+    reason_text: str = ""     # 决策原因的中文整句（Web 只显示这个）
     note: str = ""
 
     @property
