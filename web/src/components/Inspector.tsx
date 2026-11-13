@@ -189,7 +189,7 @@ export function Inspector(props: Props) {
             <select
               value={pauseMin}
               onChange={(e) => setPauseMin(e.target.value)}
-              className="h-7 rounded-sm border border-input bg-background px-1 text-[11px] outline-none"
+              className="h-7 rounded-sm border border-input bg-background px-1 text-[11px] text-foreground"
               aria-label="停售时长"
             >
               <option value="1">1 分钟</option>

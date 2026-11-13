@@ -16,6 +16,8 @@ interface Props {
   paused?: boolean
   /** lg 用在决策台：更高、带数字标签 */
   size?: "sm" | "lg"
+  /** 表格里同一行的数字紧挨着它 —— 屏幕阅读器读数字就够了，别重复读标尺 */
+  ariaHidden?: boolean
   className?: string
 }
 
@@ -36,7 +38,7 @@ function domain(values: number[]): [number, number] {
   return [Math.max(50, a), Math.min(100.5, b)]
 }
 
-export function PriceRuler({ my, ref, floor, paused, size = "sm", className }: Props) {
+export function PriceRuler({ my, ref, floor, paused, size = "sm", ariaHidden, className }: Props) {
   const values = [my, ref, floor].filter((v): v is number => v !== null && v !== undefined)
   const [lo, hi] = domain(values)
   const span = hi - lo || 1
@@ -53,13 +55,14 @@ export function PriceRuler({ my, ref, floor, paused, size = "sm", className }: P
         lg ? "h-9" : "h-4",
         className
       )}
-      role="img"
-      aria-label={
+      role={ariaHidden ? "presentation" : "img"}
+      aria-hidden={ariaHidden || undefined}
+      aria-label={ariaHidden ? undefined : (
         `折扣标尺 ${lo.toFixed(1)} 到 ${hi.toFixed(1)}：` +
         `最低 ${floor === null ? "无" : floor.toFixed(1)}、` +
         `主力 ${ref === null ? "无" : ref.toFixed(1)}、` +
         (mine === null ? "我没有挂单" : `我 ${mine.toFixed(1)}`)
-      }
+      )}
     >
       {/* 基线 */}
       <div

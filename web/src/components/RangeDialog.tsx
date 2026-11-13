@@ -104,8 +104,9 @@ export function RangeDialog(props: Props) {
               step={grid.tick}
               value={pct}
               onChange={(e) => setPct(Number(e.target.value))}
-              className="num h-7 w-24 rounded-sm border border-input bg-background px-1.5 text-right text-[12px] outline-none focus-visible:border-primary"
+              className="num h-7 w-24 rounded-sm border border-input bg-background px-1.5 text-right text-[12px] focus-visible:border-primary"
               aria-label="折扣数值"
+              aria-invalid={overGrid}
             />
             <span className="text-[11px] text-muted-foreground">
               {lead === null
@@ -119,8 +120,8 @@ export function RangeDialog(props: Props) {
           </div>
 
           {(hardStop || overGrid) && (
-            <p className="mt-2 flex items-start gap-1.5 text-[11px] text-warning">
-              <TriangleAlert className="mt-[1px] h-3 w-3 shrink-0" />
+            <p role="alert" className="mt-2 flex items-start gap-1.5 text-[11px] text-warning">
+              <TriangleAlert aria-hidden="true" className="mt-[1px] h-3 w-3 shrink-0" />
               {overGrid
                 ? `超出平台接受范围（${grid.min}–${grid.max}）`
                 : `超过这个模型的最高折扣 ${maxPctOff}%（${maxSource === "model" ? "单模型单独设的" : "全局值"}）`}
@@ -158,7 +159,7 @@ export function RangeDialog(props: Props) {
               step={grid.tick}
               value={cap}
               onChange={(e) => setCap(Number(e.target.value))}
-              className="num h-7 w-24 rounded-sm border border-input bg-background px-1.5 text-right text-[12px] outline-none focus-visible:border-primary"
+              className="num h-7 w-24 rounded-sm border border-input bg-background px-1.5 text-right text-[12px] focus-visible:border-primary"
               aria-label="这个模型的最高折扣"
             />
             <Button

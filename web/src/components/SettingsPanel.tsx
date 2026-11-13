@@ -24,6 +24,8 @@ interface Props {
 export function SettingsPanel({ cfg, schema, dirty, saving, onChange, onSave, onReset, onSetKey }: Props) {
   const [group, setGroup] = useState<string | null>(null)
   const [apiKey, setApiKey] = useState("")
+  // 数字字段的"正在打的字"：允许中间态（空、半截、越界），越界时给提示而不是吞掉
+  const [draft, setDraft] = useState<Record<string, string>>({})
 
   const groups = useMemo(() => {
     if (!schema) return []
@@ -41,13 +43,21 @@ export function SettingsPanel({ cfg, schema, dirty, saving, onChange, onSave, on
   }
 
   const valueOf = (f: SchemaField) => cfg[f.key]
+  const outOfRange = (f: SchemaField, raw: string): boolean => {
+    if (f.kind !== "int" && f.kind !== "float" && f.kind !== "float?") return false
+    const n = Number(raw)
+    if (raw.trim() === "" || Number.isNaN(n)) return raw.trim() !== ""
+    return (f.min !== null && n < f.min) || (f.max !== null && n > f.max)
+  }
+
   const setValue = (f: SchemaField, raw: string | boolean) => {
     let v: unknown = raw
     if (f.kind === "int" || f.kind === "float" || f.kind === "float?") {
-      v = raw === "" ? null : Number(raw)
-      if (typeof v === "number" && (Number.isNaN(v) || (f.min !== null && v < f.min) || (f.max !== null && v > f.max))) {
-        return
-      }
+      // 先把字留在输入框里，越界就不往下传（并给提示）
+      setDraft((d) => ({ ...d, [f.key]: String(raw) }))
+      if (outOfRange(f, String(raw))) return
+      v = String(raw) === "" ? null : Number(raw)
+      if (typeof v === "number" && Number.isNaN(v)) return
     }
     if (f.kind === "list") {
       v = String(raw)
@@ -76,7 +86,7 @@ export function SettingsPanel({ cfg, schema, dirty, saving, onChange, onSave, on
         <select
           value={String(v ?? "")}
           onChange={(e) => setValue(f, e.target.value)}
-          className="h-7 w-full rounded-sm border border-input bg-background px-1.5 text-[12px] outline-none focus-visible:border-primary"
+          className="h-7 w-full rounded-sm border border-input bg-background px-1.5 text-[12px] focus-visible:border-primary"
           aria-label={f.label}
         >
           {f.options.map((o) => (
@@ -93,7 +103,7 @@ export function SettingsPanel({ cfg, schema, dirty, saving, onChange, onSave, on
           value={Array.isArray(v) ? (v as string[]).join(", ") : String(v ?? "")}
           onChange={(e) => setValue(f, e.target.value)}
           placeholder="逗号分隔"
-          className="h-7 w-full rounded-sm border border-input bg-background px-1.5 text-[12px] outline-none focus-visible:border-primary"
+          className="h-7 w-full rounded-sm border border-input bg-background px-1.5 text-[12px] focus-visible:border-primary"
           aria-label={f.label}
         />
       )
@@ -110,25 +120,40 @@ export function SettingsPanel({ cfg, schema, dirty, saving, onChange, onSave, on
             }
           }}
           placeholder='{"模型": 99.9}'
-          className="num h-7 w-full rounded-sm border border-input bg-background px-1.5 text-[11px] outline-none focus-visible:border-primary"
+          className="num h-7 w-full rounded-sm border border-input bg-background px-1.5 text-[11px] focus-visible:border-primary"
           aria-label={f.label}
         />
       )
     }
+    const text = draft[f.key] ?? (v === null || v === undefined ? "" : String(v))
+    const bad = outOfRange(f, text)
     return (
-      <div className="flex items-center gap-1">
-        <input
-          type="number"
-          inputMode="decimal"
-          value={v === null || v === undefined ? "" : String(v)}
-          min={f.min ?? undefined}
-          max={f.max ?? undefined}
-          step={f.step ?? undefined}
-          onChange={(e) => setValue(f, e.target.value)}
-          className="num h-7 w-full rounded-sm border border-input bg-background px-1.5 text-right text-[12px] outline-none focus-visible:border-primary"
-          aria-label={f.label}
-        />
-        {f.suffix && <span className="shrink-0 text-[10px] text-muted-foreground">{f.suffix}</span>}
+      <div className="flex flex-col gap-0.5">
+        <div className="flex items-center gap-1">
+          <input
+            type="text"
+            inputMode="decimal"
+            value={text}
+            onChange={(e) => setValue(f, e.target.value)}
+            onBlur={() =>
+              setDraft((d) => {
+                const next = { ...d }
+                delete next[f.key]
+                return next
+              })
+            }
+            className="num h-7 w-full rounded-sm border border-input bg-background px-1.5 text-right text-[12px] focus-visible:border-primary"
+            aria-label={f.label}
+            aria-invalid={bad}
+            aria-describedby={bad ? `hint-${f.key}` : undefined}
+          />
+          {f.suffix && <span className="shrink-0 text-[10px] text-muted-foreground">{f.suffix}</span>}
+        </div>
+        {bad && (
+          <span id={`hint-${f.key}`} role="alert" className="text-[10px] text-destructive">
+            超出范围（{f.min ?? "-∞"} ~ {f.max ?? "+∞"}），这个值不会被保存
+          </span>
+        )}
       </div>
     )
   }
@@ -168,7 +193,9 @@ export function SettingsPanel({ cfg, schema, dirty, saving, onChange, onSave, on
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
                 placeholder={cfg.has_key ? "已配置（粘贴新的可替换）" : "粘贴 config 类型的 key"}
-                className="num h-7 w-full rounded-sm border border-input bg-background px-1.5 text-[11px] outline-none focus-visible:border-primary"
+                autoComplete="off"
+                spellCheck={false}
+                className="num h-7 w-full rounded-sm border border-input bg-background px-1.5 text-[11px] focus-visible:border-primary"
                 aria-label={secret.label}
               />
               <Button
@@ -215,7 +242,7 @@ export function SettingsPanel({ cfg, schema, dirty, saving, onChange, onSave, on
         <div className="min-w-0 flex-1">
           {current && (
             <>
-              <h3 className="text-[12px] font-semibold">{current.title}</h3>
+              <h2 className="text-[12px] font-semibold">{current.title}</h2>
               <p className="mb-2 text-[10px] leading-snug text-muted-foreground">{current.desc}</p>
               <div className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
                 {current.fields.map((f) => (

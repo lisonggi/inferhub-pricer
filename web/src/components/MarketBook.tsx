@@ -48,12 +48,15 @@ export function MarketBook({ market, loading, onRefresh }: Props) {
 
   const stats = market?.stats
   const th = (key: SortKey, label: string, align = "text-right") => (
-    <th className={cn("px-2 py-1.5 font-normal", align)}>
+    <th
+      scope="col"
+      aria-sort={sort === key ? "descending" : "none"}
+      className={cn("px-2 py-1.5 font-normal", align)}
+    >
       <button
         type="button"
         onClick={() => setSort(key)}
         className={cn("hover:text-foreground", sort === key ? "text-foreground" : "text-muted-foreground")}
-        aria-sort={sort === key ? "descending" : "none"}
       >
         {label}
         {sort === key ? " ↓" : ""}
@@ -69,9 +72,13 @@ export function MarketBook({ market, loading, onRefresh }: Props) {
           <input
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="搜索模型或家族"
-            className="h-6 w-44 rounded-sm border border-input bg-background pl-6 pr-1.5 text-[11px] outline-none focus-visible:border-primary"
-            aria-label="搜索模型"
+            placeholder="搜索模型或家族…"
+            type="search"
+            name="market-filter"
+            autoComplete="off"
+            spellCheck={false}
+            className="h-6 w-44 rounded-sm border border-input bg-background pl-6 pr-1.5 text-[11px] focus-visible:border-primary"
+            aria-label="搜索模型或家族"
           />
         </div>
         <label className="flex cursor-pointer items-center gap-1.5 text-muted-foreground">
@@ -113,25 +120,25 @@ export function MarketBook({ market, loading, onRefresh }: Props) {
       )}
 
       <div className="min-h-0 flex-1 overflow-auto">
-        <table className="w-full border-separate border-spacing-0 text-[12px]">
+        <table className="w-full border-separate border-spacing-0 text-[12px]" aria-label="全市场挂单行情">
           <thead className="sticky top-0 z-20">
             <tr className="desk-head text-[10px]">
               {th("model", "模型", "text-left")}
-              <th className="px-2 py-1.5 text-left font-normal text-muted-foreground">家族</th>
+              <th scope="col" className="px-2 py-1.5 text-left font-normal text-muted-foreground">家族</th>
               {th("pct", "最低折扣")}
               {th("units", "家数")}
-              <th className="px-2 py-1.5 text-right font-normal text-muted-foreground">最低价</th>
-              <th className="px-2 py-1.5 text-right font-normal text-muted-foreground">次低</th>
+              <th scope="col" className="px-2 py-1.5 text-right font-normal text-muted-foreground">最低价</th>
+              <th scope="col" className="px-2 py-1.5 text-right font-normal text-muted-foreground">次低</th>
               {th("supply", "总供给")}
               {th("spread", "价差")}
               {th("rate", "最近成交")}
-              <th className="px-2 py-1.5 text-right font-normal text-muted-foreground">标记</th>
+              <th scope="col" className="px-2 py-1.5 text-right font-normal text-muted-foreground">标记</th>
             </tr>
           </thead>
           <tbody>
             {rows.map((r) => (
-              <tr key={r.model} className="border-b border-border/70 hover:bg-accent/50">
-                <td className="max-w-[240px] truncate px-2 py-[6px] font-medium">{r.model}</td>
+              <tr key={r.model} className="row-skip border-b border-border/70 hover:bg-accent/50">
+                <td className="max-w-[240px] truncate px-2 py-[6px] font-medium" translate="no">{r.model}</td>
                 <td className="max-w-[120px] truncate px-2 py-[6px] text-[11px] text-muted-foreground">{r.family || "—"}</td>
                 <td className="num px-2 py-[6px] text-right font-semibold">
                   {r.floorPctOff === null ? "—" : `${r.floorPctOff.toFixed(1)}%`}

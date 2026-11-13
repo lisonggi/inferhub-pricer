@@ -98,7 +98,7 @@ export function LogStream({ logs, onClear }: Props) {
               onClick={onClear}
               className="ml-auto flex items-center gap-1 text-muted-foreground hover:text-foreground"
             >
-              <Eraser className="h-3 w-3" />
+              <Eraser aria-hidden="true" className="h-3 w-3" />
               清空
             </button>
           </>
@@ -108,6 +108,10 @@ export function LogStream({ logs, onClear }: Props) {
       {open && (
         <div
           ref={boxRef}
+          role="log"
+          aria-live="polite"
+          aria-relevant="additions"
+          aria-label="运行日志"
           onScroll={(e) => {
             const el = e.currentTarget
             followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24

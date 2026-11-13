@@ -146,6 +146,11 @@
   .brass {
     color: hsl(var(--primary));
   }
+  /* 长表格：滚出视口的部分跳过渲染（200+ 行的订单簿也不卡） */
+  .row-skip {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 30px;
+  }
   .text-up {
     color: hsl(var(--success));
   }

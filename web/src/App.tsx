@@ -53,6 +53,17 @@ export default function App() {
     return watchSystemTheme(() => applyTheme(getTheme()))
   }, [theme])
 
+  // 参数改了没保存就关页面 —— 提醒一句（否则改了一半就没了）
+  useEffect(() => {
+    if (!dirty) return
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+      e.returnValue = ""
+    }
+    window.addEventListener("beforeunload", warn)
+    return () => window.removeEventListener("beforeunload", warn)
+  }, [dirty])
+
   const loadMarket = useCallback(async (force = false) => {
     setMarketLoading(true)
     try {
@@ -454,6 +465,12 @@ export default function App() {
 
   return (
     <div className="flex h-full min-h-screen flex-col">
+      <a
+        href="#desk-main"
+        className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded-sm focus:bg-primary focus:px-2 focus:py-1 focus:text-[11px] focus:text-primary-foreground"
+      >
+        跳到主内容
+      </a>
       <StatusRail
         status={status}
         snap={snap}
@@ -472,7 +489,10 @@ export default function App() {
 
       {/* 没有 key / 已连接：两条细带，不占地方 */}
       {status && !status.hasKey && (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-primary/[0.06] px-3 py-1 text-[11px]">
+        <div
+          aria-live="polite"
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-primary/[0.06] px-3 py-1 text-[11px]"
+        >
           <span className="font-medium">现在看到的是公开行情</span>
           <span className="text-muted-foreground">
             要看自己的挂单、拿到完整决策并真实改价，需要在「参数」里填一把 config 类型的 key
@@ -501,7 +521,7 @@ export default function App() {
       )}
 
       <div className="flex min-h-0 flex-1 xl:flex-row">
-        <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <main id="desk-main" className="flex min-h-0 min-w-0 flex-1 flex-col">
           {view === "desk" && (
             <>
               <DeskTable

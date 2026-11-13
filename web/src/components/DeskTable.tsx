@@ -27,6 +27,16 @@ interface Props {
   sellJob?: Status["sell"]
 }
 
+/** 每秒走一次的时钟（只在停售行里用，别让整张表跟着重渲染）。 */
+function useNow(): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [])
+  return now
+}
+
 /** 决策理由：颜色只从 reasonKind 推导，不看原因码（前端不抄后端枚举）。 */
 function KindTag({ kind, deltaPp }: { kind: Row["reasonKind"]; deltaPp: number | null }) {
   const cls =
@@ -52,7 +62,8 @@ function Num({ children, strong, tone }: { children: React.ReactNode; strong?: b
   )
 }
 
-function PauseCell({ r, now, onResume, busy }: { r: Row; now: number; onResume: () => void; busy: boolean }) {
+function PauseCell({ r, onResume, busy }: { r: Row; onResume: () => void; busy: boolean }) {
+  const now = useNow()
   const left = r.pauseUntil ? Math.max(0, Math.round(r.pauseUntil - now / 1000)) : null
   const gained = r.pauseGainedPp
   const ready = r.pauseReady === true
@@ -94,14 +105,9 @@ export function DeskTable(props: Props) {
   const [onlyChanges, setOnlyChanges] = useState(false)
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [capValue, setCapValue] = useState("99.9")
+  const [confirmAll, setConfirmAll] = useState(false)
   const [pauseMin, setPauseMin] = useState("3")
   const [working, setWorking] = useState(false)
-  const [now, setNow] = useState(() => Date.now())
-
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(t)
-  }, [])
 
   const rows = useMemo(() => {
     let list = snap?.rows ?? []
@@ -176,15 +182,19 @@ export function DeskTable(props: Props) {
           <input
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="搜索模型"
-            className="h-6 w-36 rounded-sm border border-input bg-background pl-6 pr-1.5 text-[11px] outline-none focus-visible:border-primary"
+            type="search"
+            name="model-filter"
+            autoComplete="off"
+            spellCheck={false}
+            className="h-6 w-36 rounded-sm border border-input bg-background pl-6 pr-1.5 text-[11px] focus-visible:border-primary"
             aria-label="搜索模型"
+            placeholder="搜索模型…"
           />
         </div>
         <label className="flex cursor-pointer items-center gap-1.5 text-muted-foreground">
           <input
             type="checkbox"
-            className="h-3 w-3 accent-[hsl(var(--primary))]"
+            className="h-3.5 w-3.5 accent-[hsl(var(--primary))]"
             checked={onlyChanges}
             onChange={(e) => setOnlyChanges(e.target.checked)}
           />
@@ -206,7 +216,7 @@ export function DeskTable(props: Props) {
               }
               setPauseMin(v)
             }}
-            className="h-6 rounded-sm border border-input bg-background px-1 text-[11px] outline-none"
+            className="h-6 rounded-sm border border-input bg-background px-1 text-[11px] text-foreground"
             title="到点自动恢复；「一直停」要你手动点恢复"
           >
             <option value="1">1 分钟</option>
@@ -244,13 +254,24 @@ export function DeskTable(props: Props) {
         <Button
           size="sm"
           variant="outline"
-          className="h-6 px-2 text-[11px] text-destructive hover:text-destructive"
+          className={cn(
+            "h-6 px-2 text-[11px] text-destructive hover:text-destructive",
+            confirmAll && "border-destructive bg-destructive/10"
+          )}
           disabled={locked || rows.length === 0}
-          onClick={() => void sell([])}
-          title="现在在卖的模型全部停售（按上面的时长）"
+          onClick={() => {
+            if (!confirmAll) {
+              setConfirmAll(true)
+              window.setTimeout(() => setConfirmAll(false), 4000)
+              return
+            }
+            setConfirmAll(false)
+            void sell([])
+          }}
+          title="现在在卖的模型全部停售（按上面的时长）。第一次点只是问你一句，再点一次才执行"
         >
-          <Power className="h-3 w-3" />
-          全部停售
+          <Power className="h-3 w-3" aria-hidden="true" />
+          {confirmAll ? `${rows.length} 个全部停售？再点一次` : "全部停售"}
         </Button>
         <Button
           size="sm"
@@ -270,8 +291,9 @@ export function DeskTable(props: Props) {
             value={capValue}
             onChange={(e) => setCapValue(e.target.value)}
             inputMode="decimal"
-            className="num h-6 w-14 rounded-sm border border-input bg-background px-1 text-right text-[11px] outline-none focus-visible:border-primary"
+            className="num h-6 w-14 rounded-sm border border-input bg-background px-1 text-right text-[11px] focus-visible:border-primary"
             aria-label="最高出价（折扣上限）"
+            aria-invalid={!Number.isFinite(Number(capValue))}
           />
           <Button
             size="sm"
@@ -334,26 +356,31 @@ export function DeskTable(props: Props) {
 
       {/* 表体 */}
       <div className="min-h-0 flex-1 overflow-auto">
-        <table className="w-full border-separate border-spacing-0 text-left">
+        <table className="w-full border-separate border-spacing-0 text-left" aria-label="我的挂单与这一轮的决策">
           <thead className="sticky top-0 z-20">
             <tr className="desk-head text-[10px] font-normal text-muted-foreground">
-              <th className="w-7 px-2 py-1.5">
+              <th scope="col" className="w-7 px-1.5 py-1.5">
                 <input
                   type="checkbox"
-                  className="h-3 w-3 accent-[hsl(var(--primary))]"
+                  className="h-3.5 w-3.5 accent-[hsl(var(--primary))]"
                   checked={allPicked}
                   onChange={() => setPicked(allPicked ? new Set() : new Set(rows.map((r) => r.model)))}
                   aria-label="全选"
                 />
               </th>
-              <th className="sticky left-0 z-20 desk-head px-2 py-1.5 font-normal">模型</th>
-              <th className="w-[92px] px-2 py-1.5 text-right font-normal">我的折扣</th>
-              <th className="w-[116px] px-2 py-1.5 font-normal">价尺（贵 → 便宜）</th>
-              <th className="w-[86px] px-2 py-1.5 text-right font-normal">主力价</th>
-              <th className="w-[74px] px-2 py-1.5 text-right font-normal">最低</th>
-              <th className="w-[86px] px-2 py-1.5 text-right font-normal">我 / 对手</th>
-              <th className="px-2 py-1.5 font-normal">决策</th>
-              <th className="w-[104px] px-2 py-1.5 text-right font-normal">动作</th>
+              <th scope="col" className="sticky left-0 z-20 desk-head px-2 py-1.5 font-normal">模型</th>
+              <th scope="col" className="w-[92px] px-2 py-1.5 text-right font-normal">我的折扣</th>
+              <th scope="col" className="w-[116px] px-2 py-1.5 font-normal">
+                <span aria-hidden="true">价尺（贵 → 便宜）</span>
+                <span className="sr-only">我、市场主力、最低价的相对位置</span>
+              </th>
+              <th scope="col" className="w-[86px] px-2 py-1.5 text-right font-normal">主力价</th>
+              <th scope="col" className="w-[74px] px-2 py-1.5 text-right font-normal">最低</th>
+              <th scope="col" className="w-[86px] px-2 py-1.5 text-right font-normal">
+                我 / 对手
+              </th>
+              <th scope="col" className="px-2 py-1.5 font-normal">决策</th>
+              <th scope="col" className="w-[104px] px-2 py-1.5 text-right font-normal">动作</th>
             </tr>
           </thead>
           <tbody>
@@ -370,10 +397,10 @@ export function DeskTable(props: Props) {
                     isSel && "desk-row-selected"
                   )}
                 >
-                  <td className="px-2 py-[6px]" onClick={(e) => e.stopPropagation()}>
+                  <td className="px-1.5 py-[6px]" onClick={(e) => e.stopPropagation()}>
                     <input
                       type="checkbox"
-                      className="h-3 w-3 accent-[hsl(var(--primary))]"
+                      className="h-3.5 w-3.5 accent-[hsl(var(--primary))]"
                       checked={chosen.has(r.model)}
                       onChange={() => toggle(r.model)}
                       aria-label={`选择 ${r.model}`}
@@ -383,7 +410,19 @@ export function DeskTable(props: Props) {
                   {/* 模型（粘左） */}
                   <td className="sticky left-0 z-10 bg-background px-2 py-[6px] group-hover:bg-accent/50">
                     <div className="flex items-center gap-1.5">
-                      <span className="max-w-[190px] truncate font-medium">{r.model}</span>
+                      <button
+                        type="button"
+                        translate="no"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          props.onSelect(r)
+                        }}
+                        className="max-w-[190px] truncate text-left font-medium hover:underline"
+                        title="在右栏查看这个模型的决策依据"
+                        aria-label={`查看 ${r.model} 的决策依据`}
+                      >
+                        {r.model}
+                      </button>
                       {isOff && (
                         <span className="rounded-sm border border-destructive/50 bg-destructive/[0.12] px-1 text-[9px] text-destructive">停售</span>
                       )}
@@ -401,7 +440,7 @@ export function DeskTable(props: Props) {
                   {/* 我的折扣 */}
                   <td className="px-2 py-[6px]">
                     {isOff ? (
-                      <PauseCell r={r} now={now} busy={locked} onResume={() => void run(() => props.onSetSell([r.model], true))} />
+                      <PauseCell r={r} busy={locked} onResume={() => void run(() => props.onSetSell([r.model], true))} />
                     ) : (
                       <>
                         <Num strong tone={r.written ? "brass" : undefined}>
@@ -421,6 +460,7 @@ export function DeskTable(props: Props) {
                       ref={r.refPctOff}
                       floor={r.floorPctOff}
                       paused={isOff}
+                      ariaHidden
                     />
                   </td>
 

@@ -94,7 +94,7 @@ export function StatusRail(props: Props) {
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-3 py-2 lg:flex-nowrap">
         {/* 身份 */}
         <div className="flex items-baseline gap-2">
-          <span className="text-[15px] font-semibold tracking-tight">出价台</span>
+          <h1 className="text-[15px] font-semibold tracking-tight">出价台</h1>
           <span className="num text-[10px] text-muted-foreground">
             {status?.version ?? "—"}
             {typeof status?.rev === "number" ? ` · rev ${status.rev}` : ""}
@@ -113,7 +113,10 @@ export function StatusRail(props: Props) {
               : "border-border bg-muted text-muted-foreground hover:text-foreground"
           )}
         >
-          <CircleDot className={cn("h-3 w-3", running && live && "animate-[pulse-dot_1.4s_ease-in-out_infinite]")} />
+          <CircleDot
+            aria-hidden="true"
+            className={cn("h-3 w-3", running && live && "animate-[pulse-dot_1.4s_ease-in-out_infinite]")}
+          />
           {live ? "实盘" : "演练"}
         </button>
 
@@ -134,7 +137,11 @@ export function StatusRail(props: Props) {
         </div>
 
         {/* 本轮计数 */}
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-l border-border pl-3 text-[11px]">
+        <div
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 border-l border-border pl-3 text-[11px]"
+          aria-live="polite"
+          aria-atomic="true"
+        >
           <Counter label="模型" value={rows.length || "—"} />
           <Counter label="待改" value={sum?.would_change ?? 0} tone={(sum?.would_change ?? 0) ? "brass" : "plain"} />
           <Counter label="已改" value={sum?.changed ?? 0} tone="plain" />
@@ -202,7 +209,11 @@ export function StatusRail(props: Props) {
             disabled={running}
             title={live ? "跑一轮并真实改价" : "跑一轮（演练模式下不改价）"}
           >
-            {running ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
+            {running ? (
+              <Loader2 aria-hidden="true" className="h-3 w-3 animate-spin" />
+            ) : (
+              <Play aria-hidden="true" className="h-3 w-3" />
+            )}
             跑一轮
           </Button>
           <Button
@@ -214,7 +225,7 @@ export function StatusRail(props: Props) {
             title="账号管理"
             aria-label="账号管理"
           >
-            <Wallet className="h-3.5 w-3.5" />
+            <Wallet aria-hidden="true" className="h-3.5 w-3.5" />
           </Button>
           <Button
             size="sm"
@@ -234,7 +245,11 @@ export function StatusRail(props: Props) {
             title={darkNow ? "切到浅色" : "切到深色"}
             aria-label="切换深浅色"
           >
-            {darkNow ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+            {darkNow ? (
+              <Sun aria-hidden="true" className="h-3.5 w-3.5" />
+            ) : (
+              <Moon aria-hidden="true" className="h-3.5 w-3.5" />
+            )}
           </Button>
         </div>
       </div>
