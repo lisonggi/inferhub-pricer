@@ -1,0 +1,382 @@
+{
+  "note": "由 inferhub_pricer/rowview.py 生成，不要手改；改字段请跑 `python -m inferhub_pricer.rowview`",
+  "keys": [
+    "model",
+    "slug",
+    "uuid",
+    "official",
+    "myPctOff",
+    "myPrice",
+    "targetPctOff",
+    "targetPrice",
+    "deltaPp",
+    "prevPctOff",
+    "written",
+    "writeError",
+    "floor",
+    "floorPctOff",
+    "second",
+    "secondPctOff",
+    "depth",
+    "supply",
+    "refPrice",
+    "refPctOff",
+    "refUnits",
+    "thinUnits",
+    "marketMin",
+    "marketMinPctOff",
+    "lastRate",
+    "lastRatePctOff",
+    "avgPriceIn",
+    "myUnits",
+    "myUnitsSource",
+    "rivalUnits",
+    "rivalOver",
+    "rivalHeavy",
+    "slotCount",
+    "slotMethod",
+    "slotAge",
+    "slotStale",
+    "myModelEnabled",
+    "myUnitsTotal",
+    "routable",
+    "lastSaleAgo",
+    "farmSales",
+    "unlisted",
+    "unlistedRounds",
+    "share",
+    "util",
+    "follow",
+    "salesRate",
+    "trial",
+    "capacityFull",
+    "maxPctOff",
+    "maxPctOffSource",
+    "action",
+    "reason",
+    "reasonText",
+    "note",
+    "capped",
+    "modelEnabled",
+    "pauseUntil",
+    "pauseRefPct",
+    "pauseGainedPp",
+    "pauseNeedPp",
+    "pauseReady"
+  ],
+  "internal": [
+    "upstream_model"
+  ],
+  "fields": {
+    "model": {
+      "from": "model",
+      "round": null,
+      "note": "模型名：prefix/upstreamModelId"
+    },
+    "slug": {
+      "from": "slug",
+      "round": null,
+      "note": "平台 upstream 简称"
+    },
+    "uuid": {
+      "from": "uuid",
+      "round": null,
+      "note": "upstreamCatalogModelId（停售/恢复要传这个）"
+    },
+    "official": {
+      "from": "official",
+      "round": null,
+      "note": "官方价（每百万 token）"
+    },
+    "myPctOff": {
+      "from": "my_pct_off",
+      "round": null,
+      "note": "我的挂单折扣 %（唯一旋钮）"
+    },
+    "myPrice": {
+      "from": "my_price",
+      "round": null,
+      "note": "我的挂单价"
+    },
+    "targetPctOff": {
+      "from": "target_pct_off",
+      "round": null,
+      "note": "这一轮想挂的折扣 %"
+    },
+    "targetPrice": {
+      "from": "target_price",
+      "round": null,
+      "note": "这一轮想挂的价格"
+    },
+    "deltaPp": {
+      "from": "delta_pp",
+      "round": null,
+      "note": "这次改价走了多少 pp"
+    },
+    "prevPctOff": {
+      "from": "prev_pct_off",
+      "round": null,
+      "note": "改价前的折扣（界面显示 97.7% → 97.1%）"
+    },
+    "written": {
+      "from": "written",
+      "round": null,
+      "note": "是否真的下发了"
+    },
+    "writeError": {
+      "from": "write_error",
+      "round": null,
+      "note": "下发失败的报错"
+    },
+    "floor": {
+      "from": "floor",
+      "round": null,
+      "note": "市场最低价（含零星散单）"
+    },
+    "floorPctOff": {
+      "from": "派生",
+      "round": 2,
+      "note": "市场最低价对应的折扣 %"
+    },
+    "second": {
+      "from": "second",
+      "round": null,
+      "note": "次低档价格"
+    },
+    "secondPctOff": {
+      "from": "派生",
+      "round": 2,
+      "note": "次低档对应的折扣 %"
+    },
+    "depth": {
+      "from": "depth",
+      "round": null,
+      "note": "比最低价更便宜的档位数"
+    },
+    "supply": {
+      "from": "supply",
+      "round": null,
+      "note": "对手供给总数（全部档位）"
+    },
+    "refPrice": {
+      "from": "ref_price",
+      "round": null,
+      "note": "市场主力价（参照价，跳过零星小档）"
+    },
+    "refPctOff": {
+      "from": "派生",
+      "round": 2,
+      "note": "市场主力价的折扣 %——定价相对它来定"
+    },
+    "refUnits": {
+      "from": "ref_units",
+      "round": null,
+      "note": "主力价那一档有几家"
+    },
+    "thinUnits": {
+      "from": "thin_units",
+      "round": null,
+      "note": "比主力价更便宜的零星卖家数"
+    },
+    "marketMin": {
+      "from": "market_min",
+      "round": null,
+      "note": "全市场最低成交价"
+    },
+    "marketMinPctOff": {
+      "from": "派生",
+      "round": 2,
+      "note": "全市场最低成交价的折扣 %"
+    },
+    "lastRate": {
+      "from": "last_rate",
+      "round": null,
+      "note": "最近一笔成交价"
+    },
+    "lastRatePctOff": {
+      "from": "派生",
+      "round": 2,
+      "note": "最近一笔成交价的折扣 %"
+    },
+    "avgPriceIn": {
+      "from": "avg_price_in",
+      "round": null,
+      "note": "市场平均成交价"
+    },
+    "myUnits": {
+      "from": "my_units",
+      "round": null,
+      "note": "我的有效供给：真能卖这个模型的账号数"
+    },
+    "myUnitsSource": {
+      "from": "my_units_source",
+      "round": null,
+      "note": "供给怎么判出来的：measured/sold/no-book/estimate"
+    },
+    "rivalUnits": {
+      "from": "rival_units",
+      "round": null,
+      "note": "最低价那一档的对手家数（已剔除我）"
+    },
+    "rivalOver": {
+      "from": "rival_over",
+      "round": null,
+      "note": "对手供给 ÷ 我的有效供给（倍数）"
+    },
+    "rivalHeavy": {
+      "from": "rival_heavy",
+      "round": null,
+      "note": "对手是否明显比我多（决定让价还是同价）"
+    },
+    "slotCount": {
+      "from": "slot_count",
+      "round": null,
+      "note": "撮合簿里我这一档一共几家（含对手）"
+    },
+    "slotMethod": {
+      "from": "slot_method",
+      "round": null,
+      "note": "这个供给数是怎么测出来的"
+    },
+    "slotAge": {
+      "from": "slot_age",
+      "round": null,
+      "note": "这个数是多少秒前测的"
+    },
+    "slotStale": {
+      "from": "slot_stale",
+      "round": null,
+      "note": "这个数已陈旧，该重新复核"
+    },
+    "myModelEnabled": {
+      "from": "my_model_enabled",
+      "round": null,
+      "note": "该模型上我启用的账号数（upstream 口径，仅供参考）"
+    },
+    "myUnitsTotal": {
+      "from": "my_units_total",
+      "round": null,
+      "note": "该 upstream 下我的账号总数"
+    },
+    "routable": {
+      "from": "routable",
+      "round": null,
+      "note": "该 upstream 当前能接单的账号数"
+    },
+    "lastSaleAgo": {
+      "from": "last_sale_ago",
+      "round": null,
+      "note": "我这个模型上一次成交是多少秒前"
+    },
+    "farmSales": {
+      "from": "farm_sales",
+      "round": null,
+      "note": "最近窗口内我一共成交多少笔"
+    },
+    "unlisted": {
+      "from": "unlisted",
+      "round": null,
+      "note": "我比公开最低价便宜、撮合簿里却没我这一档"
+    },
+    "unlistedRounds": {
+      "from": "unlisted_rounds",
+      "round": null,
+      "note": "连续多少轮处于上一条状态"
+    },
+    "share": {
+      "from": "share",
+      "round": 4,
+      "note": "我的成交占市场成交的比例"
+    },
+    "util": {
+      "from": "util",
+      "round": 4,
+      "note": "产能利用率（1 = 全卖光），涨价的主信号"
+    },
+    "follow": {
+      "from": "follow",
+      "round": 3,
+      "note": "对手跟降倾向（0~1），高就说明价格战打不得"
+    },
+    "salesRate": {
+      "from": "sales_rate",
+      "round": 3,
+      "note": "我这个模型的成交速率（笔/分钟）"
+    },
+    "trial": {
+      "from": "trial",
+      "round": null,
+      "note": "正在验证的降价试次状态"
+    },
+    "capacityFull": {
+      "from": "capacity_full",
+      "round": null,
+      "note": "产能是否吃满（有号抽干 / 额度见底）"
+    },
+    "maxPctOff": {
+      "from": "max_pct_off",
+      "round": null,
+      "note": "这个模型当前生效的最高折扣"
+    },
+    "maxPctOffSource": {
+      "from": "max_pct_off_source",
+      "round": null,
+      "note": "上限哪来的：model = 单模型 / global = 全局"
+    },
+    "action": {
+      "from": "action",
+      "round": null,
+      "note": "这一轮的动作：set / hold / skip"
+    },
+    "reason": {
+      "from": "reason",
+      "round": null,
+      "note": "决策原因码（界面不显示，显示 reasonText）"
+    },
+    "reasonText": {
+      "from": "reason_text",
+      "round": null,
+      "note": "决策原因的中文整句 —— 界面只显示这个"
+    },
+    "note": {
+      "from": "note",
+      "round": null,
+      "note": "补充说明（多段用；连接）"
+    },
+    "capped": {
+      "from": "capped",
+      "round": null,
+      "note": "目标价是否被最高折扣卡住"
+    },
+    "modelEnabled": {
+      "from": "model_enabled",
+      "round": null,
+      "note": "这个模型我现在有没有在卖（停售 = false）"
+    },
+    "pauseUntil": {
+      "from": "pause_until",
+      "round": null,
+      "note": "停售到点时间；空 = 一直停（等手动恢复）"
+    },
+    "pauseRefPct": {
+      "from": "pause_ref_pct",
+      "round": null,
+      "note": "停售那一刻的市场主力价（折扣 %）"
+    },
+    "pauseGainedPp": {
+      "from": "pause_gained_pp",
+      "round": 2,
+      "note": "市场回来多少 pp（>0 = 对手抬回去了）"
+    },
+    "pauseNeedPp": {
+      "from": "pause_need_pp",
+      "round": 2,
+      "note": "还差多少 pp 才算回升"
+    },
+    "pauseReady": {
+      "from": "pause_ready",
+      "round": null,
+      "note": "回升够了没（阈值归 pause 模块，前端不许自己比）"
+    }
+  }
+}

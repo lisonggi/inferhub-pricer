@@ -33,7 +33,7 @@ from pathlib import Path
 
 from .__about__ import __version__ as VERSION
 from .api import PUBLIC_CATALOG_URL, ApiError, Hub, get_public_json
-from . import ladder, sensing
+from . import ladder, rowview, sensing
 from . import pause as pause_mod
 from .engine import Engine
 from .fsutil import atomic_write_json, read_json
@@ -396,21 +396,21 @@ class Console:
             if r.get("modelEnabled") is False:
                 rows.append(r)                    # 停售的行不显示上限，别动它
                 continue
-            r = dict(r)
-            r["maxPctOff"] = pct
-            r["maxPctOffSource"] = src
-            rows.append(r)
+            rows.append(rowview.patch(r, {"maxPctOff": pct, "maxPctOffSource": src}))
         self.last = {**self.last, "rows": rows, "ts": self.last.get("ts"), "rev": self.rev}
 
     def _patch_rows(self, models, **fields) -> None:
-        """把若干行的字段改成新值（操作后界面立刻反映的关键）。"""
+        """把若干行的字段改成新值（操作后界面立刻反映的关键）。
+
+        列名必须来自 rowview 的字段表 —— 写错列名当场炸，不再静默多一个没人用的键。
+        """
         if not self.last:
             return
         names = set(models or [])
         rows = []
         for r in self.last.get("rows") or []:
             if r.get("model") in names:
-                r = {**r, **fields}
+                r = rowview.patch(r, fields)
             rows.append(r)
         self.last = {**self.last, "rows": rows, "rev": self.rev}
 
@@ -722,10 +722,11 @@ class Console:
             self.bump()
             if enabled:
                 store.drop(name)
-                r.update({"modelEnabled": True, "reason": "hold_no_change",
-                          "reasonText": "刚恢复竞价：正在按当前市场重新定价",
-                          "action": "hold"})
-                r.update(pause_mod.cleared_fields())
+                r.update(rowview.patch(r, {
+                    "modelEnabled": True, "reason": "hold_no_change", "action": "hold",
+                    "reasonText": "刚恢复竞价：正在按当前市场重新定价",
+                    **pause_mod.cleared_fields(),
+                }))
             else:
                 rec = pause_mod.PauseRecord(
                     model=name, slug=slug, uuid=uuid, since=now, until=until,
@@ -930,15 +931,12 @@ class Console:
             if row.get("uuid") != uuid:
                 continue
             official = row.get("official") or 0.0
-            new = dict(row)
-            new["prevPctOff"] = row.get("myPctOff")
-            new["myPctOff"] = pct
-            new["myPrice"] = round(official * (1 - pct / 100.0), 8) if official else None
-            new["targetPctOff"] = pct
-            new["targetPrice"] = new["myPrice"]
-            new["written"] = True
-            new["deltaPp"] = (round(pct - (row.get("myPctOff") or pct), 1))
-            rows[i] = new
+            price = round(official * (1 - pct / 100.0), 8) if official else None
+            rows[i] = rowview.patch(row, {
+                "prevPctOff": row.get("myPctOff"), "myPctOff": pct, "myPrice": price,
+                "targetPctOff": pct, "targetPrice": price, "written": True,
+                "deltaPp": round(pct - (row.get("myPctOff") or pct), 1),
+            })
             if self.last is not None:
                 self.last = {**self.last, "rows": rows, "ts": time.time()}
             return
@@ -1024,14 +1022,13 @@ class Console:
         rows = []
         for r in self.last.get("rows") or []:
             if r.get("model") in names:
-                r = dict(r)
-                r["modelEnabled"] = bool(enabled)
-                r["reason"] = "hold_no_change" if enabled else "hold_paused"
-                r["reasonText"] = ("刚恢复竞价：正在按当前市场重新定价" if enabled
-                                   else "已停售")
-                r["action"] = "hold"
+                changes = {"modelEnabled": bool(enabled), "action": "hold",
+                           "reason": "hold_no_change" if enabled else "hold_paused",
+                           "reasonText": ("刚恢复竞价：正在按当前市场重新定价" if enabled
+                                          else "已停售")}
                 if enabled:
-                    r.update(pause_mod.cleared_fields())
+                    changes.update(pause_mod.cleared_fields())
+                r = rowview.patch(r, changes)
             rows.append(r)
         self.last = {**self.last, "rows": rows, "ts": time.time()}
 

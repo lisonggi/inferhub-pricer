@@ -173,9 +173,10 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 | `inferhub_pricer/ladder.py` | 撮合簿 `[(价位, 卖家数)]`、剔自己 | **不能去重**：最低价那档的家数才是"货多不多" |
 | `inferhub_pricer/price.py` | pctOff ↔ 价格、0.1 格取整、`finalize_pct`（夹进区间 + 吸附） | 所有价格必须落回 0.1 网格 |
 | `inferhub_pricer/pause.py` | 停售：`PauseRecord`/`PauseStore`/`should_resume`/`status_text`/`row_fields` | **「回升一格就恢复」只此一份**；引擎与控制台都只调它 |
+| `inferhub_pricer/rowview.py` | **行契约单一真源**：`FIELDS` 字段表、`project()`、`patch()`、契约文件 | 加一列只改这张表；`tests/golden/row_contract.json` 与 `types.ts` 都被测试对账 |
 | `inferhub_pricer/webapp.py` | 控制台后端（`Console`、SSE、`/api/*`） | `--demo` 必须 `persist=False`，绝不碰真实 config/state |
 | `inferhub_pricer/log.py` | 结构化日志 + 轮转 + SSE sink | 接收器抛异常不能影响调价 |
-| `web/src/**` | 前端（Vite + React + shadcn） | 折扣为主、价格为辅；`types.ts` 与 `row()` 字段一一对应 |
+| `web/src/**` | 前端（Vite + React + shadcn） | 折扣为主、价格为辅；`types.ts` 的 `Row` 由 `tests/test_rowview.py` 与字段表逐键对账 |
 | `tests/**` | 单元 + 契约测试（`FakeHub` / `SimPlatform`） | 新增行为必须带测试 |
 
 ---

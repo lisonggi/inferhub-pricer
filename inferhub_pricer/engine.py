@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from .api import Hub
-from . import control, estimate, pause as pause_mod, safety, sensing
+from . import control, estimate, pause as pause_mod, rowview, safety, sensing
 from .control import Decision, Reason
 from .ladder import build_ladder, parse_price_points
 from .log import Log
@@ -149,50 +149,8 @@ class ModelResult:
         return round(self.rival_units / self.my_units, 2)
 
     def row(self) -> dict:
-        """给 Web 前端的驼峰行。价格一律额外给出"折扣百分比"（前端只展示折扣）。"""
-        def as_pct(price):
-            value = pct_of(self.official, price) if price else None
-            return round(value, 2) if value is not None else None
-
-        return {
-            "model": self.model, "slug": self.slug, "uuid": self.uuid,
-            "official": self.official, "myPctOff": self.my_pct_off, "myPrice": self.my_price,
-            "floor": self.floor, "floorPctOff": as_pct(self.floor),
-            "rivalUnits": self.rival_units, "second": self.second,
-            "secondPctOff": as_pct(self.second),
-            "depth": self.depth, "supply": self.supply,
-            "myUnits": self.my_units, "myModelEnabled": self.my_model_enabled,
-            "myUnitsTotal": self.my_units_total, "routable": self.routable,
-            "myUnitsSource": self.my_units_source, "lastSaleAgo": self.last_sale_ago,
-            "farmSales": self.farm_sales, "unlisted": self.unlisted,
-            "unlistedRounds": self.unlisted_rounds,
-            "slotCount": self.slot_count, "slotMethod": self.slot_method,
-            "slotAge": self.slot_age, "slotStale": self.slot_stale,
-            "rivalOver": self.rival_over, "rivalHeavy": self.rival_heavy,
-            "marketMin": self.market_min, "marketMinPctOff": as_pct(self.market_min),
-            "lastRate": self.last_rate, "lastRatePctOff": as_pct(self.last_rate),
-            "avgPriceIn": self.avg_price_in,
-            "refPrice": self.ref_price, "refPctOff": as_pct(self.ref_price),
-            "refUnits": self.ref_units, "thinUnits": self.thin_units,
-            "maxPctOff": self.max_pct_off, "maxPctOffSource": self.max_pct_off_source,
-            "share": None if self.share is None else round(self.share, 4),
-            "util": None if self.util is None else round(self.util, 4),
-            "follow": None if self.follow is None else round(self.follow, 3),
-            "salesRate": None if self.sales_rate is None else round(self.sales_rate, 3),
-            "trial": self.trial, "capacityFull": self.capacity_full,
-            "action": self.action, "reason": self.reason, "capped": self.capped,
-            "modelEnabled": self.model_enabled,
-            "pauseUntil": self.pause_until,
-            "pauseRefPct": self.pause_ref_pct,
-            "pauseGainedPp": None if self.pause_gained_pp is None else round(self.pause_gained_pp, 2),
-            "pauseNeedPp": None if self.pause_need_pp is None else round(self.pause_need_pp, 2),
-            "pauseReady": self.pause_ready,
-            "reasonText": self.reason_text,
-            "note": self.note, "targetPctOff": self.target_pct_off,
-            "targetPrice": self.target_price, "deltaPp": self.delta_pp,
-            "written": self.written, "prevPctOff": self.prev_pct_off,
-            "writeError": self.write_error,
-        }
+        """给 Web 前端的驼峰行。列的定义（叫什么、什么类型、谁在用）全在 rowview。"""
+        return rowview.project(self)
 
 
 @dataclass

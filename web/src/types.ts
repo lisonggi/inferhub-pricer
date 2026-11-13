@@ -80,6 +80,14 @@ export interface Row {
   rivalOver: number | null
   /** 对手是否明显比我多 -> 让价；否则同价 */
   rivalHeavy: boolean | null
+  /** 撮合簿里我这一档一共几家（含对手） */
+  slotCount: number | null
+  /** 这个供给数是怎么测出来的 */
+  slotMethod: string
+  /** 这个数是多少秒前测的 */
+  slotAge: number | null
+  /** 这个数已陈旧，该重新复核 */
+  slotStale: boolean | null
   second: number | null
   secondPctOff: number | null
   marketMin: number | null

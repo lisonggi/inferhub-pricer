@@ -2,6 +2,36 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [3.7.0] - 2026-11-14
+
+### 重构：一条决策行只投影一次（架构评审第 1 项）
+
+同一个决策行以前被投影了**五次**：dataclass 字段 → `ModelResult.row()` 的 62 个驼峰键
+→ 手写的 57 键 TS `Row` 接口 → 控制台里 4 个没有校验的 `{**r, **fields}` 改写。
+契约因此一直在漏，而且没人知道哪一列真的有人用。
+
+现在只有 `inferhub_pricer/rowview.py` 一张字段表：
+
+| 之前 | 现在 |
+|---|---|
+| `ModelResult.row()` 里手写 62 个键 + 3 个 `as_pct` 局部函数 | `rowview.project(result)` 按字段表投影 |
+| 控制台 4 个 `{**r, **fields}` 改写（写错列名静默多一个键） | `rowview.patch(row, changes)`：列名不在表里当场 `KeyError` |
+| `types.ts` 手写 `Row`，已经漏了 4 列（`slotCount`/`slotMethod`/`slotAge`/`slotStale`） | 补齐 4 列，并由测试与字段表**逐键相等**对账 |
+| 加一列要改 7 个文件 | 只改 `FIELDS` 一行 + 重新生成契约文件 |
+
+三张网防止再漂：
+
+1. `tests/golden/row_contract.json`：字段表的可提交快照，改了字段就重新生成，diff 一眼可见。
+2. `tests/test_rowview.py`：TS 的 `Row` 键集合必须与字段表**完全相等**（漏一列/多一列都失败）。
+3. **引擎加字段必须定性**：`dataclasses.fields(ModelResult)` 里的每个字段，要么进 `FIELDS`
+   （下发给前端），要么进 `INTERNAL`（明确不下发）。后者目前只有 `upstream_model`。
+
+行为零变化：对同一个 `ModelResult`，新旧投影的 62 个键与全部取值逐值相同
+（键顺序按"身份 / 我的价 / 市场 / 供给 / 估计 / 上限 / 决策 / 停售"重新分组，
+JSON 对象的顺序不是契约）。
+
+测试：332 条全绿（新增 `tests/test_rowview.py` 14 条）。
+
 ## [3.6.0] - 2026-11-14
 
 ### 重构：停售生命周期只留一份实现
