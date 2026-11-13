@@ -12,7 +12,7 @@ import json
 import math
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from .api import Hub
 from . import bounds as bounds_mod
@@ -196,6 +196,7 @@ class CycleReport:
     writes: int = 0         # 实际下发的改价次数
     duration: float = 0.0
     dry_run: bool = True
+    sales_window: int = 0    # 我最近窗口内一共成交多少笔（所有模型合计，给页脚用）
     verify: Dict[str, Any] = field(default_factory=dict)
     upstreams: List[str] = field(default_factory=list)
 
@@ -214,6 +215,7 @@ class CycleReport:
             "dump_alerts": sum(1 for r in rows if r.reason == Reason.HOLD_SUSPICIOUS_FLOOR.value),
             "verified": self.verify.get("ok", 0),
             "mismatch": len(self.verify.get("mismatch") or []),
+            "salesWindow": self.sales_window,
         }
 
 
@@ -427,7 +429,8 @@ class Engine:
         reads = self.hub.calls - calls0         # 采集阶段已用掉的请求（与模型数无关）
         sales = self._refresh_sales()           # 1 次请求：我最近的成交流水（供给归因用）
         by_uuid, by_upid = self._card_index(cards)
-        report = CycleReport(dry_run=not live, upstreams=sorted(upstreams))
+        report = CycleReport(dry_run=not live, upstreams=sorted(upstreams),
+                             sales_window=int(sales.get("window_sales") or 0))
         written: Dict[str, Dict[str, Tuple[str, float]]] = {}
         cooldown = float(cfg.get("cooldown_seconds_per_model") or 0)
 
@@ -628,7 +631,8 @@ class Engine:
         result = _to_result(d, market.get(model_key), row, slug, uuid, upid, routable)
         result.my_units_source = facts.my_units_source
         result.last_sale_ago = facts.last_sale_ago
-        result.farm_sales = int((sales.get("window_sales") or 0))
+        # 这一行是"这个模型我最近窗口内成交几笔"；所有模型的合计放在 report.sales_window
+        result.farm_sales = int((sales.get("window_by_model") or {}).get(model_key) or 0)
         result.income_total = (sales.get("amount_by_model") or {}).get(model_key)
         result.unlisted = facts.unlisted
         result.unlisted_rounds = facts.unlisted_rounds
@@ -761,7 +765,8 @@ class Engine:
     # -- 主动校准（兜底 / 冷启动）--------------------------------------------
     def calibrate_slots(self, live: bool = False, step: float = PROBE_STEP_PP,
                         wait: float = PROBE_WAIT, rounds: int = PROBE_ROUNDS,
-                        slug: Optional[str] = None) -> dict:
+                        slug: Optional[str] = None,
+                        models: Optional[Sequence[str]] = None) -> dict:
         """把「每个模型我到底挂出了几家」一次性精确量出来。
 
         为什么必须挪价：平台没有任何按模型字段能回答这个数（第 1~9 步探测结论），
@@ -792,8 +797,19 @@ class Engine:
         except Exception as e:  # noqa: BLE001
             report["error"] = f"读取报价/目录失败: {e}"
             return report
+        # 只测指定模型（界面上的「重测这一格」）—— 全量校准是 19 个模型一起挪价，贵且动静大；
+        # 单个模型测一次只要 2~8 次请求。models 里的名字可以是 "kimi-k3.1-pro"，
+        # 也可以是整行的 "cbcn/kimi-k3.1-pro"（两种都给，省得前端拆字符串）。
+        only = set()
+        for name in (models or []):
+            name = str(name or "").strip()
+            if not name:
+                continue
+            only.add(name.split("/", 1)[1] if "/" in name else name)
         plan: Dict[str, dict] = {}
         for mid, a in asks.items():
+            if only and mid not in only:
+                continue
             official = _f(a.get("officialInputPerMtok")) or 0.0
             ask0, p0 = _f(a.get("askInputPerMtok")) or 0.0, _f(a.get("pctOff"))
             if official <= 0 or ask0 <= 0 or p0 is None:

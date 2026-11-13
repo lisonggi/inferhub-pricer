@@ -133,6 +133,9 @@ export function DeskTable(props: Props) {
   const haltCount = rows.filter((r) => r.reasonKind === "safety").length
   const cappedRows = rows.filter((r) => r.capped)
   const sum = snap?.summary
+  // 所有行都在同一条 upstream 上：从任意一行取"可接单账号 / 账号总数"就够
+  const routable = rows.length ? rows[0].routable : null
+  const accounts = rows.length ? rows[0].myUnitsTotal : null
   const capCount = Object.keys(modelCaps ?? {}).length
 
   const toggle = (model: string) =>
@@ -542,6 +545,20 @@ export function DeskTable(props: Props) {
         <span>调用 <b className="num text-foreground">{sum?.calls ?? 0}</b></span>
         <span>耗时 <b className="num text-foreground">{sum?.duration ?? 0}s</b></span>
         <span>不动 <b className="num text-foreground">{sum?.holds ?? 0}</b></span>
+        {sum?.salesWindow !== undefined && (
+          <span title="我这个号池最近 30 分钟所有模型加起来的成交笔数（不区分模型）">
+            号池 30 分钟{" "}
+            <b className="num text-foreground">{sum.salesWindow ?? 0}</b> 笔
+          </span>
+        )}
+        {routable !== null && (
+          <span title="这个 upstream 下现在还有额度、能接单的账号数 / 我的账号总数">
+            可接单{" "}
+            <b className={cn("num", routable === 0 ? "text-destructive" : "text-foreground")}>
+              {routable}/{accounts ?? "—"}
+            </b>
+          </span>
+        )}
         {(sum?.mismatch ?? 0) > 0 && (
           <span className="text-destructive">回读不一致 <b className="num">{sum?.mismatch}</b></span>
         )}

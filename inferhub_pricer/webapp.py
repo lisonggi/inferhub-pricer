@@ -792,7 +792,8 @@ class Console:
             return payload
 
     # ---------- 校准「我的有效挂出」 ----------
-    def calibrate(self, live_requested: bool = False, force_dry: bool = False) -> dict:
+    def calibrate(self, live_requested: bool = False, force_dry: bool = False,
+                  models=None) -> dict:
         """主动量一次「每个模型我到底挂出了几家」。会真的改价（换来精确数字）。
 
         往"更贵"的方向挪 2pp，等公开簿刷新，再用两条等式交叉校验；最后一定还原。
@@ -803,7 +804,8 @@ class Console:
         self.verify_key()
         with self.lock:
             engine = Engine(self.get_hub(), self.cfg, self.state, self.log)
-            out = engine.calibrate_slots(live=live)
+            # models 非空 = 只重测这几个模型（界面上「重测供给」），一次只花 2~8 次请求
+            out = engine.calibrate_slots(live=live, models=models or None)
             if live:
                 self.save_state()
             self.bump()
@@ -1176,7 +1178,8 @@ class Handler(BaseHTTPRequestHandler):
                                                      force=bool(body.get("force"))))
             if path == "/api/calibrate":
                 return self._json(CONSOLE.calibrate(live_requested=bool(body.get("live")),
-                                                    force_dry=bool(body.get("dry"))))
+                                                    force_dry=bool(body.get("dry")),
+                                                    models=body.get("models") or None))
             if path == "/api/recheck":
                 return self._json(CONSOLE.recheck(str(body.get("slug") or ""),
                                                   str(body.get("target") or "recoverable")))

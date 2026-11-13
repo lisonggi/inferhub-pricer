@@ -79,7 +79,8 @@ export const api = {
     }),
 
   // ---- 供给实测（双向差分，会短暂改价）----
-  calibrate: (opts: { live?: boolean; dry?: boolean } = {}) =>
+  /** models 为空 = 全部模型一起测（贵）；给一两个模型名 = 只测这些（界面上的「重测供给」） */
+  calibrate: (opts: { live?: boolean; dry?: boolean; models?: string[] } = {}) =>
     req<CalibrateResult>("/api/calibrate", { method: "POST", body: JSON.stringify(opts) }),
 
   // ---- 让平台重新检查账号（账号/额度更新后必须做，否则不生效）----

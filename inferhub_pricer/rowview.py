@@ -93,7 +93,7 @@ FIELDS: List[Field] = [
     F("myUnitsTotal", "my_units_total", None, "该 upstream 下我的账号总数"),
     F("routable", "routable", None, "该 upstream 当前能接单的账号数"),
     F("lastSaleAgo", "last_sale_ago", None, "我这个模型上一次成交是多少秒前"),
-    F("farmSales", "farm_sales", None, "最近窗口内我一共成交多少笔"),
+    F("farmSales", "farm_sales", None, "这个模型最近窗口内我成交多少笔（不是所有模型合计）"),
     F("incomeTotal", "income_total", 6,
       "这个模型累计给我赚了多少 USD（自本机开始记录成交流水起；平台没有按模型的收入接口）"),
     F("unlisted", "unlisted", None, "我比公开最低价便宜、撮合簿里却没我这一档"),

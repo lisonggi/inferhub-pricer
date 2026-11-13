@@ -20,6 +20,8 @@ interface Props {
   onSetSell: (models: string[], enabled: boolean, minutes?: number) => Promise<void>
   onClearHalt: (models: string[]) => Promise<void>
   onClearCap: (models: string[]) => Promise<void>
+  /** 重新实测这几个模型的"我挂出了几家"（会自动还原价格） */
+  onRecalibrate: (models: string[]) => Promise<void>
 }
 
 function Field({ label, value, tone, title }: { label: string; value: React.ReactNode; tone?: string; title?: string }) {
@@ -223,6 +225,17 @@ export function Inspector(props: Props) {
             解除停手
           </Button>
         )}
+        <Button
+          size="sm"
+          variant="ghost"
+          className="h-7 px-2 text-[11px]"
+          disabled={busy || working}
+          onClick={() => void run(() => props.onRecalibrate([row.model]))}
+          title="把这个模型的「我挂出了几家」重新量一次：临时抬高 2pp（接不到单但不会亏钱），量完自动还原。约 2~8 次请求"
+        >
+          <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
+          重测供给
+        </Button>
         {upper !== undefined && (
           <Button
             size="sm"
@@ -262,7 +275,11 @@ export function Inspector(props: Props) {
         <Field label="全市场最低成交" value={`${fmtPct(row.marketMinPctOff)} · $${fmtPrice(row.marketMin)}`} />
         <Field label="最近成交价" value={`${fmtPct(row.lastRatePctOff)} · $${fmtPrice(row.lastRate)}`} />
         <Field label="我上次成交" value={ago(row.lastSaleAgo)} />
-        <Field label="我 30 分钟成交" value={`${row.farmSales ?? 0} 笔`} />
+        <Field
+          label="这个模型 30 分钟成交"
+          value={`${row.farmSales ?? 0} 笔`}
+          title="只看这一个模型的成交笔数（号池的合计在表格页脚）"
+        />
         <Field
           label="累计收入"
           value={row.incomeTotal === null ? "—" : `$${fmtUsd(row.incomeTotal)}`}
@@ -273,6 +290,16 @@ export function Inspector(props: Props) {
         <Field label="份额" value={row.share === null ? "—" : `${(row.share * 100).toFixed(1)}%`} />
         <Field label="对手跟降" value={row.follow === null ? "—" : `${Math.round(row.follow * 100)}%`} />
         <Field label="能接单账号" value={`${row.routable ?? "—"} / ${row.myUnitsTotal ?? "—"}`} />
+        <Field
+          label="供给测于"
+          value={
+            row.slotAge === null || row.slotAge === undefined
+              ? "从没测过"
+              : `${ago(row.slotAge)}${row.slotStale ? " · 已过期" : ""}`
+          }
+          tone={row.slotStale ? "text-warning" : undefined}
+          title="「我挂出了几家」只能用双向差分实测（平台没有这个字段）。45 分钟后算过期，6 小时后作废"
+        />
         <Field label="供给测法" value={row.slotMethod || "—"} title={`slotCount=${row.slotCount} slotAge=${row.slotAge}`} />
         {row.trial && <Field label="正在验证" value={row.trial} />}
       </div>

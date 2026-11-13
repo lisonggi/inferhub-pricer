@@ -412,6 +412,18 @@ class TestAccountsAndRecheck(ServerTestBase):
         self.assertEqual(self.hub.writes, [])
         self.assertIn("planned", out)
 
+    def test_calibrate_can_target_a_single_model(self):
+        """「重测供给」只测点名的那一个模型，不把整张表都挪一遍（省请求、动静小）。"""
+        out = self.post("/api/calibrate", {"dry": True, "models": ["opus"]})
+        self.assertTrue(out["ok"])
+        self.assertEqual(list(out["planned"].keys()), ["opus"])
+
+    def test_calibrate_accepts_the_row_name_too(self):
+        """前端手里是整行名字（cc/sonnet），后端两种写法都得认。"""
+        out = self.post("/api/calibrate", {"dry": True, "models": ["cc/opus"]})
+        self.assertTrue(out["ok"])
+        self.assertEqual(list(out["planned"].keys()), ["opus"])
+
 
 class TestSnapshotRevision(ServerTestBase):
     """前端轮询靠 rev 短路：没变化就必须 304，否则每 5 秒白拉 26KB。"""

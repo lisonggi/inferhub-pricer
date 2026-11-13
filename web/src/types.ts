@@ -43,6 +43,8 @@ export interface Summary {
   dump_alerts: number
   verified?: number
   mismatch?: number
+  /** 我最近窗口内一共成交多少笔（所有模型合计） */
+  salesWindow?: number
 }
 
 /** 一行决策。价格字段都附带对应的折扣百分比（*PctOff），界面以折扣为主、价格为辅。 */
@@ -65,7 +67,7 @@ export interface Row {
   myUnitsSource: "measured" | "sold" | "no-book" | "estimate" | "routable0" | null
   /** 这个模型上一次成交是多少秒前（null = 最近没成交） */
   lastSaleAgo: number | null
-  /** 我最近窗口内一共成交了多少笔（证明号池在出货） */
+  /** 这个模型最近窗口内我成交了多少笔（不是所有模型合计） */
   farmSales: number | null
   /**
    * 这个模型累计给我赚了多少 USD。

@@ -273,7 +273,7 @@
     "farmSales": {
       "from": "farm_sales",
       "round": null,
-      "note": "最近窗口内我一共成交多少笔"
+      "note": "这个模型最近窗口内我成交多少笔（不是所有模型合计）"
     },
     "incomeTotal": {
       "from": "income_total",

@@ -459,20 +459,31 @@ export default function App() {
     [saveCfg]
   )
 
-  const calibrate = useCallback(async () => {
-    const t = toast.loading("正在量「我在每个模型到底挂出了几家」…（约 1~2 分钟，期间价格会临时高 2pp，随后自动还原）")
+  const calibrate = useCallback(async (models: string[] = []) => {
+    const one = models.length > 0
+    const t = toast.loading(
+      one ? `正在重测 ${models.length} 个模型的供给…` : "正在量「我在每个模型到底挂出了几家」…",
+      {
+        description: one
+          ? "临时抬高 2pp 量一次（接不到单但不会亏钱），量完自动还原；约 2~8 次请求"
+          : "约 1~2 分钟，期间价格会临时高 2pp，随后自动还原",
+      }
+    )
     try {
-      const out = await api.calibrate({ live: true })
+      const out = await api.calibrate({ live: true, models })
       if (!out.ok) throw new Error(out.error || "校准失败")
-      toast.success(`校准完成：${out.agreed ?? ""} 个模型三条等式一致`, {
+      const detail = Object.entries(out.models ?? {})
+        .map(([m, v]) => `${m}: 我 ${v.k ?? "?"} 家${v.agree ? "" : "（两条等式没对上，这次没采纳）"}`)
+        .join("；")
+      toast.success(one ? "重测完成" : `校准完成：${out.agreed ?? ""} 个模型三条等式一致`, {
         id: t,
-        description: `已还原 ${out.restored ?? ""}`,
+        description: `${detail || ""}${detail ? " · " : ""}已还原 ${out.restored ?? ""}`,
       })
-      setSnap(await api.snapshot())
+      await refreshLive(true)
     } catch (e) {
       toast.error("校准失败", { description: (e as Error).message, id: t })
     }
-  }, [])
+  }, [refreshLive])
 
   const clearHalt = useCallback(
     async (models: string[]) => {
@@ -614,7 +625,7 @@ export default function App() {
         onMode={(live) => void toggleMode(live)}
         onTheme={setTheme}
         onAccounts={() => setAccountsOpen(true)}
-        onCalibrate={() => void calibrate()}
+        onCalibrate={() => void calibrate([])}
         onRefresh={() => void runCycle({ live: false, readOnly: true })}
         lastUpdate={snap?.ts ?? null}
         nowAt={nowTs}
@@ -712,6 +723,7 @@ export default function App() {
                   onSetSell={setSell}
                   onClearHalt={clearHalt}
                   onClearCap={clearCaps}
+                  onRecalibrate={(models) => calibrate(models)}
                 />
               </div>
             </>
@@ -748,6 +760,7 @@ export default function App() {
               onSetSell={setSell}
               onClearHalt={clearHalt}
               onClearCap={clearCaps}
+              onRecalibrate={(models) => calibrate(models)}
             />
           </div>
         )}
