@@ -30,6 +30,7 @@ import webbrowser
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Optional
 
 from .__about__ import __version__ as VERSION
 from .api import PUBLIC_CATALOG_URL, ApiError, Hub, get_public_json
@@ -48,6 +49,8 @@ PACKAGE_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = PACKAGE_DIR.parent          # 从源码运行时 = 仓库根目录
 # 配置 / 状态 / 日志放哪：默认当前工作目录，可用环境变量覆盖（Docker / 服务端部署）
 PAUSE_PROBE = 20              # 停售期间多久探一次市场（秒）：1~5 分钟的停售要靠它及时恢复
+AUTO_PROBE_WAIT = 20.0        # 自动重测供给：抬价后等多少秒再看簿（比手动校准短，够一个刷新周期）
+AUTO_PROBE_ROUNDS = 2         # 自动重测供给：最多等几轮
 
 DATA_DIR = Path(os.environ.get("INFERHUB_DATA_DIR") or Path.cwd())
 
@@ -324,6 +327,9 @@ class Console:
         self.job: dict = {"state": "idle", "startedAt": None, "finishedAt": None,
                           "live": False, "error": None}
         # 停售/恢复的进度（一键全部要发 N 次请求，不能让浏览器干等）
+        # 自动重测供给的后台任务（长时间没卖出去 + 实测过期时才跑）
+        self.probe_job: dict = {"state": "idle", "model": None, "startedAt": None,
+                                "finishedAt": None, "result": None, "error": None}
         self.sell_job: dict = {"state": "idle", "total": 0, "done": 0,
                                "enabled": False, "startedAt": None,
                                "finishedAt": None, "error": None}
@@ -363,6 +369,7 @@ class Console:
         payload = dict(self.last or {"ts": None, "rows": [], "summary": None})
         payload["rev"] = self.rev
         payload["sell"] = self.sell_job
+        payload["probe"] = self.probe_job
         payload["running"] = self.job.get("state") == "running"
         return payload
 
@@ -788,8 +795,52 @@ class Console:
             self.last = payload
             if live:
                 self.save_state()
+                # 长时间没卖出去、而我这一格"挂出了几家"已经过期 -> 排队自动重测一次
+                self.schedule_auto_probe(report.rows, live=live)
             self.bump()                  # 新快照已就绪：立刻推给前端
             return payload
+
+    # ---------- 自动重测供给（长时间没卖出去那一格） ----------
+    def schedule_auto_probe(self, rows, live: bool = True) -> Optional[str]:
+        """挑一个该重测的模型，开一个后台线程去测；返回模型名（没挑到就是 None）。
+
+        为什么单独开线程：探针要「抬价 -> 等簿刷新 -> 还原」，前后一两分钟，
+        塞进主流程会把这一轮拖长，前端也会看不到进度。
+        """
+        if not live or self.demo or self.probe_job.get("state") == "running":
+            return None                     # 演练 / 没有真 key 时不动价，也不打扰自检
+        engine = Engine(self.get_hub(), self.cfg, self.state, self.log)
+        picked = engine.auto_probe_candidates(rows)
+        if not picked:
+            return None
+        model = picked[0]
+        self.probe_job = {"state": "running", "model": model, "startedAt": time.time(),
+                          "finishedAt": None, "result": None, "error": None}
+        self.log.info(f"自动重测供给：{model}（长时间没卖出去，且实测已过期）")
+        self.bump()
+
+        def worker() -> None:
+            try:
+                with self.lock:
+                    eng = Engine(self.get_hub(), self.cfg, self.state, self.log)
+                    out = eng.calibrate_slots(live=True, models=[model],
+                                              wait=AUTO_PROBE_WAIT, rounds=AUTO_PROBE_ROUNDS)
+                    Store(self.state).put_probe(model, time.time())
+                    self.save_state()
+                k = ((out.get("models") or {}).get(model.split("/", 1)[-1]) or {})
+                self._patch_slot(model, k.get("k"), bool(k.get("agree")))
+                self.probe_job.update(state="done", finishedAt=time.time(),
+                                      result={"k": k.get("k"), "agree": k.get("agree")})
+                self.log.info(f"自动重测完成：{model} -> 我 {k.get('k')} 家"
+                              f"（两条等式{'一致' if k.get('agree') else '没对上'}）")
+            except Exception as e:  # noqa: BLE001
+                self.probe_job.update(state="error", finishedAt=time.time(), error=str(e))
+                self.log.err(f"自动重测失败：{model}: {e}")
+            finally:
+                self.bump()
+
+        threading.Thread(target=worker, name="auto-probe", daemon=True).start()
+        return model
 
     # ---------- 校准「我的有效挂出」 ----------
     def calibrate(self, live_requested: bool = False, force_dry: bool = False,
@@ -900,6 +951,21 @@ class Console:
             self._patch_snapshot(uuid, pct)
         self.bump()
         return {"ok": True, "applied": not dry, "pctOff": pct, "dry_run": dry}
+
+    def _patch_slot(self, model: str, k, agree: bool) -> None:
+        """重测完，直接把最近快照里这一行的"我挂出了几家"改掉 —— 界面不用等下一轮。"""
+        rows = list((self.last or {}).get("rows") or [])
+        for i, row in enumerate(rows):
+            if row.get("model") != model:
+                continue
+            changes = {"slotAge": 0, "slotStale": False, "slotMethod": "probe"}
+            if agree and k is not None:
+                changes["myUnits"] = int(k)
+                changes["myUnitsSource"] = "measured"
+            rows[i] = rowview.patch(row, changes)
+            if self.last is not None:
+                self.last = {**self.last, "rows": rows, "ts": time.time()}
+            return
 
     def _patch_snapshot(self, uuid: str, pct: float) -> None:
         """手动改价后，直接把最近那次快照里这一行改掉 —— 界面不用等下一轮刷新。"""

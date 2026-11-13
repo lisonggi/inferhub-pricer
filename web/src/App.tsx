@@ -325,6 +325,10 @@ export default function App() {
     void refreshSelf()
   }, [snap?.ts, refreshSelf])
 
+  useEffect(() => {
+    rowsRef.current = (snap?.rows ?? []).map((r) => r.model)
+  }, [snap])
+
   // 一轮正在跑（手动或自动）时高频刷新：改价落地后界面几百毫秒内就能看到
   const running = !!(busy || status?.running || status?.job === "running")
   useEffect(() => {
@@ -459,8 +463,13 @@ export default function App() {
     [saveCfg]
   )
 
+  const [manualProbe, setManualProbe] = useState<string[]>([])
+  /** 当前快照里的模型名（校准要一次性点亮它们，但不能让回调依赖 snap） */
+  const rowsRef = useRef<string[]>([])
   const calibrate = useCallback(async (models: string[] = []) => {
     const one = models.length > 0
+    // 全局校准（models 为空）= 每一格都会量，所以整表一起亮「校准中」
+    setManualProbe(one ? models : rowsRef.current)
     const t = toast.loading(
       one ? `正在重测 ${models.length} 个模型的供给…` : "正在量「我在每个模型到底挂出了几家」…",
       {
@@ -482,6 +491,8 @@ export default function App() {
       await refreshLive(true)
     } catch (e) {
       toast.error("校准失败", { description: (e as Error).message, id: t })
+    } finally {
+      setManualProbe([])
     }
   }, [refreshLive])
 
@@ -604,6 +615,12 @@ export default function App() {
     [snap, pickedModel]
   )
   const modelCaps = (cfg?.model_max_pct_off as Record<string, number>) || {}
+  // 正在重测供给的格子：自动重测看服务端 probe_job（一轮一个），手动重测看前端状态（可能一整表）
+  const probing = useMemo(() => {
+    const set = new Set<string>(manualProbe)
+    if (status?.probe?.state === "running" && status.probe.model) set.add(status.probe.model)
+    return set
+  }, [manualProbe, status?.probe?.state, status?.probe?.model])
 
   return (
     <div className="flex min-h-dvh flex-col xl:h-dvh xl:min-h-0 xl:overflow-hidden">
@@ -626,6 +643,7 @@ export default function App() {
         onTheme={setTheme}
         onAccounts={() => setAccountsOpen(true)}
         onCalibrate={() => void calibrate([])}
+        calibrating={manualProbe.length > 0}
         onRefresh={() => void runCycle({ live: false, readOnly: true })}
         lastUpdate={snap?.ts ?? null}
         nowAt={nowTs}
@@ -712,6 +730,7 @@ export default function App() {
                 onClearHalt={clearHalt}
                 onSetSell={setSell}
                 sellJob={status?.sell}
+                probing={probing}
               />
               <div className="max-h-[60dvh] overflow-y-auto border-t border-border xl:hidden">
                 <Inspector
@@ -724,6 +743,7 @@ export default function App() {
                   onClearHalt={clearHalt}
                   onClearCap={clearCaps}
                   onRecalibrate={(models) => calibrate(models)}
+                  probing={!!selectedRow && probing.has(selectedRow.model)}
                 />
               </div>
             </>
@@ -761,6 +781,7 @@ export default function App() {
               onClearHalt={clearHalt}
               onClearCap={clearCaps}
               onRecalibrate={(models) => calibrate(models)}
+              probing={!!selectedRow && probing.has(selectedRow.model)}
             />
           </div>
         )}

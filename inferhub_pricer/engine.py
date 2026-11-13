@@ -23,7 +23,7 @@ from .control import Decision, Reason
 from .ladder import build_ladder, parse_price_points
 from .log import Log
 from .params import effective_max_pct, model_selected, resolve
-from .price import close_price, fmt, pct_of, price_of
+from .price import TICK_PP, close_price, fmt, pct_of, price_of
 from . import ladder as ladder_map
 from .sensing import f as _f, i as _i
 
@@ -35,6 +35,11 @@ LEDGER_KEEP = 4000                # 流水时间戳最多留这么多条（约 =
 # 更糟的是水位在第 1 页就跳到最新，被截掉的那段**永远不会重扫**（线上 364 次扫描里 235 次
 # 正好报"新增 300 笔"，就是撞上限的签名）。现在按"这轮实际跨了多长时间"估算需要几页，
 # 上限只用来防跑飞：12 页 ≈ 1200 行 ≈ 11 分钟流量，加上一轮其它请求仍远低于 30 次/分钟。
+# 自动重测供给的规则（不加用户参数，全部内部常数）
+AUTO_PROBE_IDLE = 30 * 60          # 这么久没卖出去，才值得怀疑"我是不是压根没挂出去"
+AUTO_PROBE_COOLDOWN = 60 * 60      # 同一个模型最多每小时自动重测一次（探针要临时抬价）
+AUTO_PROBE_PER_ROUND = 1           # 一轮最多自动测一个（限流 30 次/分钟，探针要 10 次上下）
+
 LEDGER_MAX_PAGES = 12
 LEDGER_MIN_PAGES = 2              # 至少翻两页：一页用来测流量密度，一页用来确认真的追上了
 
@@ -46,6 +51,7 @@ LEDGER_MIN_PAGES = 2              # 至少翻两页：一页用来测流量密�
 #     ② k = c(P1)_后 − c(P1)_前      我到达后，新的一档多了几家
 # 两条必须相等才采纳（对手同期也在动价时会对不上，那就丢弃重测）。
 PROBE_STEP_PP = 2.0               # 探针往"更贵"方向挪多少 pp（对手不会跟上来）
+PROBE_FREE_TRIES = 6              # 落点被别人占着时，最多再一格格往上让几次（0.1pp/次）
 PROBE_WAIT = 22.0                 # 探针每次轮询间隔（秒）
 PROBE_ROUNDS = 5                  # 探针最多轮询几次
 
@@ -351,6 +357,41 @@ class Engine:
                 "amount_by_model": ledger.amounts, "income_since": ledger.since,
                 "window_by_model": window_by_model, "window_sales": window_total,
                 "farm": window_total, "window": float(SALES_WINDOW), "now": now}
+
+    def auto_probe_candidates(self, rows: Sequence["ModelResult"],
+                              now: Optional[float] = None) -> List[str]:
+        """谁该被自动重测一次供给？返回 model_key 列表（最多 AUTO_PROBE_PER_ROUND 个）。
+
+        两种都算"该测"，而且**都要定期复查**：
+
+        * **判定没号**（我挂出了 0 家）—— 额度回来时必须能自动跟上，所以不看"多久没卖"，
+          只要过了冷却就重新量一次；
+        * **实测过期**（45 分钟）**且长时间没卖出去**（30 分钟）—— 数字可能已经不对了。
+
+        探针要临时抬 2pp（这几十秒接不到单），所以同一个模型 1 小时最多测一次。
+        """
+        now = time.time() if now is None else float(now)
+        store = Store(self.state)
+        zero: List[Tuple[float, str]] = []      # 没号的：优先级最高
+        stale: List[Tuple[float, str]] = []
+        for row in rows or []:
+            if row.model_enabled is False:                 # 停售中：不动
+                continue
+            if row.routable is not None and int(row.routable) <= 0:
+                continue            # 号池全抽干：探针也测不出来，等 pool 里出现可接单的号再说
+            if now - store.probe_last(row.model) < AUTO_PROBE_COOLDOWN:
+                continue                                   # 刚测过，等冷却
+            idle = float(row.last_sale_ago) if row.last_sale_ago is not None else 1e9
+            if int(row.my_units or 0) == 0 and row.my_units_source in (
+                    "measured", "no-book", "routable0"):
+                zero.append((idle, row.model))             # 没号：定期复查，等额度回来
+                continue
+            if (row.slot_stale or row.slot_method in ("", "uncalibrated")) \
+                    and idle >= AUTO_PROBE_IDLE:
+                stale.append((idle, row.model))
+        zero.sort(reverse=True)
+        stale.sort(reverse=True)
+        return [m for _, m in (zero + stale)[:AUTO_PROBE_PER_ROUND]]
 
     # -- 有哪些 upstream 是我真正有账号的 -----------------------------------
     def upstreams(self, cards: List[dict], pool: dict) -> Dict[str, dict]:
@@ -820,13 +861,32 @@ class Engine:
             room = p0 - lo
             if room < 0.3:
                 continue                    # 已经贴着平台最贵价，没法再往上探
+            # 落点：先按 step 往"更贵"（折扣更低）的方向挪 —— 这个方向对手不会跟上来；
+            # 然后**挪到簿里没人站的那个价位**再出价：新价位本来是空的，
+            # 簿里新冒出来的这几家就必然全是我的号（读数最干净，也不用赌别人不动）。
+            # 如果 2pp 正压着别人的档位，就一格格（0.1pp）继续往上让，直到这个价没人占。
             p1 = round(p0 - min(step, room), 1)
+            taken = set()
+            for pt in book:
+                try:
+                    taken.add(round(float(pt[0]), 8))
+                except (TypeError, ValueError, IndexError):
+                    continue
+            for _ in range(PROBE_FREE_TRIES):
+                if round(price_of(official, p1), 8) not in taken:
+                    break
+                if p1 - TICK_PP < lo:          # 再让就超过平台允许的最贵价了
+                    break
+                p1 = round(p1 - TICK_PP, 1)
+            ask1 = round(price_of(official, p1), 8)
             plan[mid] = {
                 "uuid": a.get("upstreamCatalogModelId"), "p0": p0, "p1": p1,
-                "ask0": ask0, "ask1": round(price_of(official, p1), 8),
-                "c00": sensing.count_at(book, ask0), "c10": sensing.count_at(book, round(price_of(official, p1), 8)),
+                "ask0": ask0, "ask1": ask1,
+                "c00": sensing.count_at(book, ask0),
+                "c10": sensing.count_at(book, ask1),
             }
-        report["planned"] = {m: {"from": g["p0"], "to": g["p1"]} for m, g in plan.items()}
+        report["planned"] = {m: {"from": g["p0"], "to": g["p1"], "free": g["c10"] == 0}
+                             for m, g in plan.items()}
         if not plan:
             report["error"] = "没有可探测的模型（ask=0 或已贴平台最贵价）"
             return report

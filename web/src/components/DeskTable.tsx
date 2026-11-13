@@ -25,6 +25,8 @@ interface Props {
   onClearHalt: (models: string[]) => Promise<void>
   onSetSell: (models: string[], enabled: boolean, minutes?: number) => Promise<void>
   sellJob?: Status["sell"]
+  /** 正在重测供给的模型（全局校准时是全部行一起亮） */
+  probing?: Set<string>
 }
 
 /** 每秒走一次的时钟（只在停售行里用，别让整张表跟着重渲染）。 */
@@ -100,7 +102,7 @@ function PauseCell({ r, onResume, busy }: { r: Row; onResume: () => void; busy: 
 }
 
 export function DeskTable(props: Props) {
-  const { snap, busy, dryRun, selected, modelCaps, sellJob } = props
+  const { snap, busy, dryRun, selected, modelCaps, sellJob, probing } = props
   const [q, setQ] = useState("")
   const [onlyChanges, setOnlyChanges] = useState(false)
   const [picked, setPicked] = useState<Set<string>>(new Set())
@@ -397,7 +399,8 @@ export function DeskTable(props: Props) {
                   onClick={() => props.onSelect(r)}
                   className={cn(
                     "group cursor-pointer border-b border-border/70 text-[12px] hover:bg-accent/50",
-                    isSel && "desk-row-selected"
+                    isSel && "desk-row-selected",
+                    probing?.has(r.model) && "bg-primary/[0.06]"
                   )}
                 >
                   <td className="desk-pin sticky left-0 z-10 px-1.5 py-[6px]" onClick={(e) => e.stopPropagation()}>
@@ -437,6 +440,15 @@ export function DeskTable(props: Props) {
                       )}
                       {r.trial && (
                         <span className="num text-[9px] text-warning" title={`正在验证：${r.trial}`}>试次</span>
+                      )}
+                      {probing?.has(r.model) && (
+                        <span
+                          className="flex items-center gap-1 rounded-sm border border-primary/60 bg-primary/10 px-1 text-[9px] brass"
+                          title="正在重测这一格「我挂出了几家」：临时抬到一个没人出价的价位，量完自动还原"
+                        >
+                          <Loader2 aria-hidden="true" className="h-2.5 w-2.5 animate-spin" />
+                          校准中
+                        </span>
                       )}
                     </div>
                   </td>

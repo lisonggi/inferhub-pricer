@@ -18,6 +18,15 @@ export interface Status {
   running?: boolean
   job?: "idle" | "running" | "done" | "error"
   failStreak?: number
+  /** 自动重测供给的后台任务（长时间没卖出去 / 判定没号的格子，定期重新量一次） */
+  probe?: {
+    state: "idle" | "running" | "done" | "error"
+    model: string | null
+    startedAt: number | null
+    finishedAt: number | null
+    result?: { k: number | null; agree: boolean } | null
+    error?: string | null
+  }
   /** 停售/恢复后台任务的进度（一键全部要发 N 次请求） */
   sell?: {
     state: "idle" | "running" | "done" | "error"

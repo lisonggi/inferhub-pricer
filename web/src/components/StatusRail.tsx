@@ -29,6 +29,8 @@ interface Props {
   onCalibrate: () => void
   /** 真的去市场读一遍，同时把我自己的挂单 / 账号 / 余额 / 收入重新拉一遍（不写价） */
   onRefresh: () => void
+  /** 正在校准（量价）：期间先别跑一轮 */
+  calibrating?: boolean
   /** 快照时间（秒级时间戳） */
   lastUpdate: number | null
   /** 每秒走一次的当前时间（用来显示"快照多旧"） */
@@ -176,6 +178,15 @@ export function StatusRail(props: Props) {
           {!!status?.failStreak && (
             <span className="text-destructive" title="连续失败轮数">连败 {status.failStreak}</span>
           )}
+          {status?.probe?.state === "running" && (
+            <span
+              className="flex items-center gap-1 brass"
+              title="长时间没卖出去（或判定没号）的格子，正在自动重测「我挂出了几家」：临时抬 2pp，量完自动还原"
+            >
+              <Loader2 aria-hidden="true" className="h-3 w-3 animate-spin" />
+              重测 {status.probe.model?.split("/").slice(-1)[0] ?? ""}
+            </span>
+          )}
           {status?.sell?.state === "running" && (
             <span className="flex items-center gap-1 brass">
               <Loader2 className="h-3 w-3 animate-spin" />
@@ -216,7 +227,7 @@ export function StatusRail(props: Props) {
             variant="outline"
             className="h-7 px-2 text-[11px]"
             onClick={props.onRefresh}
-            disabled={running}
+            disabled={running || props.calibrating}
             title="真的去市场读一遍（/market + /catalog + 各 upstream 的报价），同时把我的挂单、账号状态、余额与收入重新拉一遍 —— 全程不写任何价格"
           >
             {running ? (
@@ -230,7 +241,7 @@ export function StatusRail(props: Props) {
             size="sm"
             className="h-7 px-2 text-[11px]"
             onClick={props.onRun}
-            disabled={running}
+            disabled={running || props.calibrating}
             title={live ? "跑一轮并真实改价" : "跑一轮（演练模式下不改价）"}
           >
             {running ? (
@@ -256,10 +267,13 @@ export function StatusRail(props: Props) {
             variant="ghost"
             className="h-7 px-2 text-[11px]"
             onClick={props.onCalibrate}
-            disabled={running || !status?.hasKey}
-            title="把价格临时抬高 2pp 量一次「我在每个模型挂出了几家」，随后自动还原"
+            disabled={running || props.calibrating || !status?.hasKey}
+            title="量一次「我在每个模型挂出了几家」：临时抬到一个没人出价的价位，量完自动还原"
           >
-            校准
+            {props.calibrating ? (
+              <Loader2 aria-hidden="true" className="h-3 w-3 animate-spin" />
+            ) : null}
+            {props.calibrating ? "校准中" : "校准"}
           </Button>
           <Button
             size="sm"

@@ -4,7 +4,7 @@
  * 不弹窗 —— 看盘的时候要能一边看行、一边看理由。
  */
 import { useEffect, useState } from "react"
-import { Power, SlidersHorizontal } from "lucide-react"
+import { Loader2, Power, SlidersHorizontal } from "lucide-react"
 
 import { PriceRuler } from "@/components/PriceRuler"
 import { Button } from "@/components/ui/button"
@@ -22,6 +22,8 @@ interface Props {
   onClearCap: (models: string[]) => Promise<void>
   /** 重新实测这几个模型的"我挂出了几家"（会自动还原价格） */
   onRecalibrate: (models: string[]) => Promise<void>
+  /** 这一格正在被重测 */
+  probing?: boolean
 }
 
 function Field({ label, value, tone, title }: { label: string; value: React.ReactNode; tone?: string; title?: string }) {
@@ -94,6 +96,15 @@ export function Inspector(props: Props) {
             {row.slug} · {row.uuid || "—"}
           </div>
         </div>
+        {props.probing && (
+          <span
+            className="flex shrink-0 items-center gap-1 rounded-sm border border-primary/60 bg-primary/10 px-1.5 py-px text-[10px] brass"
+            title="正在重测这一格「我挂出了几家」：临时抬到没人出价的价位，量完自动还原"
+          >
+            <Loader2 aria-hidden="true" className="h-2.5 w-2.5 animate-spin" />
+            校准中
+          </span>
+        )}
         {off && (
           <span className="shrink-0 rounded-sm border border-destructive/50 bg-destructive/[0.12] px-1.5 py-px text-[10px] text-destructive">
             停售中
