@@ -46,6 +46,12 @@ export default function App() {
   const [theme, setTheme] = useState<Theme>(() => getTheme())
   const seqRef = useRef(0)
   const revRef = useRef(0)
+  // 每秒走一次：状态条上的"快照有多旧"要自己会动，否则看起来像没刷新
+  const [nowTs, setNowTs] = useState(() => Date.now())
+  useEffect(() => {
+    const t = setInterval(() => setNowTs(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [])
 
   // ---- 主题 ----
   useEffect(() => {
@@ -99,23 +105,6 @@ export default function App() {
       if (typeof sn.value.rev === "number") revRef.current = sn.value.rev
     }
   }, [])
-
-  /** 手动刷新：只把最新的状态与快照拉下来（不跑一轮、绝不改价） */
-  const [refreshing, setRefreshing] = useState(false)
-  const manualRefresh = useCallback(async () => {
-    setRefreshing(true)
-    try {
-      await refreshLive(true)
-      if (view === "book") await loadMarket(true)
-      toast.success("已拉取最新数据", {
-        description: `快照时间 ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`,
-      })
-    } catch (e) {
-      toast.error("刷新失败", { description: (e as Error).message })
-    } finally {
-      setRefreshing(false)
-    }
-  }, [refreshLive, loadMarket, view])
 
   const loadAll = useCallback(async () => {
     const [st, cf, sn, sc, lg] = await Promise.allSettled([
@@ -244,9 +233,13 @@ export default function App() {
   }, [running, refreshLive])
 
   const runCycle = useCallback(
-    async (opts: { live?: boolean } = {}) => {
+    async (opts: { live?: boolean; readOnly?: boolean } = {}) => {
       setBusy(true)
-      const t = toast.loading("正在跑一轮…", { description: "抓取市场报价并计算决策" })
+      const t = toast.loading(opts.readOnly ? "正在读市场…" : "正在跑一轮…", {
+        description: opts.readOnly
+          ? "读 /market、/catalog 和各 upstream 的报价，重新算一遍决策（不写价）"
+          : "抓取市场报价并计算决策",
+      })
       try {
         await api.run({ live: opts.live ?? !cfg?.dry_run })
         // 一轮可能十几秒到几十秒：轮询 job 状态，避免请求超时
@@ -275,25 +268,31 @@ export default function App() {
           })
           return
         }
+        const stamp = out.ts
+          ? new Date(out.ts * 1000).toLocaleTimeString("zh-CN", { hour12: false })
+          : new Date().toLocaleTimeString("zh-CN", { hour12: false })
         toast.success(
-          real
-            ? `检查 ${s?.examined} 个模型，改价 ${s?.changed} 个${s?.verified ? `，回读校验 ${s.verified} 个通过` : ""}`
-            : `演练完成：${s?.would_change} 个模型需要调整`,
+          opts.readOnly
+            ? `已读取市场：${s?.examined} 个模型，${s?.would_change ?? 0} 个要改价（没写）`
+            : real
+              ? `检查 ${s?.examined} 个模型，改价 ${s?.changed} 个${s?.verified ? `，回读校验 ${s.verified} 个通过` : ""}`
+              : `演练完成：${s?.would_change} 个模型需要调整`,
           {
             id: t,
-            description: `API 调用 ${s?.calls} 次 · 耗时 ${s?.duration}s${
+            description: `快照 ${stamp} · API 调用 ${s?.calls} 次 · 耗时 ${s?.duration}s${
               real ? "" : " · 未下发任何改动"
             }${s?.mismatch ? ` · ⚠ ${s.mismatch} 个回读不一致` : ""}`,
           }
         )
         await refreshLive(true)
+        void loadMarket(true)          // 顺手把全市场行情也拉新（后台刷，不等）
       } catch (e) {
         toast.error("运行失败", { description: (e as Error).message, id: t })
       } finally {
         setBusy(false)
       }
     },
-    [cfg, refreshLive]
+    [cfg, refreshLive, loadMarket]
   )
 
   const patch = useCallback((p: Partial<Config>) => {
@@ -496,15 +495,14 @@ export default function App() {
         view={view}
         onView={setView}
         onRun={() => void runCycle()}
-        onDryRun={() => void runCycle({ live: false })}
         onToggleAuto={(v) => void toggleAuto(v)}
         onMode={(live) => void toggleMode(live)}
         onTheme={setTheme}
         onAccounts={() => setAccountsOpen(true)}
         onCalibrate={() => void calibrate()}
-        onRefresh={() => void manualRefresh()}
-        refreshing={refreshing}
+        onReadMarket={() => void runCycle({ live: false, readOnly: true })}
         lastUpdate={snap?.ts ?? null}
+        nowAt={nowTs}
       />
 
       {/* 没有 key / 已连接：两条细带，不占地方 */}

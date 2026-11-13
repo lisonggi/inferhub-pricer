@@ -22,17 +22,17 @@ interface Props {
   view: View
   onView: (v: View) => void
   onRun: () => void
-  onDryRun: () => void
   onToggleAuto: (v: boolean) => void
   onMode: (live: boolean) => void
   onTheme: (t: Theme) => void
   onAccounts: () => void
   onCalibrate: () => void
-  /** 只拉最新状态与快照（不跑一轮、不改价） */
-  onRefresh: () => void
-  refreshing: boolean
+  /** 真的去市场读一遍（引擎只读路径：读行情、算决策、不写价） */
+  onReadMarket: () => void
   /** 快照时间（秒级时间戳） */
   lastUpdate: number | null
+  /** 每秒走一次的当前时间（用来显示"快照多旧"） */
+  nowAt: number
 }
 
 function pad(n: number) {
@@ -52,6 +52,15 @@ function Countdown({ at }: { at: number | null | undefined }) {
       {pad(Math.floor(left / 60))}:{pad(left % 60)}
     </span>
   )
+}
+
+/** "快照 12 秒前" —— 数据新不新，一眼就有答案。 */
+function ageText(ts: number, nowMs: number): string {
+  const age = Math.max(0, Math.round(nowMs / 1000 - ts))
+  if (age < 5) return "刚刚"
+  if (age < 60) return `${age} 秒前`
+  if (age < 3600) return `${Math.floor(age / 60)} 分 ${age % 60} 秒前`
+  return `${Math.floor(age / 3600)} 小时前`
 }
 
 function Counter({
@@ -140,8 +149,8 @@ export function StatusRail(props: Props) {
           <span className="text-muted-foreground">下一轮</span>
           <Countdown at={status?.nextRunAt} />
           {typeof props.lastUpdate === "number" && (
-            <span className="num text-[10px] text-muted-foreground" title="快照时间">
-              · {new Date(props.lastUpdate * 1000).toLocaleTimeString("zh-CN", { hour12: false })}
+            <span className="num text-[10px] text-muted-foreground" title="这份快照是什么时候算出来的">
+              · 快照 {ageText(props.lastUpdate, props.nowAt)}
             </span>
           )}
         </div>
@@ -205,23 +214,17 @@ export function StatusRail(props: Props) {
           <Button
             size="sm"
             variant="outline"
-            className="h-7 w-7 p-0"
-            onClick={props.onRefresh}
-            disabled={props.refreshing}
-            title="拉取最新数据（只刷新界面，不跑一轮、不改价）"
-            aria-label="刷新数据"
-          >
-            <RefreshCw aria-hidden="true" className={cn("h-3.5 w-3.5", props.refreshing && "animate-spin")} />
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
             className="h-7 px-2 text-[11px]"
-            onClick={props.onDryRun}
+            onClick={props.onReadMarket}
             disabled={running}
-            title="演练一轮：只算不改"
+            title="真的去市场读一遍：/market + /catalog + 各 upstream 报价，重新算一遍决策，但不写任何价格"
           >
-            演练
+            {running ? (
+              <Loader2 aria-hidden="true" className="h-3 w-3 animate-spin" />
+            ) : (
+              <RefreshCw aria-hidden="true" className="h-3 w-3" />
+            )}
+            读市场
           </Button>
           <Button
             size="sm"
