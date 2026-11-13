@@ -552,8 +552,11 @@ class TestConvergence(unittest.TestCase):
         base.update(kw)
         return base
 
-    def test_static_market_converges_to_floor(self):
-        """货多的市场：一路让价到最低价下方，然后停手。"""
+    def test_static_market_converges_to_main_price(self):
+        """货多的市场：跟到市场主力价就停手 —— 不往主力价下面破。
+
+        （以前会一路让到最低价下方：那是"领跌"，对手跟价后大家都更低、利润没了。）
+        """
         plat = SimPlatform([
             dict(slug="cc", upid="opus", official_in=5.0, official_out=25.0, my_pct=60.0,
                  comps_in=[(0.20, 30), (0.22, 12), (0.25, 5)], last_rate=0.5)])
@@ -563,7 +566,7 @@ class TestConvergence(unittest.TestCase):
             plat.step(c, state)
         m = plat.models[0]
         mine = ask_of(m["official_in"], m["my_pct"])
-        self.assertLess(mine, min(price_of_unit(x) for x in m["comps_in"]))
+        self.assertAlmostEqual(mine, min(price_of_unit(x) for x in m["comps_in"]), places=6)
         self.assertEqual([w for w in plat.write_log if w[0] >= plat.round - 3], [],
                          f"收敛后仍在改价: {plat.write_log[-5:]}")
 
@@ -580,8 +583,8 @@ class TestConvergence(unittest.TestCase):
         self.assertAlmostEqual(ask_of(m["official_in"], m["my_pct"]), 0.20, places=6)
         self.assertEqual([w for w in plat.write_log if w[0] >= plat.round - 3], [])
 
-    def test_rival_much_more_undercuts_then_stops(self):
-        """对手 60 家、我 1 家 -> 对手明显更多 -> 让一格抢单，然后停手。"""
+    def test_rival_much_more_matches_then_stops(self):
+        """对手 60 家、我 1 家 -> 跟到同价就停手，不压价（压了对手会跟）。"""
         plat = SimPlatform([
             dict(slug="cc", upid="opus", official_in=5.0, official_out=25.0, my_pct=60.0,
                  comps_in=[(0.20, 60)], last_rate=0.5)])
@@ -590,7 +593,7 @@ class TestConvergence(unittest.TestCase):
         for _ in range(12):
             plat.step(c, state)
         m = plat.models[0]
-        self.assertLess(ask_of(m["official_in"], m["my_pct"]), 0.20)
+        self.assertAlmostEqual(ask_of(m["official_in"], m["my_pct"]), 0.20, places=6)
         self.assertEqual([w for w in plat.write_log if w[0] >= plat.round - 3], [])
 
     def test_raises_when_cheapest_and_stops(self):
@@ -737,17 +740,18 @@ class TestSupply(unittest.TestCase):
         self.assertEqual(report.rows[0].my_units_source, "no-book")
 
         # 额度回来了：平台重新把我的 3.0 挂进簿里（撮合簿出现我这一档）
-        hub.cards_data = [card([[3.0, 513], [4.0, 5]])]
-        hub.asks_data = asks(rows=[row(pct=70.0)])          # 我 3.0，正好在簿里
+        # 主力价在 $3.2（513 家），我挂在 $3.0 -> 我比主力便宜，该抬价
+        hub.cards_data = [card([[3.0, 5], [3.2, 513]])]
+        hub.asks_data = asks(rows=[row(pct=70.0)])
         hub.writes.clear()
         report = ih.Engine(hub, cfg(), state, LOG).run(live=True)
         r = report.rows[0]
         self.assertNotEqual(r.my_units_source, "no-book")
         self.assertGreater(r.my_units, 0)
         self.assertEqual(r.unlisted_rounds, 0)
-        self.assertEqual(r.action, "set")                   # 对手 513 > 我 41 -> 让一格
+        self.assertEqual(r.action, "set")                   # 我比主力价便宜 -> 抬到主力价下面
         self.assertTrue(hub.writes)                         # 恢复改价
-        self.assertGreater(hub.writes[-1][2], 70.0)         # 更便宜的方向
+        self.assertLess(hub.writes[-1][2], 70.0)            # 更贵的方向（涨价）
 
     def test_unlisted_needs_two_rounds(self):
         """只差一轮不下结论：改价后公开目录会滞后，先等一轮再判。"""

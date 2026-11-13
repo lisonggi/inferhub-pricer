@@ -48,6 +48,7 @@ from .price import (PCT_MAX, PCT_MIN, close_price, fmt, next_cheaper_pct, pct_of
                     price_of, snap_down, snap_up)
 
 TICK = 0.1                       # 平台价格网格（百分点）
+FOLLOW_TIGHT = 0.5               # 对手跟价倾向 >= 这个值 -> 破价没用（我降一格它跟一格）
 DUMP_OUTLIER_RATIO = 4.0         # 最低价比次低便宜超过这么多倍 -> 判定为僵尸挂单
 MAD_SIGMA = 5.0                  # 中位数 ± 这个倍数的稳健标准差以外 -> 离群
 
@@ -62,6 +63,7 @@ class Reason(str, Enum):
     HOLD_NO_SUPPLY = "hold_no_supply"
     PARK_NO_SUPPLY = "park_no_supply"
     ROLLBACK_INEFFECTIVE = "rollback_ineffective"
+    RECOVER_PRICE = "recover_price"     # 抢单无效 -> 恢复到合理价格
     HOLD_LEARNING = "hold_learning"
     # 主动动作
     RAISE_SUPPLY_TIGHT = "raise_supply_tight"
@@ -75,6 +77,8 @@ class Reason(str, Enum):
     HOLD_NO_CHANGE = "hold_no_change"
     HOLD_AT_THRESHOLD = "hold_at_threshold"
     HOLD_COOLDOWN = "hold_cooldown"
+    HOLD_TIER_TIE = "hold_tier_tie"    # 和主力价同价：守价，不主动破价
+    CUT_TRIAL = "cut_trial"            # 真的卖不动：往下一格试一次（带验证）
     # 安全层停手：三种情况分开，用户一看就懂
     HOLD_HALTED = "hold_halted"        # 连续同方向改价太多次 -> 熔断休息
     HOLD_BUDGET = "hold_budget"        # 今天的让价额度用完了
@@ -92,6 +96,7 @@ REASON_TEXT = {
     Reason.HOLD_NO_SUPPLY: "我这个模型没有可卖的号，先不动",
     Reason.PARK_NO_SUPPLY: "没挂出去，先把价格停到最低价下面一格",
     Reason.ROLLBACK_INEFFECTIVE: "上次降价没换来成交，撤回一格",
+    Reason.RECOVER_PRICE: "前几轮抢单没用、对手还在跟：恢复到之前能卖动的价格",
     Reason.HOLD_LEARNING: "上次动价没有效果，先观察一会儿",
     # 主动动作
     Reason.RAISE_SUPPLY_TIGHT: "货快卖光了，往贵里调",
@@ -99,6 +104,8 @@ REASON_TEXT = {
     Reason.REVERT_RAISE: "涨价后成交掉太多，撤回原价",
     Reason.HOLD_PRICE_WAR: "和对手同价，但我的号不比对手少，不动",
     Reason.UNDERCUT: "同一价档里对手比我多，便宜一格抢单",
+    Reason.HOLD_TIER_TIE: "我和市场主力同价：守价，不主动往下破（破了对手立刻跟）",
+    Reason.CUT_TRIAL: "市场有成交而我没卖动：往下一格试一次，没量就退回",
     Reason.MATCH: "我比市场贵，跟到最低价",
     Reason.RAISE: "我最便宜，涨到仍然最便宜",
     # 不动
@@ -220,8 +227,17 @@ def decide(facts, est, p: dict) -> Decision:
     # ---- 5) 抬价后成交掉了 -> 撤回（lose-reverse）-----------------------
     if est is not None and est.revert_to is not None and my_pct is not None:
         return _emit(base, est.revert_to, bounds, Reason.REVERT_RAISE,
-                     _join(note_head, f"上次抬价后成交掉了 -> 撤回 {fmt(est.revert_to, 1)}%，"
-                                      f"这一档先不再抬"))
+                     _join(note_head, f"抬上去卖不动（对手没跟着涨上来）-> "
+                                      f"同步到市场价 {fmt(est.revert_to, 1)}%，先不再抬"))
+
+    # ---- 4.5) 抢单无效 -> 恢复合理价格 ---------------------------------
+    # 用户："前几轮抢单无效，对手持续跟价，恢复合理价格"。
+    # 只回撤一格等于永远卡在被对手打下来的价位上；这里直接回到"战前能卖动的价"。
+    if (est is not None and est.recover_to is not None and my_pct is not None
+            and my_pct > est.recover_to + 1e-9):
+        return _emit(base, est.recover_to, bounds, Reason.RECOVER_PRICE,
+                     _join(note_head, f"前几轮往下抢单没换来量（对手跟着降）-> "
+                                      f"恢复到之前能卖动的 {fmt(est.recover_to, 1)}%"))
 
     # ---- 6) 回撤：上次降价没换来量 --------------------------------------
     if est is not None and est.rollback and my_price < ref * (1 - 1e-9) \
@@ -244,29 +260,46 @@ def decide(facts, est, p: dict) -> Decision:
                                       "供不应求，涨价不会少卖"))
 
     # ---- 8) 定位：我在市场主力价的哪一边 --------------------------------
+    # 铁律「不领跌」（用户实测：我一降价，市场主力立刻同步跟下来）：
+    # 同价档里对手 1100~1300 个号、我只有 50~76 个。我压一格换来的优先权，对手
+    # 一分钟内就跟上了 —— 订单没多一笔，毛利永久少 0.1pp，而且每轮往下滑，12 轮后
+    # 触发停手。这种"我降他也降"的局里，唯一有效的动作是守价：
+    # 让"跟着我降"变成一个没有收益的动作，它自然就不跟了（价格匹配承诺，Salop 1986）。
+    starving = _starving(facts)
+
     if my_price > ref * (1 + 1e-9):
-        # 我比市场主力贵：再贵就一单没有，必须跟下来
-        if (facts.ref_units or 0) > (facts.my_units or 0):
-            return _emit(base, cheapest_pct, bounds, Reason.UNDERCUT,
-                         _join(note_head, f"我比市场主力价 {fmt(ref)} 贵，且对手比我多："
-                                          f"压到主力价下方一格"))
+        # 我比市场主力贵：这是"跟着市场走"，不是领跌 —— 可以跟，但只跟到主力价为止
         return _emit(base, ref_pct, bounds, Reason.MATCH,
-                     _join(note_head, f"我比市场主力价 {fmt(ref)} 贵：跟到主力价，不再更低"))
+                     _join(note_head, f"我比市场主力价 {fmt(ref)} 贵：跟到主力价就停"
+                                      f"（不往主力价下面破 —— 破了对手也会跟，白让利润）"))
 
     if close_price(my_price, ref):
-        # 我正踩在市场主力价上
+        # 我正踩在市场主力价上：默认守价
         if facts.dominant:
             return replace(base, action=HOLD, reason=Reason.HOLD_PRICE_WAR,
                            note=_join(note_head,
                                       f"我已经在市场主力价，且我的号不少于同价对手"
                                       f"（{facts.my_units} vs {facts.rivals_same_price}）："
                                       f"同价不动 —— 我不发起价格战"))
+        if not starving:
+            return replace(base, action=HOLD, reason=Reason.HOLD_TIER_TIE,
+                           note=_join(note_head,
+                                      f"我和市场主力同价（这一档 {facts.ref_units} 家），"
+                                      f"最近也一直在成交（{facts.my_sales} 笔）：守价不动 —— "
+                                      f"往下破一格对手立刻同步跟，只白让 0.1pp 利润"))
         if est is not None and est.banned():
             return replace(base, action=HOLD, reason=Reason.HOLD_LEARNING,
-                           note=_join(note_head, "上次降价没换来量，本额度周期内先不再降"))
-        return _emit(base, cheapest_pct, bounds, Reason.UNDERCUT,
-                     _join(note_head, f"我在市场主力价这一档，但同价对手比我多"
-                                      f"（{facts.ref_units} vs {facts.my_units}）：压一格"))
+                           note=_join(note_head, "上次往下试没换来量，本额度周期内不再试"))
+        if est is not None and est.follow is not None and float(est.follow) >= FOLLOW_TIGHT:
+            return replace(base, action=HOLD, reason=Reason.HOLD_TIER_TIE,
+                           note=_join(note_head,
+                                      f"市场有成交而我没卖动，但对手跟价倾向很高"
+                                      f"（{float(est.follow):.0%}）：破了也会立刻被跟上，"
+                                      f"先守住主力价"))
+        return _emit(base, cheapest_pct, bounds, Reason.CUT_TRIAL,
+                     _join(note_head, "市场有成交而我一笔没有（真的卖不动）："
+                                      "往主力价下面试一格，观察窗内没量就自动退回，"
+                                      "并且一段时间内不再试"))
 
     # ---- 9) 我比市场主力价便宜 -> 抬到"仍然便宜"的最高价 -----------------
     below_abs_floor = (my_pct is not None and bounds.abs_floor_pct is not None
@@ -353,6 +386,20 @@ def _emit(base: Decision, target_pct: float, bounds: Bounds,
 # ---------------------------------------------------------------------------
 # 判定辅助
 # ---------------------------------------------------------------------------
+def _starving(facts) -> bool:
+    """真的卖不动吗？= 市场这一窗口有成交，而我一笔都没有。
+
+    两个数都是平台给的（`avgPriceRequests` / 我的成交流水），不需要新参数：
+      · 我自己有成交     -> 不算卖不动（卖得动就别降价）
+      · 市场本来也没成交 -> 不算卖不动（是没人买，不是没轮到我）
+    """
+    if (facts.my_sales or 0) > 0:
+        return False
+    if facts.market_volume is None or int(facts.market_volume) <= 0:
+        return False
+    return True
+
+
 def _suspicion(facts, p: dict, floor: float) -> str:
     """最低价是不是砸价/离群？是就返回人话说明，否返回空串。
 

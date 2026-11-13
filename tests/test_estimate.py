@@ -120,13 +120,25 @@ class TestTrial(unittest.TestCase):
         raised = start_trial(est, make_facts(my_pct=80.5), 79.0, now=T0 + 600)
         self.assertEqual(raised.trial["dir"], "raise")
 
-    def test_failed_raise_reverts(self):
-        """涨价后成交掉太多 -> 撤回原价。"""
-        est = start_trial(self.pre(), make_facts(my_pct=80.5), 79.0, now=T0 + 600)
+    def test_failed_raise_syncs_to_market_price(self):
+        """涨价后成交掉太多（对手没跟着涨上来）-> 同步到市场价，不是回到更低的价。
+
+        用户："恢复合理价格无效，对手没有恢复，同步到对手价格"。
+        """
+        facts0 = make_facts(my_pct=80.5, book=((2.0, 50),))      # 市场主力价 pctOff 80
+        est = start_trial(self.pre(), facts0, 79.0, now=T0 + 600)
         later = T0 + 600 + TRIAL_WINDOW + 60
-        est = update(est, make_facts(my_pct=79.0), new_sales=0, now=later)
-        self.assertAlmostEqual(est.revert_to or 0, 80.5, places=6)
+        est = update(est, make_facts(my_pct=79.0, book=((2.0, 50),)),
+                     new_sales=0, now=later)
+        self.assertAlmostEqual(est.revert_to or 0, 80.0, places=6)   # 80 = 市场主力价
         self.assertIsNone(est.trial)
+
+    def test_failed_raise_without_market_falls_back_to_old_price(self):
+        """没有对手价可参照时，退回抬价前的价（保守方向）。"""
+        est = start_trial(self.pre(), make_facts(my_pct=80.5, book=()), 79.0, now=T0 + 600)
+        later = T0 + 600 + TRIAL_WINDOW + 60
+        est = update(est, make_facts(my_pct=79.0, book=()), new_sales=0, now=later)
+        self.assertAlmostEqual(est.revert_to or 0, 80.5, places=6)
 
     def test_raise_that_keeps_sales_stays(self):
         est = start_trial(self.pre(), make_facts(my_pct=80.5), 79.0, now=T0 + 600)
@@ -139,6 +151,29 @@ class TestTrial(unittest.TestCase):
         est = start_trial(self.pre(), make_facts(my_pct=80.5), 81.0, now=T0 + 600)
         self.assertTrue(est.trial_pending(T0 + 600 + TRIAL_WINDOW - 10))
         self.assertFalse(est.trial_pending(T0 + 600 + TRIAL_WINDOW + 10))
+
+    def test_failed_cut_recovers_the_pre_war_price(self):
+        """抢单无效 -> 恢复到"战前能卖动的价格"，不是只回撤一格。"""
+        facts0 = make_facts(my_pct=94.0, book=((0.6, 500),))     # 战前：我在 94%
+        est = start_trial(self.pre(my_pct=94.0), facts0, 96.0, now=T0 + 600)  # 往下试两格
+        self.assertAlmostEqual(est.anchor_pct or 0, 94.0, places=6)
+        later = T0 + 600 + TRIAL_WINDOW + 60
+        est = update(est, make_facts(my_pct=96.0, book=((0.6, 500),)),
+                     new_sales=0, now=later)
+        self.assertTrue(est.rollback)
+        self.assertAlmostEqual(est.recover_to or 0, 94.0, places=6)
+        self.assertGreater(est.ban_until, later)
+
+    def test_effective_cut_moves_the_anchor_down(self):
+        """这一格真换来了量 -> 它成为新的合理价格。"""
+        facts0 = make_facts(my_pct=94.0, book=((0.6, 500),), market_volume=100)
+        est = start_trial(self.pre(my_pct=94.0), facts0, 94.5, now=T0 + 600)
+        later = T0 + 600 + TRIAL_WINDOW + 60
+        est = update(est, make_facts(my_pct=94.5, book=((0.6, 500),)),
+                     new_sales=200, now=later)
+        self.assertFalse(est.rollback)
+        self.assertAlmostEqual(est.anchor_pct or 0, 94.5, places=6)
+        self.assertIsNone(est.recover_to)
 
     def test_no_extra_sales_means_rollback(self):
         """降价后成交没变多 -> 判定无效，回撤并锁一个周期。"""

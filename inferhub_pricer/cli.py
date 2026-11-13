@@ -39,18 +39,20 @@ def selftest() -> int:
     OFF = 10.0                     # 官方 input 价 $10/Mtok
 
     def facts(my_pct=80.0, book=((2.0, 30),), slot=None, routable=None,
-              not_priced=False, drained=None, remaining=None, official=OFF):
+              not_priced=False, drained=None, remaining=None, official=OFF,
+              market_volume=None, sales=None):
         """造一个 ModelFacts：book = [(价位, 该档卖家数)]，slot = 实测我几家。"""
         ask = None if not_priced else (price_of(official, my_pct) if my_pct is not None else None)
         row = {"officialInputPerMtok": str(official),
                "pctOff": None if my_pct is None else str(my_pct),
                "askInputPerMtok": "0" if not_priced else (str(ask) if ask else "0"),
+               "avgPriceRequests": market_volume,
                "enabled": True, "enabledProviderCount": 10, "planBlockedProviderCount": 0}
         card = {"pricePointsIn": [[p, c] for p, c in book]}
         slot_rec = None if slot is None else {"k": slot, "ts": time.time(), "method": "probe"}
         return sensing.build(row, card, {}, "cc/demo", routable=routable,
                              drained_ratio=drained, remaining_pct=remaining,
-                             slot_rec=slot_rec)
+                             sales=sales, slot_rec=slot_rec)
 
     def p(**kw) -> dict:
         return resolve(kw, "cc/demo")
@@ -65,15 +67,19 @@ def selftest() -> int:
         # ---- 我比市场贵：对手少就跟价，对手多就压一格 ---------------------
         ("对手少->跟到最低价", facts(my_pct=75.0, book=((2.0, 5),), slot=25),
          P0, SET, Reason.MATCH, 80.0),
-        ("对手多->压一格", facts(my_pct=75.0, book=((2.0, 30),), slot=2),
-         P0, SET, Reason.UNDERCUT, 80.1),
+        ("对手多->跟平不破价", facts(my_pct=75.0, book=((2.0, 30),), slot=2),
+         P0, SET, Reason.MATCH, 80.0),
         # ---- 我在最低价：我是主导供给就同价不动（不发动价格战）-----------
         ("我 71 家 vs 对手 4 家->同价不动",
          facts(my_pct=80.0, book=((2.0, 75), (3.0, 5)), slot=71),
          P0, HOLD, Reason.HOLD_PRICE_WAR, None),
-        ("我 2 家 vs 对手 30 家->压一格",
-         facts(my_pct=80.0, book=((2.0, 32),), slot=2),
-         P0, SET, Reason.UNDERCUT, 80.1),
+        ("同价且在成交->守价（不领跌）",
+         facts(my_pct=80.0, book=((2.0, 32),), slot=2,
+               market_volume=800, sales={"window_by_model": {"cc/demo": 6}}),
+         P0, HOLD, Reason.HOLD_TIER_TIE, None),
+        ("卖不动->试一格", facts(my_pct=80.0, book=((2.0, 32),), slot=2,
+                          market_volume=800, sales={"window_by_model": {"cc/demo": 0}}),
+         P0, SET, Reason.CUT_TRIAL, 80.1),
         # ---- 我已经最便宜：必须涨价（哪怕一格）---------------------------
         ("已最便宜->涨价", facts(my_pct=85.0, book=((2.0, 10), (3.0, 3)), slot=5),
          P0, SET, Reason.RAISE_MARKET, 80.1),
@@ -86,7 +92,7 @@ def selftest() -> int:
         ("恶意砸价->不跟", facts(my_pct=60.0, book=((0.2, 3),), slot=1),
          p(suspicious_price_pct_of_official=3.0), HOLD, Reason.HOLD_SUSPICIOUS_FLOOR, None),
         ("零星僵尸挂单->忽略它", facts(my_pct=60.0, book=((0.05, 2), (2.0, 10)), slot=1),
-         P0, SET, Reason.UNDERCUT, 80.1),
+         P0, SET, Reason.MATCH, 80.0),
         ("有分量的崩盘->不跟", facts(my_pct=60.0, book=((0.02, 900),), slot=1),
          p(suspicious_price_pct_of_official=3.0), HOLD, Reason.HOLD_SUSPICIOUS_FLOOR, None),
         # ---- 保护：我这个模型没货 -> 只停车，不追价 -----------------------
@@ -104,7 +110,7 @@ def selftest() -> int:
          P0, HOLD, Reason.HOLD_AT_THRESHOLD, None),
         ("单模型最高出价=99.9 就能让", facts(my_pct=98.0, book=((0.15, 300),), slot=1),
          resolve({"model_max_pct_off": {"cc/demo": 99.9}}, "cc/demo"),
-         SET, Reason.UNDERCUT, 98.6),
+         SET, Reason.MATCH, 98.5),
         ("散户压着->抬到主力价", facts(official=0.66, my_pct=97.2, slot=73,
                                 book=((0.01848, 76), (0.02376, 3), (0.033, 1),
                                       (0.03762, 178), (0.04092, 27), (0.0429, 1180))),

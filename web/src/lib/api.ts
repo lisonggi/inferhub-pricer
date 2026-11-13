@@ -166,6 +166,9 @@ export const REASON_LABEL: Record<string, string> = {
   raise_supply_tight: "产能吃满 · 涨价",
   hold_price_war: "我号不比他少 · 同价不动",
   undercut: "对手更多 · 压一格",
+  hold_tier_tie: "和市场主力同价 · 守价不动",
+  recover_price: "抢单没用 · 恢复到合理价格",
+  cut_trial: "卖不动 · 试一格（没量就退回）",
   match: "跟到市场最低价",
   raise: "我最便宜 · 涨到仍最便宜",
   raise_market: "只被零星挂单压着 · 抬到市场主力价",
@@ -205,10 +208,12 @@ export function reasonTone(
   if (reason === "hold_price_war") return "success"
   if (reason === "raise_supply_tight" || reason === "raise" ||
       reason === "raise_market") return "success"
-  if (reason === "revert_raise") return "warning"
+  if (reason === "revert_raise" || reason === "recover_price") return "warning"
   if (reason === "hold_cooldown" ||
       reason === "hold_no_supply" || reason === "hold_learning" ||
       reason === "park_no_supply") return "warning"
+  if (reason === "hold_tier_tie") return "warning"
+  if (reason === "cut_trial") return "warning"
   if (reason === "undercut" || reason === "match") return "default"
   if (reason === "match_rival_balanced" || reason === "enter_market_match_floor") return "success"
   return "secondary"

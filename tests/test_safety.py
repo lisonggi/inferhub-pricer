@@ -29,8 +29,10 @@ def P(**kw) -> dict:
 
 
 def cut(**kw):
-    """造一个"往下让价"的决策：我在 $2.00，市场最低 $1.60。"""
-    facts = make_facts(my_pct=80.0, book=((1.6, 300),), slot=10, **kw)
+    """造一个"往下让价"的决策：市场有成交而我卖不动 -> 往主力价下面试一格。"""
+    kw.setdefault("market_volume", 800)
+    kw.setdefault("sales", {"window_by_model": {"cc/m1": 0}})
+    facts = make_facts(my_pct=84.0, book=((1.6, 300),), slot=10, **kw)
     d = decide(facts, make_est(facts.model), P(max_pct_off=99.9))
     assert d.action == SET, d
     return d

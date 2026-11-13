@@ -46,10 +46,14 @@ class TestPositioning(unittest.TestCase):
         self.assertEqual((d.action, d.reason), (SET, Reason.MATCH))
         self.assertAlmostEqual(d.target_pct_off, 80.0, places=6)      # $2.00
 
-    def test_costlier_with_many_rivals_undercuts_one_tick(self):
+    def test_costlier_with_many_rivals_matches_without_breaking(self):
+        """我比主力贵、对手很多 -> 跟到主力价就停，**不往下面破**。
+
+        多压一格只会在对手跟价后变成"大家都便宜 0.1"，订单没多、利润永久少。
+        """
         d = run(make_facts(my_pct=75.0, book=((2.0, 30),), slot=2))
-        self.assertEqual((d.action, d.reason), (SET, Reason.UNDERCUT))
-        self.assertAlmostEqual(d.target_pct_off, 80.1, places=6)      # $1.99，只压一格
+        self.assertEqual((d.action, d.reason), (SET, Reason.MATCH))
+        self.assertAlmostEqual(d.target_pct_off, 80.0, places=6)      # $2.00，跟平不破价
 
     def test_at_floor_and_dominant_does_not_start_a_price_war(self):
         """关键用例：我 71 家 vs 对手 4 家、已经同价 -> 同价不动。
@@ -61,11 +65,31 @@ class TestPositioning(unittest.TestCase):
         self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_PRICE_WAR))
         self.assertIsNone(d.target_pct_off)                            # 一格都不让
 
-    def test_at_floor_and_outnumbered_undercuts(self):
-        """我 2 家 vs 对手 30 家 -> 抢不过，只能靠价，压一格。"""
-        d = run(make_facts(my_pct=80.0, book=((2.0, 32),), slot=2))
-        self.assertEqual((d.action, d.reason), (SET, Reason.UNDERCUT))
+    def test_at_tie_and_outnumbered_holds_price(self):
+        """我 2 家 vs 对手 30 家、而且在成交 -> 守价，不主动破价。
+
+        用户实测：我每压一格，对手立刻同步跟一格，价格越来越低、利润没了。
+        这种局里唯一有效的动作是守住同价，让"跟着我降"变成没有收益的动作。
+        """
+        d = run(make_facts(my_pct=80.0, book=((2.0, 32),), slot=2,
+                           market_volume=800, sales={"window_by_model": {"cc/m1": 6}}))
+        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_TIER_TIE))
+        self.assertIsNone(d.target_pct_off)
+
+    def test_starving_at_tie_tries_exactly_one_tick(self):
+        """市场有成交、我一笔没有（真的卖不动）-> 允许试一格，但只一格。"""
+        d = run(make_facts(my_pct=80.0, book=((2.0, 32),), slot=2,
+                           market_volume=800, sales={"window_by_model": {"cc/m1": 0}}))
+        self.assertEqual((d.action, d.reason), (SET, Reason.CUT_TRIAL))
         self.assertAlmostEqual(d.target_pct_off, 80.1, places=6)
+
+    def test_starving_but_rivals_follow_tight_holds_instead(self):
+        """卖不动、但对手跟价倾向很高（我降他就降）-> 试也没用，守住。"""
+        est = make_est(follow=0.8)
+        d = run(make_facts(my_pct=80.0, book=((2.0, 32),), slot=2,
+                           market_volume=800, sales={"window_by_model": {"cc/m1": 0}}),
+                est=est)
+        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_TIER_TIE))
 
     def test_cheapest_must_raise_to_still_cheapest(self):
         """我最便宜 -> 涨到"仍然最便宜"的最高价（这是纯利润）。"""
@@ -112,7 +136,7 @@ class TestProtections(unittest.TestCase):
         """零星僵尸挂单（2 家）不算市场：不去跟它，直接按主力价定价。"""
         d = run(make_facts(my_pct=60.0, book=((0.05, 2), (2.0, 10)), slot=1))
         self.assertGreater(d.target_price or 0, 0.05 * 10)     # 目标价远高于那个僵尸价
-        self.assertEqual(d.reason, Reason.UNDERCUT)            # 跟的是主力价那一档
+        self.assertEqual(d.reason, Reason.MATCH)               # 跟的是主力价那一档
 
     def test_fat_dump_is_still_not_followed(self):
         """有分量的崩盘（几百家一起砸到离谱价）才叫砸价，这种不跟。"""
@@ -175,9 +199,11 @@ class TestLearning(unittest.TestCase):
         self.assertAlmostEqual(d.target_pct_off, 80.4, places=6)        # 涨回一格
 
     def test_banned_model_does_not_cut_again(self):
-        """同价档里我不占优，但上次降价无效 -> 这次先不降（HOLD_LEARNING）。"""
+        """卖不动、但上次往下试无效 -> 这次不再试（HOLD_LEARNING）。"""
         est = make_est(ban_until=1e12)
-        d = run(make_facts(my_pct=80.0, book=((2.0, 32),), slot=2), est=est)
+        d = run(make_facts(my_pct=80.0, book=((2.0, 32),), slot=2,
+                           market_volume=800, sales={"window_by_model": {"cc/m1": 0}}),
+                est=est)
         self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_LEARNING))
 
     def test_revert_after_failed_raise(self):
@@ -193,6 +219,26 @@ class TestLearning(unittest.TestCase):
         est = make_est(ban_until=1e12)
         d = run(make_facts(my_pct=85.0, book=((2.0, 10),), slot=5), est=est)
         self.assertEqual((d.action, d.reason), (SET, Reason.RAISE_MARKET))
+
+
+class TestRecover(unittest.TestCase):
+    """抢单无效 -> 恢复合理价格（用户："对手持续跟价，恢复合理价格"）。"""
+
+    def test_recovers_to_the_pre_war_price(self):
+        est = make_est(anchor_pct=94.0, recover_to=94.0, rollback=True)
+        d = run(make_facts(my_pct=96.0, book=((0.6, 500),), slot=70), est=est)
+        self.assertEqual((d.action, d.reason), (SET, Reason.RECOVER_PRICE))
+        self.assertAlmostEqual(d.target_pct_off, 94.0, places=6)   # 回到战前那个价
+        self.assertLess(d.target_pct_off, 96.0)                    # 确实是涨价
+
+    def test_recover_respects_my_cap(self):
+        """恢复也会被自己的最高出价管住（最多只能抬到上限那个位置）。"""
+        est = make_est(anchor_pct=97.0, recover_to=97.0)
+        d = run(make_facts(my_pct=98.0, book=((0.15, 500),), slot=70),
+                P(max_pct_off=96.0), est=est)
+        self.assertEqual(d.action, "set")
+        self.assertAlmostEqual(d.target_pct_off, 96.0, places=6)
+        self.assertTrue(d.capped)
 
 
 class TestBounds(unittest.TestCase):
@@ -272,7 +318,7 @@ class TestInvariants(unittest.TestCase):
             if slot == 0:                                                     # 没货只停车
                 self.assertEqual(d.reason, Reason.PARK_NO_SUPPLY)
                 self.assertTrue(bounded or d.target_price < floor + 1e-12)
-            if d.reason in (Reason.UNDERCUT, Reason.PARK_NO_SUPPLY):
+            if d.reason in (Reason.UNDERCUT, Reason.CUT_TRIAL, Reason.PARK_NO_SUPPLY):
                 self.assertTrue(bounded or d.target_price < floor + 1e-12)    # 让价必须真便宜
             if d.reason is Reason.RAISE_MARKET:
                 self.assertTrue(bounded or d.target_price < floor + 1e-12)    # 涨价也必须最便宜

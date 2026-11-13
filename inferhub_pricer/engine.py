@@ -572,7 +572,9 @@ class Engine:
         if d.reason is Reason.ROLLBACK_INEFFECTIVE:
             est.rollback = False          # 已经回撤，别每轮都重复回撤
         if d.reason is Reason.REVERT_RAISE:
-            est.revert_to = None          # 已经撤回原价，别每轮都重复撤
+            est.revert_to = None          # 已经同步到市场价，别每轮都重复
+        if d.reason is Reason.RECOVER_PRICE:
+            est.recover_to = None         # 已经恢复合理价格，别每轮都重复
 
         d.reason_text = control.text_for(d.reason)
 

@@ -32,6 +32,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Dict, Optional
 
+from .price import pct_of as _pct_of
+
+
 # ---- 内部常数（算法参数，不是用户设置；用户不需要也不能调）-----------------
 BUCKET_ALPHA = 0.35          # 分桶 EWMA 的折扣：约等于"最近 3 次观测为主"
 MODEL_ALPHA = 0.40           # 模型整体成交速率的 EWMA 折扣
@@ -77,7 +80,9 @@ class ModelEstimate:
     cum: float = 0.0                          # 我累计成交笔数（单调递增，试次评估用）
     trial: Optional[dict] = None              # 正在观察的那次改价（降价/涨价都记）
     rollback: bool = False                    # 这次降价被判定"没换来量" -> 该回撤
-    revert_to: Optional[float] = None         # 涨价后成交掉了 -> 撤回这个折扣
+    anchor_pct: Optional[float] = None        # 价格战前的"合理价格"（真能卖动的折扣）
+    recover_to: Optional[float] = None        # 抢单无效 -> 恢复到合理价格（这个折扣）
+    revert_to: Optional[float] = None         # 涨价后成交掉了 -> 同步到市场价（这个折扣）
     raise_ban_until: float = 0.0              # 在这之前不再抬价（抬价失败后的冷却）
     ban_until: float = 0.0                    # 在这之前不再主动降价
     # Page-Hinkley 状态
@@ -134,6 +139,7 @@ class ModelEstimate:
             "buckets": self.buckets, "rate": self.rate, "rate_prev": self.rate_prev,
             "share": self.share, "util": self.util, "follow": self.follow,
             "cum": self.cum, "trial": self.trial, "rollback": self.rollback,
+            "anchor_pct": self.anchor_pct, "recover_to": self.recover_to,
             "revert_to": self.revert_to, "raise_ban_until": self.raise_ban_until,
             "ban_until": self.ban_until, "ph_mean": self.ph_mean, "ph_var": self.ph_var,
             "ph_sum": self.ph_sum, "ph_min": self.ph_min, "ph_max": self.ph_max,
@@ -154,6 +160,8 @@ class ModelEstimate:
         est.ph_n = int(rec.get("ph_n") or 0)
         est.rollback = bool(rec.get("rollback"))
         est.revert_to = _f(rec.get("revert_to"))
+        est.anchor_pct = _f(rec.get("anchor_pct"))
+        est.recover_to = _f(rec.get("recover_to"))
         est.trial = rec.get("trial") if isinstance(rec.get("trial"), dict) else None
         est.notes = rec.get("notes") if isinstance(rec.get("notes"), dict) else {}
         buckets = rec.get("buckets")
@@ -247,6 +255,10 @@ def start_trial(est: ModelEstimate, facts, target_pct: float,
     }
     est.rollback = False
     est.revert_to = None
+    if delta > 0 and est.anchor_pct is None:
+        # 价格战之前我们卖得动的那个折扣 = 之后的"合理价格"。
+        # 只记第一次：连着往下试几格时，合理价格仍然是战前那个，不是被打下来的价。
+        est.anchor_pct = round(float(facts.my_pct), 2)
     return est
 
 
@@ -273,9 +285,16 @@ def _evaluate_trial(est: ModelEstimate, facts, now: float) -> None:
         est.notes["trial"] = (f"抬价 {trial.get('p0')}->{trial.get('p1')} 后 {elapsed_min:.0f} 分钟成交 "
                               f"{got:.0f} 笔（抬价前基线约 {expect:.1f} 笔）")
         if not kept:
-            est.revert_to = _f(trial.get("p0"))
+            # 抬上去卖不动，说明对手没跟着涨上来、他们比我便宜 -> 同步到他们的价格
+            # （而不是回到价格战那个更低的价，那样等于白打一场还回原地）。
+            market = _pct_of(facts.official, facts.ref_price) if facts.ref_price else None
+            est.revert_to = market if market is not None else _f(trial.get("p0"))
             est.raise_ban_until = now + BAN_PERIOD
-            est.notes["rollback"] = "抬价后成交掉了 -> 撤回原价，这一档先不再抬"
+            est.notes["rollback"] = (
+                f"抬价后成交掉了（对手没跟上来）-> 同步到市场价 {est.revert_to}%")
+        else:
+            # 涨价守住了成交 -> 这个水平就是新的"合理价格"
+            est.anchor_pct = _f(trial.get("p1")) or est.anchor_pct
         est.trial = None
         return
     # 双重差分：市场同期也在变（facts.my_sales 是全窗口的，拿不到同期增量时
@@ -286,7 +305,14 @@ def _evaluate_trial(est: ModelEstimate, facts, now: float) -> None:
     if not effective:
         est.rollback = True
         est.ban_until = now + BAN_PERIOD
-        est.notes["rollback"] = "降价没换来成交 -> 回撤一格，本额度周期内不再降"
+        # 恢复合理价格：抢单无效就别赖在被打下来的价位上（回撤一格只会永远卡在那里）
+        est.recover_to = est.anchor_pct if est.anchor_pct is not None else _f(trial.get("p0"))
+        est.notes["rollback"] = (
+            f"降价没换来成交（对手跟着降） -> 恢复到合理价格 {est.recover_to}%，"
+            f"本额度周期内不再往下试")
+    else:
+        # 这一格确实换来了量 -> 它成为新的合理价格
+        est.anchor_pct = _f(trial.get("p1")) or est.anchor_pct
     # 对手有没有跟着我降？（follow 系数，控制层用）
     floor0 = _f(trial.get("floor0"))
     floor_now = facts.floor
