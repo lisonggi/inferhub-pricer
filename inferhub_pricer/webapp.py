@@ -33,7 +33,7 @@ from pathlib import Path
 
 from .__about__ import __version__ as VERSION
 from .api import PUBLIC_CATALOG_URL, ApiError, Hub, get_public_json
-from .engine import Engine
+from .engine import PAUSE_MINUTES, Engine
 from .fsutil import atomic_write_json, read_json
 from .log import Log
 from .params import SPECS, fill_defaults, prune, resolve, schema, validate_patch
@@ -572,6 +572,60 @@ class Console:
         return {"ok": True, "applied": len(names), "value": v,
                 "model_max_pct_off": table, "global": self.cfg.get("max_pct_off")}
 
+    def sell(self, models=None, enabled: bool = False, minutes=None) -> dict:
+        """停售 / 恢复竞价。models 为空 = 对当前所有模型一键操作。
+
+        停售会顺便记一条"停售记录"（停售那一刻的市场主力价 + 到点时间）：
+        停售期间引擎只读观察，等对手的自动程序把价抬回去（或到点）就自动恢复竞价。
+        """
+        rows = {r.get("model"): r for r in ((self.last or {}).get("rows") or [])}
+        names = [str(m).strip() for m in (models or []) if str(m).strip()] or list(rows)
+        if not names:
+            raise ValueError("还没有跑过一轮，拿不到模型清单")
+        live = not bool(self.cfg.get("dry_run", True)) and not self.demo
+        now = time.time()
+        pause_min = None if minutes in (None, 0, "0") else max(1, int(float(minutes)))
+        until = now + (pause_min or PAUSE_MINUTES) * 60 if not enabled else 0
+        paused = self.state.setdefault("paused", {})
+        hub = self.get_hub()
+        done, failed = [], []
+        for name in names:
+            r = rows.get(name) or {}
+            slug, uuid = r.get("slug"), r.get("uuid")
+            if not slug or not uuid:
+                failed.append(name)
+                continue
+            if bool(r.get("modelEnabled", True)) == bool(enabled):
+                continue                        # 已经是这个状态，不用打接口
+            try:
+                if live:
+                    hub.set_model_enabled(slug, uuid, enabled)
+            except Exception as e:              # noqa: BLE001
+                self.log.err(f"停售/恢复 {name} 失败: {e}")
+                failed.append(name)
+                continue
+            done.append(name)
+            if enabled:
+                paused.pop(name, None)
+                r.update({"modelEnabled": True, "reason": "hold_no_change",
+                          "reasonText": "刚恢复竞价：下一轮会按当前市场重新定价",
+                          "action": "hold"})
+            else:
+                paused[name] = {"ts": now, "until": until, "auto": True,
+                                "refPct": r.get("refPctOff"), "slug": slug, "uuid": uuid,
+                                "minutes": pause_min or PAUSE_MINUTES}
+                r.update({"modelEnabled": False, "reason": "hold_paused",
+                          "reasonText": f"已停售（{'手动恢复' if minutes == 0 else str(pause_min or PAUSE_MINUTES) + ' 分钟后或市场价回升后自动恢复'}）",
+                          "action": "hold"})
+        verb = "恢复竞价" if enabled else ("停售" if pause_min != 0 else "停售（等你手动恢复）")
+        if done:
+            self.log.info(f"{verb}：{len(done)} 个模型"
+                          f"（{'、'.join(done[:5])}{'…' if len(done) > 5 else ''}）")
+        self.save_state()
+        self.bump()
+        return {"ok": True, "enabled": bool(enabled), "done": done, "failed": failed,
+                "minutes": pause_min, "live": live}
+
     def halt_clear(self, models=None) -> dict:
         """手动解除系统停手：不给模型名就一键全解，给了就只解这些。"""
         from . import safety
@@ -976,6 +1030,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(CONSOLE.caps_clear(body.get("models") or []))
             if path == "/api/halt/clear":
                 return self._json(CONSOLE.halt_clear(body.get("models") or []))
+            if path == "/api/sell":
+                return self._json(CONSOLE.sell(
+                    body.get("models") or [],
+                    bool(body.get("enabled", False)),
+                    body.get("minutes")))
             if path == "/api/accounts/delete-invalid":
                 return self._json(CONSOLE.account_delete_invalid(str(body.get("slug") or "")))
             if path == "/api/auto":

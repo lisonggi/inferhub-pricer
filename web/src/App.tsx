@@ -348,6 +348,38 @@ export default function App() {
     [refreshLive]
   )
 
+  const setSell = useCallback(
+    async (models: string[], enabled: boolean, minutes?: number) => {
+      try {
+        const out = await api.setSell(models, enabled, minutes)
+        const n = out.done.length
+        toast.success(
+          enabled
+            ? `已恢复 ${n} 个模型的竞价`
+            : n
+              ? `已停售 ${n} 个模型`
+              : "没有需要变更的模型",
+          {
+            description: enabled
+              ? "下一轮会按当前市场重新定价"
+              : minutes === 0
+                ? "选的是「一直停」：点「恢复」才重新开卖"
+                : "到点或市场价回升后会自动恢复竞价",
+          }
+        )
+        if (out.failed?.length) {
+          toast.error(`${out.failed.length} 个没成功`, {
+            description: out.failed.slice(0, 3).join("、"),
+          })
+        }
+      } catch (e) {
+        toast.error("停售/恢复失败", { description: (e as Error).message })
+      }
+      await refreshLive()
+    },
+    [refreshLive]
+  )
+
   const applyCaps = useCallback(
     async (table: Record<string, number>, msg: string) => {
       if (!cfg) return
@@ -518,6 +550,7 @@ export default function App() {
                 onSetCaps={setCaps}
                 onClearCaps={clearCaps}
         onClearHalt={clearHalt}
+        onSetSell={setSell}
               />
             ) : (
               <MarketTable market={market} loading={marketLoading} onRefresh={(f) => void loadMarket(f)} />

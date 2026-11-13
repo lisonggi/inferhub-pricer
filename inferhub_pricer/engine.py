@@ -20,8 +20,11 @@ from .ladder import build_ladder, parse_price_points
 from .log import Log
 from .params import effective_max_pct, model_selected, resolve
 from .price import close_price, fmt, pct_of, price_of
+from . import ladder as ladder_map
 from .sensing import measure_supply
 
+PAUSE_MINUTES = 30               # 停售默认时长（到点自动恢复竞价）
+RECOVER_PP = 1.0                 # 市场主力价回到停售前 1.0pp 以上 -> 认为对手抬回去了
 SALES_WINDOW = 30 * 60            # 成交流水窗口：最近这么久内有这个模型的成交才算"卖得掉"
 BOOK_MIN_ROUNDS = 2               # 连续这么多轮"撮合簿里没我"才下结论（躲开改价后的目录延迟）
 NOBOOK_TTL = 6 * 3600             # "没挂出去"的记忆最多保留这么久（长时间无法确认就退回正常比价）
@@ -162,6 +165,7 @@ class ModelResult:
     target_price: Optional[float] = None
     delta_pp: Optional[float] = None
     capped: bool = False
+    model_enabled: bool = True              # 这个模型我现在有没有在卖（停售 = False）
     reason_text: str = ""                   # 决策原因的中文整句（界面只显示这个）
     note: str = ""
     written: bool = False
@@ -208,6 +212,7 @@ class ModelResult:
             "salesRate": None if self.sales_rate is None else round(self.sales_rate, 3),
             "trial": self.trial, "capacityFull": self.capacity_full,
             "action": self.action, "reason": self.reason, "capped": self.capped,
+            "modelEnabled": self.model_enabled,
             "reasonText": self.reason_text,
             "note": self.note, "targetPctOff": self.target_pct_off,
             "targetPrice": self.target_price, "deltaPp": self.delta_pp,
@@ -497,13 +502,34 @@ class Engine:
         model_key = f"{prefix}/{upid}"
         if not model_selected(self.cfg, model_key):
             return None
+        now = time.time()
         if not row.get("enabled"):
-            return None
+            # 手动停售：不参与比价、不改价，但**照样留一行**（否则界面上凭空消失，
+            # 用户连"恢复"都没地方点）。停售期间只读观察：到点了、或者市场主力价
+            # 回到停售之前的水平以上，就自动恢复竞价。
+            card = by_uuid.get(uuid) or by_upid.get(upid)
+            official = _f(row.get("officialInputPerMtok")) or 0.0
+            pct = _f(row.get("pctOff"))
+            rec = (self.state.get("paused") or {}).get(model_key) or {}
+            resume, why = self._resume_decision(rec, row, card, official,
+                                               model_key, now, live)
+            if not resume:
+                left = int(max(0.0, float(rec.get("until") or 0) - now))
+                note = (control.text_for(Reason.HOLD_PAUSED) if not rec else
+                        f"停售中（还有 {left // 60} 分 {left % 60} 秒，"
+                        f"等对手的自动程序把价抬回去）：{why}")
+                return ModelResult(
+                    model=model_key, slug=slug, uuid=uuid, upstream_model=str(upid),
+                    action="hold", reason=Reason.HOLD_PAUSED.value,
+                    official=official, my_pct_off=pct,
+                    my_price=(price_of(official, pct) if pct else None),
+                    reason_text=note, model_enabled=False)
+            row = dict(row)
+            row["enabled"] = True            # 本轮就当它已经恢复，继续正常比价 + 写价
 
         p = resolve(self.cfg, model_key)      # 单模型最高出价在这里生效
         cap_pct, cap_src = effective_max_pct(self.cfg, model_key)
         card = by_uuid.get(uuid) or by_upid.get(upid)
-        now = time.time()
         sales = sales or {}
         capacity = capacity or {}
 
@@ -926,6 +952,54 @@ class Engine:
         every = minutes * 60 * min(4.0, 2.0 ** min(2, idle))
         return (time.time() - float(last.get("ts") or 0)) >= every
 
+    def _resume_decision(self, rec: dict, row: dict, card: Optional[dict],
+                         official: float, model_key: str, now: float,
+                         live: bool) -> Tuple[bool, str]:
+        """停售的模型该不该恢复竞价？返回 (是否恢复, 原因说明)。
+
+        两条判据，任一成立就恢复：
+          1) 市场主力价回到停售之前的水平以上（对手的自动程序已经把价抬回去了）
+          2) 停售时长到了（默认 30 分钟）—— 不能一直不卖
+        恢复会真的把平台开关打开（live 时），并且同一轮就重新定价。
+        """
+        if not rec:
+            # 没有停售记录（可能是别处手动关的）：给一个默认窗口，照常等
+            rec = {"until": now + PAUSE_MINUTES * 60, "refPct": None, "auto": True}
+            self.state.setdefault("paused", {})[model_key] = rec
+        ref_pct = None
+        if official and card:
+            ref_price = sensing.market_reference(
+                ladder_map.build_ladder(card, None, 0, side="in").units)[0]
+            if ref_price:
+                ref_pct = pct_of(official, ref_price)
+        why = ""
+        if rec.get("refPct") is not None and ref_pct is not None:
+            gained = float(rec["refPct"]) - float(ref_pct)     # >0 = 市场比停售时更贵
+            if gained >= RECOVER_PP - 1e-9:
+                why = (f"市场主力价已经从 {fmt(float(rec['refPct']), 1)}% 回到 "
+                       f"{fmt(ref_pct, 1)}%（对手的自动程序抬回去了 {gained:.1f}pp）")
+                resume = True
+            else:
+                why = (f"市场主力价还在 {fmt(ref_pct, 1)}%，比停售时只回来了 "
+                       f"{max(0.0, gained):.1f}pp（要 {RECOVER_PP:.1f}pp）")
+                resume = False
+        else:
+            resume = False
+            why = "市场主力价还没读出来"
+        if not resume and float(rec.get("until") or 0) <= now:
+            why = "停售时长到了，先恢复竞价（市场没回来也总比一直不卖好）"
+            resume = True
+        if resume:
+            if live:
+                try:
+                    self.hub.set_model_enabled(rec.get("slug"), rec.get("uuid"), True)
+                except Exception as e:      # noqa: BLE001
+                    self.log.err(f"  {model_key}: 自动恢复失败 {e}")
+                    return False, f"自动恢复失败：{e}"
+                self.log.info(f"  {model_key}: 自动恢复竞价 —— {why}")
+            (self.state.get("paused") or {}).pop(model_key, None)
+        return resume, why
+
     def _pick_upstream(self) -> Optional[str]:
         """挑一个我有账号的 upstream（校准一次只动一个 tab，避免一次改太多）。"""
         for slug in (self.cfg.get("upstreams") or []):
@@ -995,5 +1069,6 @@ def _to_result(d: Decision, market_row: Optional[dict], asks_row: Optional[dict]
         last_rate=_f((market_row or {}).get("lastRate")),
         avg_price_in=_f((market_row or {}).get("avgPriceIn")),
         target_pct_off=d.target_pct_off, target_price=d.target_price, delta_pp=d.delta_pp,
-        capped=d.capped, reason_text=d.reason_text, note=d.note,
+        capped=d.capped, model_enabled=d.model_enabled,
+        reason_text=d.reason_text, note=d.note,
     )

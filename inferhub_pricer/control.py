@@ -58,6 +58,7 @@ class Reason(str, Enum):
     SKIP_NOT_LISTED = "skip_not_listed"
     SKIP_NO_OFFICIAL_PRICE = "skip_no_official_price"
     HOLD_NO_COMPETITION = "hold_no_competition"
+    HOLD_PAUSED = "hold_paused"        # 用户手动停售了这个模型
     # 保护
     HOLD_SUSPICIOUS_FLOOR = "hold_suspicious_floor"
     HOLD_NO_SUPPLY = "hold_no_supply"
@@ -91,6 +92,7 @@ REASON_TEXT = {
     Reason.SKIP_NOT_LISTED: "我还没上架这个模型",
     Reason.SKIP_NO_OFFICIAL_PRICE: "缺官方价，算不出折扣",
     Reason.HOLD_NO_COMPETITION: "市场上没有对手，先不动",
+    Reason.HOLD_PAUSED: "你手动停售了这个模型：不参与比价，点「恢复」才重新开卖",
     # 保护
     Reason.HOLD_SUSPICIOUS_FLOOR: "有人挂出离谱低价，判断是砸价，不跟",
     Reason.HOLD_NO_SUPPLY: "我这个模型没有可卖的号，先不动",
@@ -154,6 +156,7 @@ class Decision:
     target_price: Optional[float] = None
     delta_pp: Optional[float] = None
     capped: bool = False
+    model_enabled: bool = True
     reason_text: str = ""     # 决策原因的中文整句（Web 只显示这个）
     note: str = ""
 

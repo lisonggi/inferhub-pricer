@@ -50,6 +50,7 @@ class FakeHub:
         self.asks_data = asks if asks is not None else {}
         self.source = source
         self.writes: List[tuple] = []
+        self.toggles: List[tuple] = []                  # 停售/恢复（slug, uuid, enabled）
         self.ledger_rows = ledger or []                # 成交流水行（{"model", "created_at"}）
         self.accounts_data = accounts or []            # 兼容旧测试
         self.provider_asks_data = provider_asks or {}   # 兼容旧测试
@@ -92,6 +93,12 @@ class FakeHub:
     def set_ask(self, slug, model_uuid, pct_off):  # noqa: N802
         self.calls += 1
         self.writes.append((slug, model_uuid, round(float(pct_off), 1)))
+        return True
+
+    def set_model_enabled(self, slug, model_uuid, enabled):  # noqa: N802
+        """停售 / 恢复（PATCH upstreams/{slug}/models/{uuid}/enabled）。"""
+        self.calls += 1
+        self.toggles.append((slug, model_uuid, bool(enabled)))
         return True
 
     def providers(self, page=1, page_size=100):

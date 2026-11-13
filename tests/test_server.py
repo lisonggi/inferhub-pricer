@@ -438,6 +438,43 @@ class TestSnapshotRevision(ServerTestBase):
             return e.code, e.read().decode("utf-8")
 
 
+class TestSellStop(ServerTestBase):
+    """停售 / 恢复：单个 + 一键。停售要记停售记录（时长 + 当时的市场主力价）。"""
+
+    def setUp(self):
+        self.console.last = {"rows": [
+            {"model": "cc/a", "slug": "cc", "uuid": "u-a", "refPctOff": 95.0,
+             "modelEnabled": True},
+            {"model": "cc/b", "slug": "cc", "uuid": "u-b", "refPctOff": 96.0,
+             "modelEnabled": True},
+        ]}
+        self.console.state.setdefault("paused", {}).clear()
+
+    def test_stop_one(self):
+        out = self.post("/api/sell", {"models": ["cc/a"], "enabled": False, "minutes": 30})
+        self.assertEqual(out["done"], ["cc/a"])
+        rec = self.console.state["paused"]["cc/a"]
+        self.assertAlmostEqual(rec["refPct"], 95.0)          # 记住了停售时的市场主力价
+        self.assertGreater(rec["until"], 0)
+        self.assertNotIn("cc/b", self.console.state["paused"])
+
+    def test_stop_all_when_no_models_given(self):
+        out = self.post("/api/sell", {"models": [], "enabled": False})
+        self.assertEqual(sorted(out["done"]), ["cc/a", "cc/b"])
+
+    def test_resume_clears_the_pause_record(self):
+        self.post("/api/sell", {"models": ["cc/a"], "enabled": False})
+        out = self.post("/api/sell", {"models": ["cc/a"], "enabled": True})
+        self.assertEqual(out["done"], ["cc/a"])
+        self.assertNotIn("cc/a", self.console.state["paused"])
+
+    def test_idempotent(self):
+        """已经是停售状态再点一次停售 -> 不打接口、不报错。"""
+        self.console.last["rows"][0]["modelEnabled"] = False
+        out = self.post("/api/sell", {"models": ["cc/a"], "enabled": False})
+        self.assertEqual(out["done"], [])
+
+
 class TestHaltClear(ServerTestBase):
     """手动解除系统停手：一键全解 / 只解点名的。"""
 

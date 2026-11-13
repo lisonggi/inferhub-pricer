@@ -107,6 +107,8 @@ export interface Row {
   /** 决策原因的中文整句 —— 界面只显示这个，别显示 reason 代码 */
   reasonText: string
   capped: boolean
+  /** 这个模型我现在有没有在卖（停售 = false） */
+  modelEnabled: boolean
   note: string
   targetPctOff: number | null
   targetPrice: number | null

@@ -211,6 +211,19 @@ class Hub:
         return self.request("GET",
                             f"/publisher/earnings/ledger?page={page}&pageSize={page_size}") or {}
 
+    def set_model_enabled(self, slug: str, model_uuid: str, enabled: bool) -> bool:
+        """在一条 upstream 上开/关一个模型（= 停售 / 恢复）。
+
+        PATCH /publisher/upstreams/{slug}/models/{uuid}/enabled
+        平台口径："Enable or disable one model on every account in an upstream" ——
+        一个请求就打到整条 upstream 的所有账号，不需要逐个账号改。
+        **uuid 必须是 upstreamCatalogModelId**（传 upstreamModelId 会 422）。
+        返回 204（无 body）。
+        """
+        self.request("PATCH", f"/publisher/upstreams/{slug}/models/{model_uuid}/enabled",
+                     body={"enabled": bool(enabled)})
+        return True
+
     def set_ask(self, slug: str, model_uuid: str, pct_off: float) -> bool:
         self.request("PUT", f"/publisher/upstreams/{slug}/asks/{model_uuid}",
                      body={"pctOff": round(float(pct_off), 1)})

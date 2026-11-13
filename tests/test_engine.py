@@ -370,12 +370,16 @@ class TestCycle(unittest.TestCase):
         self.assertEqual(len(hub.writes), 2, "回读不一致后必须立刻重试，不能被冷却挡住")
         self.assertTrue(r2.rows[0].written)
 
-    def test_disabled_model_not_counted_as_rival(self):
-        """enabled=false（我没在卖）-> 我不参与剔除，但这一行本来也会被跳过。"""
+    def test_disabled_model_shows_up_as_paused(self):
+        """enabled=false（停售）-> 不参与比价、不改价，但**要留一行**让用户能点"恢复"。"""
         rows = [row(pct=80.0, enabled=False, enabledProviderCount=0)]
         hub = FakeHub(market={}, cards=[card([[2.0, 3]])], pool=pool(), asks=asks(rows=rows))
         report = ih.Engine(hub, cfg(), {}, LOG).run(live=False)
-        self.assertEqual(report.rows, [])
+        self.assertEqual(len(report.rows), 1)
+        r = report.rows[0]
+        self.assertEqual(r.reason, "hold_paused")
+        self.assertFalse(r.model_enabled)
+        self.assertEqual(hub.writes, [])                       # 停售期间绝不写价
 
     def test_every_decision_is_written_in_the_same_round(self):
         """没有「单轮改价上限」这回事：算出来几个就下发几个，一个都不许顺延。"""
@@ -471,6 +475,48 @@ class TestRealtimeAndBudget(unittest.TestCase):
         for k in ("reads", "writes", "calls"):
             self.assertIn(k, s)
         self.assertEqual(s["writes"], 0)
+
+
+class TestPauseResume(unittest.TestCase):
+    """停售 → 等对手的自动程序把价抬回去 → 自动恢复竞价。"""
+
+    def _hub(self, main_price):
+        rows = [row(pct=95.0, enabled=False)]              # 我 95%（$0.50）且已停售
+        return FakeHub(market={}, cards=[card([[main_price, 400]])], pool=pool(),
+                       asks=asks(rows=rows))
+
+    def _state(self, ref_pct, until_delta=600):
+        now = time.time()
+        return {"paused": {"cc/m1": {"ts": now - 600, "until": now + until_delta,
+                                     "refPct": ref_pct, "slug": "cc", "uuid": "cc-m1",
+                                     "auto": True}}}
+
+    def test_resumes_when_market_price_recovers(self):
+        """市场主力价从 95%（停售时）回到 93.5% -> 对手抬回去了 -> 自动恢复。"""
+        hub = self._hub(0.65)                              # $0.65 = pctOff 93.5
+        state = self._state(95.0)
+        report = ih.Engine(hub, cfg(), state, LOG).run(live=True)
+        self.assertIn(("cc", "cc-m1", True), hub.toggles)   # 真的把开关打开了
+        self.assertNotIn("cc/m1", state.get("paused") or {})
+        self.assertTrue(report.rows[0].model_enabled)
+        self.assertNotEqual(report.rows[0].reason, "hold_paused")
+
+    def test_keeps_waiting_while_market_has_not_recovered(self):
+        """市场还在 95%（没回来）-> 继续停售，不动开关、不写价。"""
+        hub = self._hub(0.50)                              # $0.50 = pctOff 95
+        state = self._state(95.0)
+        report = ih.Engine(hub, cfg(), state, LOG).run(live=True)
+        self.assertEqual(hub.toggles, [])
+        self.assertEqual(hub.writes, [])
+        self.assertEqual(report.rows[0].reason, "hold_paused")
+        self.assertFalse(report.rows[0].model_enabled)
+
+    def test_resumes_when_time_is_up(self):
+        """到点了即使市场没回来也恢复（一直不卖更亏）。"""
+        hub = self._hub(0.50)
+        state = self._state(95.0, until_delta=-1)
+        ih.Engine(hub, cfg(), state, LOG).run(live=True)
+        self.assertIn(("cc", "cc-m1", True), hub.toggles)
 
 
 class TestCycleMore(unittest.TestCase):

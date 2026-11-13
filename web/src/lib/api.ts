@@ -53,6 +53,12 @@ export const api = {
       body: JSON.stringify(patch),
     }),
   /** rev = 前端已知的版本号：服务端没变化就回 304（省掉 26KB 与整棵表格重渲染） */
+  /** 停售 / 恢复竞价。models 为空 = 一键全部；minutes = 停多久（0 = 等我手动恢复） */
+  setSell: (models: string[], enabled: boolean, minutes?: number) =>
+    req<{ ok: boolean; done: string[]; failed: string[] }>("/api/sell", {
+      method: "POST",
+      body: JSON.stringify({ models, enabled, minutes }),
+    }),
   /** 手动解除系统停手：给模型名只解这些，不给就一键全解 */
   clearHalt: (models: string[]) =>
     req<{ ok: boolean; freed: number; models: string[] }>("/api/halt/clear", {
@@ -167,6 +173,7 @@ export const REASON_LABEL: Record<string, string> = {
   hold_price_war: "我号不比他少 · 同价不动",
   undercut: "对手更多 · 压一格",
   hold_tier_tie: "和市场主力同价 · 守价不动",
+  hold_paused: "已停售（我手动关的）",
   recover_price: "抢单没用 · 恢复到合理价格",
   cut_trial: "卖不动 · 试一格（没量就退回）",
   match: "跟到市场最低价",

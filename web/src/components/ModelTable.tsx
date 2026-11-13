@@ -8,6 +8,7 @@ import {
   Search,
   SlidersHorizontal,
   Trash2,
+  Power,
 } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
@@ -34,6 +35,8 @@ interface Props {
   onClearCaps?: (models: string[]) => Promise<void>
   /** 手动解除系统停手：给模型名只解这些，不给就一键全解 */
   onClearHalt?: (models: string[]) => Promise<void>
+  /** 停售 / 恢复竞价（models 为空 = 一键全部；minutes = 停多久，0 = 等我手动恢复） */
+  onSetSell?: (models: string[], enabled: boolean, minutes?: number) => Promise<void>
 }
 
 /** 折扣是主角：大字显示百分比，价格缩成一行小字。 */
@@ -106,6 +109,7 @@ export function ModelTable({
   onSetCaps,
   onClearCaps,
   onClearHalt,
+  onSetSell,
 }: Props) {
   const [q, setQ] = useState("")
   const [onlyChanges, setOnlyChanges] = useState(false)
@@ -114,6 +118,8 @@ export function ModelTable({
   const [capValue, setCapValue] = useState("99.9")
   const [savingCap, setSavingCap] = useState(false)
   const [clearingHalt, setClearingHalt] = useState(false)
+  const [pauseMin, setPauseMin] = useState("30")
+  const [sellingOff, setSellingOff] = useState(false)
   const running = busy
 
   const rows = useMemo(() => {
@@ -132,7 +138,25 @@ export function ModelTable({
   const sum = snap?.summary
   // 只统计"真的被最高出价挡住"的（capped），安全层熔断的不算 —— 给它们放开上限没有意义
   const blockedCount = rows.filter((r) => r.capped).length
+  const pausedRows = rows.filter((r) => r.modelEnabled === false)
+  const pausedCount = pausedRows.length
   const haltedRows = rows.filter((r) => r.reason === "hold_halted")
+  const sellOff = async (models: string[]) => {
+    setSellingOff(true)
+    try {
+      await onSetSell?.(models, false, Number(pauseMin))
+    } finally {
+      setSellingOff(false)
+    }
+  }
+  const sellOn = async (models: string[]) => {
+    setSellingOff(true)
+    try {
+      await onSetSell?.(models, true)
+    } finally {
+      setSellingOff(false)
+    }
+  }
   const safetyCount = rows.filter(
     (r) => r.reason === "hold_halted" || r.reason === "hold_budget" ||
       r.reason === "hold_absurd"
@@ -264,6 +288,67 @@ export function ModelTable({
             )}
           </div>
         )}
+
+        {/* 停售 / 恢复：停一会儿等对手的自动程序把价抬回去，再恢复竞价 */}
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2">
+          <Power className="h-3.5 w-3.5 text-muted-foreground" />
+          <span className="text-xs">
+            <b>停售 / 恢复</b>：
+            <span className="text-muted-foreground">
+              {pausedCount === 0
+                ? "全部在卖"
+                : `${pausedCount} 个已停售（等市场价回升或到点自动恢复）`}
+            </span>
+          </span>
+          <span className="ml-auto flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-muted-foreground">停多久</span>
+            <select
+              value={pauseMin}
+              onChange={(e) => setPauseMin(e.target.value)}
+              className="h-8 rounded-md border bg-background px-2 text-xs"
+              title="停售时长：到点自动恢复；也可以选「一直停」等你手动恢复"
+            >
+              <option value="30">30 分钟</option>
+              <option value="60">1 小时</option>
+              <option value="120">2 小时</option>
+              <option value="0">一直停（手动恢复）</option>
+            </select>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={sellingOff || picked.size === 0 || !onSetSell}
+              onClick={() => void sellOff([...picked]).then(() => setPicked(new Set()))}
+            >
+              停售选中（{picked.size}）
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={sellingOff || picked.size === 0 || !onSetSell}
+              onClick={() => void sellOn([...picked]).then(() => setPicked(new Set()))}
+            >
+              恢复选中
+            </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              disabled={sellingOff || rows.length === 0 || !onSetSell}
+              title="把现在所有在卖的模型全部停售（按上面的时长，到点自动恢复）"
+              onClick={() => void sellOff([])}
+            >
+              <Power className="h-3.5 w-3.5" />
+              一键全部停售
+            </Button>
+            <Button
+              size="sm"
+              disabled={sellingOff || pausedCount === 0 || !onSetSell}
+              title="把所有停售的模型恢复竞价，下一轮按当前市场重新定价"
+              onClick={() => void sellOn([])}
+            >
+              全部恢复
+            </Button>
+          </span>
+        </div>
 
         {/* 独立上限：批量设置 + 一键清除 */}
         <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2">
@@ -463,6 +548,25 @@ export function ModelTable({
                           >
                             {r.reasonText || reasonLabel(r.reason)}
                           </Badge>
+                          {r.modelEnabled === false ? (
+                            <button
+                              className="w-fit text-[10px] text-primary underline-offset-2 hover:underline disabled:opacity-50"
+                              disabled={sellingOff}
+                              title="恢复竞价：下一轮按当前市场重新定价"
+                              onClick={() => void sellOn([r.model])}
+                            >
+                              恢复这个
+                            </button>
+                          ) : (
+                            <button
+                              className="w-fit text-[10px] text-muted-foreground underline-offset-2 hover:text-destructive hover:underline disabled:opacity-50"
+                              disabled={sellingOff}
+                              title="停售这个模型（平台层真的关掉，不派单）"
+                              onClick={() => void sellOff([r.model])}
+                            >
+                              停售这个
+                            </button>
+                          )}
                           {r.reason === "hold_halted" && (
                             <button
                               className="w-fit text-[10px] text-destructive underline-offset-2 hover:underline disabled:opacity-50"
