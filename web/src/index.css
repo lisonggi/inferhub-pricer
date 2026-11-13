@@ -118,6 +118,21 @@
       transition-duration: 0.001ms !important;
     }
   }
+
+  /*
+    桌面端（≥1280px）是一块"操作台"：视口锁死，滚动只发生在内部区域
+    （表格体 / 决策台 / 日志流）。这里再兜一层 —— 即使某个元素意外撑长，
+    也不会把整页顶成可滚动的长文档（顶栏和表头就不会被推走）。
+    窄屏保持正常整页滚动（堆叠布局本来就该那样）。
+  */
+  @media (min-width: 1280px) {
+    html,
+    body {
+      height: 100%;
+      overflow: hidden;
+      overscroll-behavior: none;
+    }
+  }
 }
 
 @layer utilities {
