@@ -5,7 +5,7 @@
  * 只有 LIVE 用黄铜色，演练模式是灰的 —— 免得把"在真花钱"看漏。
  */
 import { useEffect, useState } from "react"
-import { CircleDot, Loader2, Moon, Play, Sun, Wallet } from "lucide-react"
+import { CircleDot, Loader2, Moon, Play, RefreshCw, Sun, Wallet } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
@@ -28,6 +28,11 @@ interface Props {
   onTheme: (t: Theme) => void
   onAccounts: () => void
   onCalibrate: () => void
+  /** 只拉最新状态与快照（不跑一轮、不改价） */
+  onRefresh: () => void
+  refreshing: boolean
+  /** 快照时间（秒级时间戳） */
+  lastUpdate: number | null
 }
 
 function pad(n: number) {
@@ -134,6 +139,11 @@ export function StatusRail(props: Props) {
           </label>
           <span className="text-muted-foreground">下一轮</span>
           <Countdown at={status?.nextRunAt} />
+          {typeof props.lastUpdate === "number" && (
+            <span className="num text-[10px] text-muted-foreground" title="快照时间">
+              · {new Date(props.lastUpdate * 1000).toLocaleTimeString("zh-CN", { hour12: false })}
+            </span>
+          )}
         </div>
 
         {/* 本轮计数 */}
@@ -192,6 +202,17 @@ export function StatusRail(props: Props) {
             ))}
           </nav>
 
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 w-7 p-0"
+            onClick={props.onRefresh}
+            disabled={props.refreshing}
+            title="拉取最新数据（只刷新界面，不跑一轮、不改价）"
+            aria-label="刷新数据"
+          >
+            <RefreshCw aria-hidden="true" className={cn("h-3.5 w-3.5", props.refreshing && "animate-spin")} />
+          </Button>
           <Button
             size="sm"
             variant="outline"

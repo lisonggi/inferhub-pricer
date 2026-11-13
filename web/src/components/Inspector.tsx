@@ -83,7 +83,7 @@ export function Inspector(props: Props) {
     })
 
   return (
-    <aside className="w-full shrink-0 border-t border-border px-3 py-3 xl:w-[380px] xl:border-l xl:border-t-0">
+    <aside className="w-full shrink-0 border-t border-border px-3 py-3 xl:h-full xl:w-[380px] xl:min-h-0 xl:overflow-y-auto xl:border-l xl:border-t-0">
       {/* 标题 */}
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">

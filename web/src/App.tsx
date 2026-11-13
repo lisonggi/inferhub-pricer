@@ -100,6 +100,23 @@ export default function App() {
     }
   }, [])
 
+  /** 手动刷新：只把最新的状态与快照拉下来（不跑一轮、绝不改价） */
+  const [refreshing, setRefreshing] = useState(false)
+  const manualRefresh = useCallback(async () => {
+    setRefreshing(true)
+    try {
+      await refreshLive(true)
+      if (view === "book") await loadMarket(true)
+      toast.success("已拉取最新数据", {
+        description: `快照时间 ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`,
+      })
+    } catch (e) {
+      toast.error("刷新失败", { description: (e as Error).message })
+    } finally {
+      setRefreshing(false)
+    }
+  }, [refreshLive, loadMarket, view])
+
   const loadAll = useCallback(async () => {
     const [st, cf, sn, sc, lg] = await Promise.allSettled([
       api.status(),
@@ -464,7 +481,7 @@ export default function App() {
   const modelCaps = (cfg?.model_max_pct_off as Record<string, number>) || {}
 
   return (
-    <div className="flex h-full min-h-screen flex-col">
+    <div className="flex min-h-dvh flex-col xl:h-dvh xl:min-h-0 xl:overflow-hidden">
       <a
         href="#desk-main"
         className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded-sm focus:bg-primary focus:px-2 focus:py-1 focus:text-[11px] focus:text-primary-foreground"
@@ -485,6 +502,9 @@ export default function App() {
         onTheme={setTheme}
         onAccounts={() => setAccountsOpen(true)}
         onCalibrate={() => void calibrate()}
+        onRefresh={() => void manualRefresh()}
+        refreshing={refreshing}
+        lastUpdate={snap?.ts ?? null}
       />
 
       {/* 没有 key / 已连接：两条细带，不占地方 */}
@@ -538,7 +558,7 @@ export default function App() {
                 onSetSell={setSell}
                 sellJob={status?.sell}
               />
-              <div className="border-t border-border xl:hidden">
+              <div className="max-h-[60dvh] overflow-y-auto border-t border-border xl:hidden">
                 <Inspector
                   row={selectedRow}
                   busy={busy}
@@ -574,7 +594,7 @@ export default function App() {
         </main>
 
         {view === "desk" && (
-          <div className="hidden min-h-0 xl:block">
+          <div className="hidden min-h-0 xl:flex">
             <Inspector
               row={selectedRow}
               busy={busy}
