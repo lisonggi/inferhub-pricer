@@ -499,6 +499,21 @@ class TestSellStop(ServerTestBase):
         out = self.post("/api/sell", {"models": ["cc/a"], "enabled": False})
         self.assertEqual(out["total"], 0)
 
+    def test_forever_really_means_forever(self):
+        """选「一直停」= until 0：到点不许自己开卖，只能手动恢复。"""
+        self.post("/api/sell", {"models": ["cc/a"], "enabled": False, "minutes": 0})
+        self._wait_sell()
+        self.assertEqual(self.console.state["paused"]["cc/a"]["until"], 0)
+        self.assertIn("一直停", self.console.last["rows"][0]["reasonText"])
+
+    def test_default_minutes_when_not_specified(self):
+        """没给时长 -> 默认 3 分钟。"""
+        self.post("/api/sell", {"models": ["cc/a"], "enabled": False})
+        self._wait_sell()
+        rec = self.console.state["paused"]["cc/a"]
+        self.assertGreater(rec["until"] - rec["ts"], 2 * 60)
+        self.assertLessEqual(rec["until"] - rec["ts"], 3 * 60 + 1)
+
 
 class TestPauseProbe(ServerTestBase):
     """停售期间主动探测：价一回来就立刻恢复，不等下一轮。"""

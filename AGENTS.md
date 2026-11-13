@@ -49,7 +49,7 @@ glm-5.3           旧档 2  → 0     新档 2      ⇒ 平台把我记成 2 个
 deepseek-v4-flash 旧档 12 → 0     新档 9~12   ⇒ 平台把我记成 ~12 个卖家
 ```
 
-**结论：槽位是「量」出来的，不是猜的。** `engine._swap_calibration` + `state.supply.slots`
+**结论：槽位是「量」出来的，不是猜的。** `sensing.measure_supply` + `state.supply.slots`
 负责校准：动一次价，拿"改前簿/改后簿"做双向差分，两条等式（旧档少了几家 = 新档多了几家）
 必须相等才采信。没校准过时**只剔 1 家**（至少留一个"可能是别人"）。
 冷启动/兜底用 `POST /api/calibrate`：临时抬高 2pp 量一次，随后自动还原。
@@ -108,7 +108,7 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
    抬上去卖不动就别赖在上面，跟到市场价；同时 `raise_ban_until` 冷却，避免来回抬。
 
 **停售是策略，不是关机。** 对手都是自动化程序，跟我互相压价只会双输；
-停售一段时间（默认 30 分钟，可设 1/2 小时或"一直停"）等它们的程序把价抬回去，
+停售一段时间（默认 3 分钟，可设 1 / 3 / 5 分钟或"一直停"）等它们的程序把价抬回去，
 再恢复竞价 —— 这才是不打无意义机器战争的打法。实现约定：
 
 - 平台层真的关掉模型：`PATCH /publisher/upstreams/{slug}/models/{uuid}/enabled`
@@ -116,8 +116,10 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
   一个请求打到整条 upstream 的所有账号）
 - 停售期间引擎**照样读行情、绝不写价**，并且给这个模型留一行（reason `hold_paused`），
   否则界面上它凭空消失，用户连"恢复"都没地方点
-- 自动恢复两条判据：①市场主力价比停售时贵了 `RECOVER_PP`(1.0pp) 以上（对手抬回去了）；
-  ②停售时长到了。恢复时同一轮就按当前市场重新定价，不用手工设价
+- 自动恢复两条判据：①市场主力价比停售时贵了 `pause.RECOVER_PP`(0.1pp，一格) 以上
+  （对手抬回去了）；②停售时长到了。恢复时同一轮就按当前市场重新定价，不用手工设价。
+  **这条规则只有一份实现**：`inferhub_pricer/pause.py`（引擎与控制台都只调它，
+  阈值随行下发给前端，前端不许自己比 0.1）
 
 **参照价必须是「市场主力价」，不是最低挂单价。** 实测踩过的坑：`cbcn/deepseek-v4-pro`
 上只有 3 个散户跟我同价，而市场主力在 94.3%（178 家）/93.5%（1180 家）。拿 min() 当参照
@@ -169,7 +171,8 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 | `inferhub_pricer/api.py` | 管理 API 封装（限速/重试/传输回退） | 端点语义写在 docstring，别凭字段名猜 |
 | `inferhub_pricer/transport.py` | urllib/curl 双通道 + `RateLimiter` | `wait()` 自己阻塞等额度；**不许**用 `remaining()` 去砍本轮改价数量 |
 | `inferhub_pricer/ladder.py` | 撮合簿 `[(价位, 卖家数)]`、剔自己 | **不能去重**：最低价那档的家数才是"货多不多" |
-| `inferhub_pricer/price.py` | pctOff ↔ 价格、0.1 格取整、`clamp_step` | 所有价格必须落回 0.1 网格 |
+| `inferhub_pricer/price.py` | pctOff ↔ 价格、0.1 格取整、`finalize_pct`（夹进区间 + 吸附） | 所有价格必须落回 0.1 网格 |
+| `inferhub_pricer/pause.py` | 停售：`PauseRecord`/`PauseStore`/`should_resume`/`status_text`/`row_fields` | **「回升一格就恢复」只此一份**；引擎与控制台都只调它 |
 | `inferhub_pricer/webapp.py` | 控制台后端（`Console`、SSE、`/api/*`） | `--demo` 必须 `persist=False`，绝不碰真实 config/state |
 | `inferhub_pricer/log.py` | 结构化日志 + 轮转 + SSE sink | 接收器抛异常不能影响调价 |
 | `web/src/**` | 前端（Vite + React + shadcn） | 折扣为主、价格为辅；`types.ts` 与 `row()` 字段一一对应 |
@@ -261,6 +264,9 @@ git push origin main; git push origin v2.4.0
 ---
 
 ## 9. 术语
+
+术语的唯一权威是根目录 **`GLOSSARY.md`**（业务词）。下表只是历史遗留的快速索引，
+冲突时以 `GLOSSARY.md` 为准，并顺手把这里对齐。
 
 | 词 | 含义 |
 |---|---|

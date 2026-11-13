@@ -111,8 +111,3 @@ def build_ladder(card_model: Optional[dict], my_ask: Optional[float] = None,
                     units.pop(i)
                 break
     return Ladder(tuple(units), removed)
-
-
-def from_prices(prices: Sequence[float]) -> Ladder:
-    """纯价格列表 -> 阶梯（测试/仿真用：重复价 = 多个卖家）。"""
-    return Ladder(_merge((float(p), 1) for p in prices if p and float(p) > 0))

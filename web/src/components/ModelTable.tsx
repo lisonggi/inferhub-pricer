@@ -496,7 +496,7 @@ export function ModelTable({
                   const left = r.pauseUntil ? Math.max(0, Math.round(r.pauseUntil - now / 1000)) : null
                   const up = gained !== null && gained > 0
                   const down = gained !== null && gained < 0
-                  const done = gained !== null && gained >= 0.1 - 1e-9
+                  const done = r.pauseReady === true
                   return (
                     <TableRow key={r.model} className="bg-muted/40">
                       <TableCell>

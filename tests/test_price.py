@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from inferhub_pricer.price import (PCT_MAX, PCT_MIN, clamp_step, finalize_pct, pct_of, pct_tick,
+from inferhub_pricer.price import (PCT_MAX, PCT_MIN, finalize_pct, pct_of,
                       price_of, snap_down, snap_up)
 
 
@@ -24,11 +24,6 @@ class TestPrice(unittest.TestCase):
         self.assertIsNone(pct_of(-1, 1.0))
         self.assertLess(pct_of(1.0, 1.5), 0)          # 高于官方价 -> 负折扣
 
-    def test_tick(self):
-        # 0.1pp 对应官方价的 0.1%
-        self.assertAlmostEqual(pct_tick(10.0), 0.01, places=12)
-        self.assertAlmostEqual(pct_tick(0.22), 0.00022, places=12)
-
     def test_snap(self):
         self.assertEqual(snap_up(60.04), 60.1)
         self.assertEqual(snap_down(60.09), 60.0)
@@ -42,23 +37,6 @@ class TestPrice(unittest.TestCase):
 
     def test_degenerate_range(self):
         self.assertEqual(finalize_pct(60.0, 90.0, 80.0, up=False), 90.0)
-
-    def test_clamp_within_limit_untouched(self):
-        self.assertEqual(clamp_step(60.0, 62.0, 5.0, 50.0, 99.0), 62.0)
-
-    def test_clamp_never_exceeds_limit_after_snap(self):
-        for limit in (0.5, 1.0, 1.5, 3.0):
-            for target in (55.04, 60.06, 66.66, 92.18):
-                got = clamp_step(60.0, target, limit, 50.0, 99.0)
-                if got is not None:
-                    self.assertLessEqual(abs(got - 60.0), limit + 1e-9,
-                                         f"limit={limit} target={target} got={got}")
-                    self.assertAlmostEqual(got * 10, round(got * 10), places=6)
-
-    def test_clamp_noop(self):
-        self.assertEqual(clamp_step(60.0, 60.0, 5.0, 50.0, 99.0), 60.0)
-        self.assertIsNone(clamp_step(60.0, 60.05, 0.05, 50.0, 99.0))
-        self.assertIsNone(clamp_step(60.0, None, 5.0, 50.0, 99.0))
 
 
 if __name__ == "__main__":

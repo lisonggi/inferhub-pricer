@@ -44,8 +44,8 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import List, Optional, Tuple
 
-from .price import (PCT_MAX, PCT_MIN, close_price, fmt, next_cheaper_pct, pct_of,
-                    price_of, snap_down, snap_up)
+from .price import (PCT_MAX, PCT_MIN, close_price, finalize_pct, fmt,
+                    next_cheaper_pct, pct_of, price_of)
 
 TICK = 0.1                       # 平台价格网格（百分点）
 FOLLOW_TIGHT = 0.5               # 对手跟价倾向 >= 这个值 -> 破价没用（我降一格它跟一格）
@@ -218,7 +218,7 @@ def decide(facts, est, p: dict) -> Decision:
 
     # ---- 4) 我这个模型一个号都接不了单 ----------------------------------
     if (facts.my_units or 0) <= 0:
-        park = _clamp_pct(cheapest_pct, bounds)
+        park = finalize_pct(cheapest_pct, bounds.lo, bounds.hi, up=True)
         if my_pct is not None and my_pct >= park - 1e-9:
             return replace(base, action=HOLD, reason=Reason.HOLD_NO_SUPPLY,
                            note=_join(note_head, "我已经停在最低价下方，但撮合簿里仍然没有我的卖单；"
@@ -246,7 +246,7 @@ def decide(facts, est, p: dict) -> Decision:
     if est is not None and est.rollback and my_price < ref * (1 - 1e-9) \
             and my_price < floor * (1 - 1e-9):
         if my_pct is not None:
-            back = _clamp_pct(my_pct - TICK, bounds)
+            back = finalize_pct(my_pct - TICK, bounds.lo, bounds.hi, up=True)
             return _emit(base, back, bounds, Reason.ROLLBACK_INEFFECTIVE,
                          _join(note_head, "上次降价后成交没变多 -> 回撤一格，"
                                           "本额度周期内不再主动降价"))
@@ -358,19 +358,10 @@ def _bounds(facts, p: dict) -> Bounds:
     return Bounds(lo=min(lo, hi), hi=hi, abs_floor_pct=abs_floor_pct)
 
 
-def _clamp_pct(pct: float, bounds: Bounds) -> float:
-    pct = snap_up(float(pct))
-    if pct > bounds.hi:
-        pct = snap_down(bounds.hi)
-    if pct < bounds.lo:
-        pct = snap_up(bounds.lo)
-    return round(min(max(pct, bounds.lo), bounds.hi), 1)
-
-
 def _emit(base: Decision, target_pct: float, bounds: Bounds,
           reason: Reason, note: str) -> Decision:
     """把"想去哪"变成合法、落 0.1 网格、且在边界内的目标价。"""
-    want = _clamp_pct(target_pct, bounds)
+    want = finalize_pct(target_pct, bounds.lo, bounds.hi, up=True)
     official = float(base.official or 0.0)
     my_pct = base.my_pct_off
     capped = abs(want - round(float(target_pct), 1)) > 1e-9

@@ -9,6 +9,7 @@
     sensing     感知层：平台数据 -> ModelFacts（含双向差分实测的"我挂出了几家"）
     estimate    估计层：在线统计量（成交速率 / 份额 / 产能 / 对手跟随 / 变化点）
     control     控制层：纯函数，给定事实 + 估计 -> 结论（七段式，先护栏后赚钱）
+    pause       停售：记录 + 恢复判定 + 停售行（「回升一格就恢复」全系统只此一份）
     safety      安全层：动作屏蔽 + 熔断（危险改价直接不许下发）
     transport   HTTP 传输（urllib -> 自动回退 curl）、限速
     api         平台端点封装（管理 API + 公开目录）
@@ -30,8 +31,9 @@ from .ladder import Ladder, build_ladder, parse_price_points
 from .log import Log
 from .params import (DEFAULTS, GROUPS, SPECS, Spec, defaults, model_selected,
                      resolve, schema, validate_patch)
+from .pause import PauseRecord, PauseStore, should_resume
 from .price import (PCT_MAX, PCT_MIN, TICK_PP, finalize_pct, pct_of, price_of,
-                    clamp_step, close_price, fmt, snap_down, snap_up)
+                    close_price, fmt, snap_down, snap_up)
 from .sensing import ModelFacts
 from .transport import RateLimiter, http_json, http_request
 
@@ -45,7 +47,8 @@ __all__ = [
     "Log",
     "DEFAULTS", "GROUPS", "SPECS", "Spec", "defaults", "model_selected",
     "resolve", "schema", "validate_patch",
+    "PauseRecord", "PauseStore", "should_resume",
     "PCT_MAX", "PCT_MIN", "TICK_PP", "finalize_pct", "pct_of", "price_of",
-    "clamp_step", "close_price", "fmt", "snap_down", "snap_up",
+    "close_price", "fmt", "snap_down", "snap_up",
     "RateLimiter", "http_json", "http_request",
 ]

@@ -28,11 +28,6 @@ def pct_of(official: float, price: float):
     return 100.0 * (1.0 - price / official)
 
 
-def pct_tick(official: float) -> float:
-    """0.1pp 在价格上对应的绝对价差。"""
-    return max(0.0, float(official or 0.0)) * TICK_PP / 100.0
-
-
 def snap_up(x: float) -> float:
     """向上取到 0.1 格（= 卖得更便宜一点）。"""
     return math.ceil(round(x * 10.0, 6)) / 10.0
@@ -64,36 +59,6 @@ def finalize_pct(pct: float, lo: float, hi: float, up: bool) -> float:
     if pct < lo:
         pct = snap_up(lo)
     return round(min(max(pct, lo), hi), 1)
-
-
-def clamp_step(my_pct: float, target: float, limit: float, lo: float, hi: float):
-    """把 target 收敛成"0.1 网格上、距 my_pct 不超过 limit、且在 [lo,hi] 内"的点。
-
-    返回 None 表示一格都动不了（限幅比一格还小 / 被边界卡住），调用方应保持不动。
-    修掉两类真实 bug：① 吸附到 0.1 后实际走了 1.04pp（超过 1.0pp 限幅）；
-                     ② 吸附后跑出 0.1 网格。
-    """
-    if target is None:
-        return None
-    delta = target - my_pct
-    if abs(delta) <= 1e-9:
-        return round(my_pct, 1)
-    if abs(delta) <= limit + 1e-9:
-        cand = round(target, 1)
-        if abs(cand - my_pct) > limit + 1e-9:              # 吸附刚好越过限幅
-            cand = round(cand - math.copysign(TICK_PP, delta), 1)
-    else:
-        sign = 1.0 if delta > 0 else -1.0
-        cand = round(my_pct + sign * limit, 1)             # 先按限幅走
-        if abs(cand - my_pct) > limit + 1e-9:              # 吸附后超了，往回收一格
-            cand = round(cand - sign * TICK_PP, 1)
-    if cand < lo - 1e-9 or cand > hi + 1e-9:
-        cand = round(min(max(cand, lo), hi), 1)
-        if abs(cand - my_pct) > limit + 1e-9:
-            return None
-    if abs(cand - my_pct) <= 1e-9:
-        return None
-    return cand
 
 
 def close_price(a, b, rel: float = 0.0005) -> bool:

@@ -171,12 +171,11 @@ class TestCycle(unittest.TestCase):
 
     def test_rival_drift_poisons_the_sample(self):
         """对手同期也在动价 -> 两条等式对不上 -> 绝不能当成 0，样本必须丢弃。"""
-        from inferhub_pricer.engine import _swap_calibration
         now = time.time()
         base = {"p0": 2.0, "p1": 2.9, "c00": 5, "c10": 0, "ts": now - 600}
-        self.assertEqual(_swap_calibration(dict(base), [(2.0, 0), (2.9, 3)]),
+        self.assertEqual(ih_sensing.measure_supply(dict(base), [(2.0, 0), (2.9, 3)]),
                          (None, False, True))                 # ①=5 ②=3 -> 丢弃
-        self.assertEqual(_swap_calibration(dict(base), [(2.0, 0), (2.9, 5)]),
+        self.assertEqual(ih_sensing.measure_supply(dict(base), [(2.0, 0), (2.9, 5)]),
                          (5, False, True))                    # ①=5 ②=5 -> 采信
 
     def test_zero_needs_three_strikes(self):
@@ -517,6 +516,20 @@ class TestPauseResume(unittest.TestCase):
         state = self._state(95.0, until_delta=-1)
         ih.Engine(hub, cfg(), state, LOG).run(live=True)
         self.assertIn(("cc", "cc-m1", True), hub.toggles)
+
+    def test_manual_stop_without_a_record_still_opens_the_switch(self):
+        """别处手动关掉的模型：没有停售记录也要补一条，而且到点后真的打开平台开关。"""
+        hub = self._hub(0.50)
+        state: dict = {}                                   # 完全没有 paused 记录
+        report = ih.Engine(hub, cfg(), state, LOG).run(live=True)
+        self.assertEqual(report.rows[0].reason, "hold_paused")
+        rec = state["paused"]["cc/m1"]
+        self.assertEqual((rec["slug"], rec["uuid"]), ("cc", "cc-m1"))
+        self.assertGreater(rec["until"], time.time())      # 补了一条默认窗口
+        rec["until"] = time.time() - 1                     # 把窗口拨到过去
+        ih.Engine(hub, cfg(), state, LOG).run(live=True)
+        self.assertIn(("cc", "cc-m1", True), hub.toggles)  # 开关真的开了
+        self.assertNotIn("cc/m1", state.get("paused") or {})
 
 
 class TestCycleMore(unittest.TestCase):

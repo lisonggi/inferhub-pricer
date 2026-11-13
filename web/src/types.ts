@@ -125,6 +125,8 @@ export interface Row {
   pauseGainedPp: number | null
   /** 还差多少 pp 才算恢复 */
   pauseNeedPp: number | null
+  /** 回升够了没 —— 阈值由后端 pause 模块决定，前端不再自己比 0.1 */
+  pauseReady: boolean | null
   note: string
   targetPctOff: number | null
   targetPrice: number | null

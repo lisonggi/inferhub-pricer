@@ -2,6 +2,44 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [3.6.0] - 2026-11-14
+
+### 重构：停售生命周期只留一份实现
+
+按架构评审（`improve-codebase-architecture`）的第 2 项 + 第 4 项做的规范化重构，
+行为不变（318 条测试全绿、`--selftest` 全过），但**一个概念只剩一个地方**。
+
+**为什么要动**：「市场主力价往回抬一格（或者到点）就恢复竞价」这条跟钱有关的规则，
+以前写在两个地方 —— 引擎里一份、控制台 20 秒探测里一份，公式一样、中文说明两份、
+阈值还被前端抄了第三份。改一次要改三处，测试也要写两遍。最近 12 个提交里有 5 个
+在动它，其中一个一次改了 11 个文件。
+
+| 之前 | 现在 |
+|---|---|
+| 引擎 `_resume_decision` 一份判定 + 控制台 `probe_paused` 又一份 | 新模块 `inferhub_pricer/pause.py`：`should_resume()` 是唯一判定 |
+| 停售记录是无主字典，靠没文档的键名对齐（console 写、engine 读） | `PauseRecord` / `PauseStore` 类型化，键名只有模块自己知道 |
+| 前端硬编码 `gained >= 0.1` 反推阈值（第四份实现） | 行里直接下发 `pauseReady`，前端不再自己比 0.1 |
+| 停售行文案两处各写一遍 | `status_text()` / `row_fields()` 一份 |
+| 引擎自带 `count_at` / `_f` / `_i` / `SWAP_TTL` / `SLOT_*` 拷贝 | 全部从 `sensing.py` 导入（唯一真源） |
+| `decision._clamp_pct` 与 `price.finalize_pct` 逻辑重复 | `_clamp_pct` 删除，三处调用点直接用 `finalize_pct` |
+| `clamp_step` / `pct_tick` / `from_prices` 只有测试用 | 删除（测试一并删掉，不留「测试拷贝」的用例） |
+
+### 顺手修掉两个真 bug
+
+1. **选「一直停售」其实 3 分钟就自己开卖了。** 前端传 `minutes: 0`（= 一直停），
+   后端把 `0` 当成「没指定」换成了默认 3 分钟，界面还写着「点恢复才重新开卖」。
+   现在 `0` 就是 `until = 0`：永不自动恢复，只能手动恢复。
+2. **别处手动关掉的模型，到点「恢复」时打不开平台开关。** 没有停售记录时补的那条
+   兜底记录里 `slug`/`uuid` 是空的，于是恢复只改了界面状态、平台开关还关着。
+   现在 slug/uuid 从当前行传进来，恢复就是真的恢复。
+
+### 文档
+
+- `AGENTS.md`：`_swap_calibration` → `sensing.measure_supply`；停售默认时长 30 分钟 → **3 分钟**；
+  `RECOVER_PP` 1.0pp → **0.1pp**（一格）；代码地图补上 `pause.py`；术语表指向 `GLOSSARY.md`。
+- `README.md`：`clamp_step()` → `price.finalize_pct()`。
+- 新增 `GLOSSARY.md`（业务词汇唯一真源）与 `tests/test_pause.py`（16 条规格）。
+
 ## [3.5.0] - 2026-11-14
 
 ### 彻底解决"操作完界面不自动更新"

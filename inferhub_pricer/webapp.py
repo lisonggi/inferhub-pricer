@@ -34,7 +34,8 @@ from pathlib import Path
 from .__about__ import __version__ as VERSION
 from .api import PUBLIC_CATALOG_URL, ApiError, Hub, get_public_json
 from . import ladder, sensing
-from .engine import PAUSE_MINUTES, RECOVER_PP, Engine
+from . import pause as pause_mod
+from .engine import Engine
 from .fsutil import atomic_write_json, read_json
 from .log import Log
 from .params import effective_max_pct, SPECS, fill_defaults, prune, resolve, schema, validate_patch
@@ -694,9 +695,11 @@ class Console:
             raise ValueError("还没有跑过一轮，拿不到模型清单")
         live = not bool(self.cfg.get("dry_run", True)) and not self.demo
         now = time.time()
-        pause_min = None if minutes in (None, 0, "0") else max(1, int(float(minutes)))
-        until = now + (pause_min or PAUSE_MINUTES) * 60 if not enabled else 0
-        paused = self.state.setdefault("paused", {})
+        # 停多久：没指定 = 默认；0 = 一直停（until=0，只能手动恢复）；其余 = 分钟数
+        pause_min = (pause_mod.DEFAULT_PAUSE_MINUTES if minutes in (None, "")
+                     else max(0, int(float(minutes))))
+        until = (now + pause_min * 60 if pause_min else 0.0) if not enabled else 0.0
+        store = pause_mod.PauseStore(self.state)
         hub = self.get_hub()
         done, failed = [], []
         for name in names:
@@ -718,28 +721,22 @@ class Console:
             self.sell_job["done"] = len(done)
             self.bump()
             if enabled:
-                paused.pop(name, None)
+                store.drop(name)
                 r.update({"modelEnabled": True, "reason": "hold_no_change",
                           "reasonText": "刚恢复竞价：正在按当前市场重新定价",
-                          "action": "hold", "pauseUntil": None, "pauseRefPct": None,
-                          "pauseGainedPp": None, "pauseNeedPp": None})
+                          "action": "hold"})
+                r.update(pause_mod.cleared_fields())
             else:
-                paused[name] = {"ts": now, "until": until, "auto": True,
-                                "refPct": r.get("refPctOff"), "slug": slug, "uuid": uuid,
-                                "minutes": pause_min or PAUSE_MINUTES}
-                r.update({
-                    "modelEnabled": False, "reason": "hold_paused", "action": "hold",
-                    # 界面立刻要有这几项，否则要等下一轮才显示"回升进度/剩余时间"
-                    "pauseUntil": until or None,
-                    "pauseRefPct": r.get("refPctOff"),
-                    "pauseGainedPp": 0.0 if r.get("refPctOff") is not None else None,
-                    "pauseNeedPp": RECOVER_PP,
-                    "reasonText": (
-                        "已停售（一直停 · 等市场价回升或你手动恢复）" if minutes == 0 else
-                        f"已停售 · 还有 {pause_min or PAUSE_MINUTES} 分 0 秒 · "
-                        f"等对手的自动程序把价抬回去（抬一格就自动恢复）"),
-                })
-        verb = "恢复竞价" if enabled else ("停售" if pause_min != 0 else "停售（等你手动恢复）")
+                rec = pause_mod.PauseRecord(
+                    model=name, slug=slug, uuid=uuid, since=now, until=until,
+                    ref_pct=r.get("refPctOff"))
+                store.put(rec)
+                # 界面立刻要有这几项，否则要等下一轮才显示"回升进度/剩余时间"
+                r.update({"modelEnabled": False, "reason": "hold_paused", "action": "hold"})
+                r.update(pause_mod.row_fields(rec, r.get("refPctOff")))
+                r["reasonText"] = pause_mod.status_text(rec, r.get("refPctOff"), now)
+        verb = ("恢复竞价" if enabled
+                else ("停售（一直停，等你手动恢复）" if not pause_min else "停售"))
         if done:
             self.log.info(f"{verb}：{len(done)} 个模型"
                           f"（{'、'.join(done[:5])}{'…' if len(done) > 5 else ''}）")
@@ -977,9 +974,12 @@ class Console:
             time.sleep(PAUSE_PROBE)
 
     def probe_paused(self) -> dict:
-        """停售的模型：市场主力价回升够多、或停售时长到点 -> 立刻恢复 + 重新定价。"""
-        paused = self.state.get("paused") or {}
-        if not paused or self.job.get("state") == "running":
+        """停售的模型：市场回升够了、或停售时长到点 -> 立刻恢复 + 重新定价。
+
+        判定本身在 pause.should_resume（全系统唯一一份），这里只负责打接口与更新快照。
+        """
+        store = pause_mod.PauseStore(self.state)
+        if not store or self.job.get("state") == "running":
             return {"resumed": []}
         hub = self.get_hub()
         try:
@@ -990,31 +990,21 @@ class Console:
         by_uuid, by_upid = Engine._card_index(cards)
         now = time.time()
         resumed, waiting = [], []
-        for name, rec in list(paused.items()):
-            slug, uuid = rec.get("slug"), rec.get("uuid")
-            card = by_uuid.get(uuid) or by_upid.get(name.rsplit("/", 1)[-1])
-            official = _official_of(cards, uuid) or 0.0
-            ref_pct = _market_ref_pct(card, official)
-            gained = None
-            if ref_pct is not None and rec.get("refPct") is not None:
-                gained = float(rec["refPct"]) - float(ref_pct)     # >0 = 市场更贵了
-            due = float(rec.get("until") or 0) <= now
-            why = ""
-            if gained is not None and gained >= RECOVER_PP - 1e-9:
-                why = (f"市场主力价从 {fmt(float(rec['refPct']), 1)}% 回到 "
-                       f"{fmt(ref_pct, 1)}%（对手抬回去了 {gained:.1f}pp）")
-            elif due:
-                why = "停售时长到了"
-            if not why:
+        for name, rec in store.items():
+            card = by_uuid.get(rec.uuid) or by_upid.get(name.rsplit("/", 1)[-1])
+            official = _official_of(cards, rec.uuid) or 0.0
+            ref_pct = _market_ref_pct(card, official)      # 适配器：从目录卡读市场价
+            ok, why = pause_mod.should_resume(rec, ref_pct, now)
+            if not ok:
                 waiting.append(name)
                 continue
             try:
                 if not bool(self.cfg.get("dry_run", True)) and not self.demo:
-                    hub.set_model_enabled(slug, uuid, True)
+                    hub.set_model_enabled(rec.slug, rec.uuid, True)
             except Exception as e:                # noqa: BLE001
                 self.log.err(f"停售探测：恢复 {name} 失败 {e}")
                 continue
-            paused.pop(name, None)
+            store.drop(name)
             resumed.append(name)
             self.log.info(f"  {name}: 自动恢复竞价 —— {why}")
         if resumed:
@@ -1040,6 +1030,8 @@ class Console:
                 r["reasonText"] = ("刚恢复竞价：正在按当前市场重新定价" if enabled
                                    else "已停售")
                 r["action"] = "hold"
+                if enabled:
+                    r.update(pause_mod.cleared_fields())
             rows.append(r)
         self.last = {**self.last, "rows": rows, "ts": time.time()}
 

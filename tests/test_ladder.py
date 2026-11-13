@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from inferhub_pricer.ladder import Ladder, build_ladder, from_prices, parse_price_points
+from inferhub_pricer.ladder import Ladder, build_ladder, parse_price_points
 
 
 def card(points=None, legacy=None, side_in=True):
@@ -65,9 +65,6 @@ class TestLadder(unittest.TestCase):
         scaled = ladder.scaled(5.0)
         self.assertEqual(scaled.units, ((5.0, 4), (10.0, 1)))
         self.assertEqual(scaled.floor_units, 4)
-
-    def test_from_prices(self):
-        self.assertEqual(from_prices([2.0, 2.0, 3.0]).units, ((2.0, 2), (3.0, 1)))
 
     def test_bad_items_ignored(self):
         ladder = build_ladder({"pricePointsIn": [[0, 5], ["x", 2], [1.5, 3], [2.0]]})
