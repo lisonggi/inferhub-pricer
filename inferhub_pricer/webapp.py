@@ -33,16 +33,19 @@ from pathlib import Path
 
 from .__about__ import __version__ as VERSION
 from .api import PUBLIC_CATALOG_URL, ApiError, Hub, get_public_json
-from .engine import PAUSE_MINUTES, Engine
+from . import ladder, sensing
+from .engine import PAUSE_MINUTES, RECOVER_PP, Engine
 from .fsutil import atomic_write_json, read_json
 from .log import Log
 from .params import SPECS, fill_defaults, prune, resolve, schema, validate_patch
-from .price import PCT_MAX, PCT_MIN, TICK_PP
+from .price import PCT_MAX, PCT_MIN, TICK_PP, fmt, pct_of
 from .transport import RateLimiter
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = PACKAGE_DIR.parent          # 从源码运行时 = 仓库根目录
 # 配置 / 状态 / 日志放哪：默认当前工作目录，可用环境变量覆盖（Docker / 服务端部署）
+PAUSE_PROBE = 20              # 停售期间多久探一次市场（秒）：1~5 分钟的停售要靠它及时恢复
+
 DATA_DIR = Path(os.environ.get("INFERHUB_DATA_DIR") or Path.cwd())
 
 
@@ -290,6 +293,31 @@ class PublicMarket:
 # ---------------------------------------------------------------------------
 # 控制台状态（配置 / 状态 / 任务 / 日志）
 # ---------------------------------------------------------------------------
+def _market_ref_pct(card: Optional[dict], official: float) -> Optional[float]:
+    """从目录卡算这个模型现在的市场主力价（折扣 %）。停售期间界面就看这个。"""
+    if not card or not official:
+        return None
+    try:
+        units = ladder.build_ladder(card, None, 0, side="in").units
+    except Exception:                             # noqa: BLE001
+        return None
+    ref_price = sensing.market_reference(units)[0]
+    return pct_of(official, ref_price) if ref_price else None
+
+
+def _official_of(cards, uuid: str) -> Optional[float]:
+    """目录卡里的官方价（input）。"""
+    for card in cards or []:
+        for m in card.get("models") or []:
+            if m.get("id") == uuid:
+                raw = m.get("officialIn")
+                try:
+                    return float(raw) if raw is not None else None
+                except (TypeError, ValueError):
+                    return None
+    return None
+
+
 class Console:
     def __init__(self, config_path: Path, demo: bool = False, persist: bool = True):
         self.config_path = config_path
@@ -310,6 +338,10 @@ class Console:
         self.last: dict | None = None
         self.job: dict = {"state": "idle", "startedAt": None, "finishedAt": None,
                           "live": False, "error": None}
+        # 停售/恢复的进度（一键全部要发 N 次请求，不能让浏览器干等）
+        self.sell_job: dict = {"state": "idle", "total": 0, "done": 0,
+                               "enabled": False, "startedAt": None,
+                               "finishedAt": None, "error": None}
         self.hub = None
         self._hub_sig = None
         self._verify: tuple[float, dict] | None = None
@@ -318,6 +350,7 @@ class Console:
         self._last_attempt = 0.0
         self._fail_streak = 0
         threading.Thread(target=self._auto_loop, name="auto-pricer", daemon=True).start()
+        threading.Thread(target=self._pause_loop, name="pause-watcher", daemon=True).start()
 
     # ---------- 配置 / 状态 ----------
     def _load_cfg(self) -> dict:
@@ -572,6 +605,42 @@ class Console:
         return {"ok": True, "applied": len(names), "value": v,
                 "model_max_pct_off": table, "global": self.cfg.get("max_pct_off")}
 
+    def start_sell(self, models=None, enabled: bool = False, minutes=None) -> dict:
+        """起一个后台任务做停售/恢复（一键全部是 N 次请求，同步会把浏览器挂住）。"""
+        if self.sell_job.get("state") == "running":
+            return {"started": False, "job": self.sell_job,
+                    "error": "上一次停售/恢复还没做完"}
+        rows = {r.get("model"): r for r in ((self.last or {}).get("rows") or [])}
+        names = [str(m).strip() for m in (models or []) if str(m).strip()] or list(rows)
+        if not names:
+            raise ValueError("还没有跑过一轮，拿不到模型清单")
+        todo = [n for n in names
+                if n in rows and bool(rows[n].get("modelEnabled", True)) != bool(enabled)]
+        token = time.time()
+        self.sell_job = {"state": "done" if not todo else "running", "total": len(todo),
+                         "done": 0, "enabled": bool(enabled), "startedAt": token,
+                         "finishedAt": token if not todo else None, "error": None,
+                         "minutes": minutes, "token": token}
+        self.bump()
+        if not todo:
+            return {"started": True, "job": self.sell_job, "total": 0}
+
+        def worker():
+            try:
+                out = self.sell(todo, enabled, minutes)
+                if self.sell_job.get("token") == token:
+                    self.sell_job.update({"state": "done", "finishedAt": time.time(),
+                                          "done": len(out.get("done") or []),
+                                          "failed": out.get("failed") or []})
+            except Exception as e:              # noqa: BLE001
+                if self.sell_job.get("token") == token:
+                    self.sell_job.update({"state": "error", "finishedAt": time.time(),
+                                          "error": str(e)})
+            self.bump()
+
+        threading.Thread(target=worker, name="sell", daemon=True).start()
+        return {"started": True, "job": self.sell_job, "total": len(todo)}
+
     def sell(self, models=None, enabled: bool = False, minutes=None) -> dict:
         """停售 / 恢复竞价。models 为空 = 对当前所有模型一键操作。
 
@@ -605,6 +674,8 @@ class Console:
                 failed.append(name)
                 continue
             done.append(name)
+            self.sell_job["done"] = len(done)
+            self.bump()
             if enabled:
                 paused.pop(name, None)
                 r.update({"modelEnabled": True, "reason": "hold_no_change",
@@ -835,6 +906,88 @@ class Console:
             self._wake.wait(2.0)
             self._wake.clear()
 
+    # ---------- 停售期间的主动探测 ----------
+    def _pause_loop(self) -> None:
+        """停售期间每 PAUSE_PROBE 秒探一次市场：价一回来就立刻恢复竞价。
+
+        为什么单独一个线程：主循环默认 5 分钟一轮，停售 1~5 分钟的窗口里
+        等主循环再判断就太慢了（等于停售时长实际上翻倍）。
+        这个线程只用 1 次 /catalog 请求（没有别的开销），没有停售任务时纯睡觉。
+        """
+        while True:
+            try:
+                self.probe_paused()
+            except Exception:                     # noqa: BLE001
+                pass
+            time.sleep(PAUSE_PROBE)
+
+    def probe_paused(self) -> dict:
+        """停售的模型：市场主力价回升够多、或停售时长到点 -> 立刻恢复 + 重新定价。"""
+        paused = self.state.get("paused") or {}
+        if not paused or self.job.get("state") == "running":
+            return {"resumed": []}
+        hub = self.get_hub()
+        try:
+            cards = hub.catalog()
+        except Exception as e:                    # noqa: BLE001
+            self.log.warn(f"停售探测：读目录失败（下一轮再试）: {e}")
+            return {"resumed": []}
+        by_uuid, by_upid = Engine._card_index(cards)
+        now = time.time()
+        resumed, waiting = [], []
+        for name, rec in list(paused.items()):
+            slug, uuid = rec.get("slug"), rec.get("uuid")
+            card = by_uuid.get(uuid) or by_upid.get(name.rsplit("/", 1)[-1])
+            official = _official_of(cards, uuid) or 0.0
+            ref_pct = _market_ref_pct(card, official)
+            gained = None
+            if ref_pct is not None and rec.get("refPct") is not None:
+                gained = float(rec["refPct"]) - float(ref_pct)     # >0 = 市场更贵了
+            due = float(rec.get("until") or 0) <= now
+            why = ""
+            if gained is not None and gained >= RECOVER_PP - 1e-9:
+                why = (f"市场主力价从 {fmt(float(rec['refPct']), 1)}% 回到 "
+                       f"{fmt(ref_pct, 1)}%（对手抬回去了 {gained:.1f}pp）")
+            elif due:
+                why = "停售时长到了"
+            if not why:
+                waiting.append(name)
+                continue
+            try:
+                if not bool(self.cfg.get("dry_run", True)) and not self.demo:
+                    hub.set_model_enabled(slug, uuid, True)
+            except Exception as e:                # noqa: BLE001
+                self.log.err(f"停售探测：恢复 {name} 失败 {e}")
+                continue
+            paused.pop(name, None)
+            resumed.append(name)
+            self.log.info(f"  {name}: 自动恢复竞价 —— {why}")
+        if resumed:
+            self.save_state()
+            self._update_rows(resumed, enabled=True)
+            self.bump()
+            # 恢复之后立刻按当前市场重新定价（不等主循环那一轮）
+            if not bool(self.cfg.get("dry_run", True)) and not self.demo:
+                self.start_run(live_requested=True)
+        return {"resumed": resumed, "waiting": waiting}
+
+    def _update_rows(self, models, enabled: bool) -> None:
+        """把界面上的行立刻改成新状态（不等下一轮）。"""
+        if not self.last:
+            return
+        names = set(models)
+        rows = []
+        for r in self.last.get("rows") or []:
+            if r.get("model") in names:
+                r = dict(r)
+                r["modelEnabled"] = bool(enabled)
+                r["reason"] = "hold_no_change" if enabled else "hold_paused"
+                r["reasonText"] = ("刚恢复竞价：正在按当前市场重新定价" if enabled
+                                   else "已停售")
+                r["action"] = "hold"
+            rows.append(r)
+        self.last = {**self.last, "rows": rows, "ts": time.time()}
+
     def status(self) -> dict:
         last = self.last or {}
         interval = max(60, int(self.cfg.get("interval_seconds") or 300))
@@ -863,6 +1016,7 @@ class Console:
             "lastTs": last.get("ts"),
             "lastSummary": last.get("summary"),
             "failStreak": self._fail_streak,
+            "sell": self.sell_job,
             "seq": self.seq,
         }
 
@@ -1031,7 +1185,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/halt/clear":
                 return self._json(CONSOLE.halt_clear(body.get("models") or []))
             if path == "/api/sell":
-                return self._json(CONSOLE.sell(
+                return self._json(CONSOLE.start_sell(
                     body.get("models") or [],
                     bool(body.get("enabled", False)),
                     body.get("minutes")))

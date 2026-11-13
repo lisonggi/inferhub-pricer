@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from "react"
+import { Fragment, useEffect, useMemo, useState } from "react"
 import {
   ChevronDown,
   ChevronRight,
@@ -19,7 +19,7 @@ import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { reasonLabel, reasonTone } from "@/lib/api"
 import { fmtPct, fmtPrice } from "@/lib/utils"
-import type { Row, Snapshot } from "@/types"
+import type { Row, Snapshot, Status } from "@/types"
 
 interface Props {
   snap: Snapshot | null
@@ -37,6 +37,8 @@ interface Props {
   onClearHalt?: (models: string[]) => Promise<void>
   /** 停售 / 恢复竞价（models 为空 = 一键全部；minutes = 停多久，0 = 等我手动恢复） */
   onSetSell?: (models: string[], enabled: boolean, minutes?: number) => Promise<void>
+  /** 停售/恢复的后台任务进度（一键全部要发 N 次请求，会显示"正在停售 3/19"） */
+  sellJob?: Status["sell"]
 }
 
 /** 折扣是主角：大字显示百分比，价格缩成一行小字。 */
@@ -110,6 +112,7 @@ export function ModelTable({
   onClearCaps,
   onClearHalt,
   onSetSell,
+  sellJob,
 }: Props) {
   const [q, setQ] = useState("")
   const [onlyChanges, setOnlyChanges] = useState(false)
@@ -120,6 +123,11 @@ export function ModelTable({
   const [clearingHalt, setClearingHalt] = useState(false)
   const [pauseMin, setPauseMin] = useState("30")
   const [sellingOff, setSellingOff] = useState(false)
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000)      // 停售倒计时
+    return () => clearInterval(t)
+  }, [])
   const running = busy
 
   const rows = useMemo(() => {
@@ -301,6 +309,13 @@ export function ModelTable({
             </span>
           </span>
           <span className="ml-auto flex flex-wrap items-center gap-1.5">
+            {sellJob?.state === "running" && (
+              <span className="flex items-center gap-1 text-[11px] text-primary">
+                <Loader2 className="h-3 w-3 animate-spin" />
+                正在{sellJob.enabled ? "恢复" : "停售"} {sellJob.done}/{sellJob.total}…
+                <span className="text-muted-foreground">（每个模型 1 次请求）</span>
+              </span>
+            )}
             <span className="text-[11px] text-muted-foreground">停多久</span>
             <select
               value={pauseMin}
@@ -332,7 +347,7 @@ export function ModelTable({
             <Button
               size="sm"
               variant="destructive"
-              disabled={sellingOff || rows.length === 0 || !onSetSell}
+              disabled={sellingOff || sellJob?.state === "running" || rows.length === 0 || !onSetSell}
               title="把现在所有在卖的模型全部停售（按上面的时长，到点自动恢复）"
               onClick={() => void sellOff([])}
             >
@@ -451,6 +466,109 @@ export function ModelTable({
                 const isSel = picked.has(r.model)
                 const open = expanded.has(r.model)
                 const perModel = r.maxPctOffSource === "model"
+                const paused = r.modelEnabled === false
+                if (paused) {
+                  // 停售期走另一套 UI：看的是**对手**的价，不是我的价
+                  const gained = r.pauseGainedPp
+                  const left = r.pauseUntil ? Math.max(0, Math.round(r.pauseUntil - now / 1000)) : null
+                  const up = gained !== null && gained > 0
+                  const down = gained !== null && gained < 0
+                  const done = gained !== null && gained >= 0.1 - 1e-9
+                  return (
+                    <TableRow key={r.model} className="bg-muted/40">
+                      <TableCell>
+                        <input
+                          type="checkbox"
+                          checked={isSel}
+                          onChange={() => toggle(r.model)}
+                          aria-label={`选择 ${r.model}`}
+                        />
+                      </TableCell>
+                      <TableCell className="font-mono text-xs">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-muted-foreground">{r.model}</span>
+                          <Badge variant="destructive" className="px-1 py-0 text-[10px]">
+                            已停售
+                          </Badge>
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-xs text-muted-foreground">
+                        <span className="text-[10px]">停售中，不显示我的价（恢复了重新定价）</span>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Off pct={r.refPctOff} price={r.refPrice} />
+                        <span className="text-[10px] text-muted-foreground">
+                          对手主力价 · {r.refUnits ?? "—"} 家
+                        </span>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {r.floorPctOff !== null ? (
+                          <Off pct={r.floorPctOff} price={r.floor} />
+                        ) : (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        )}
+                        <span className="text-[10px] text-muted-foreground">全市场最低</span>
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex flex-col gap-0.5 text-[11px] leading-tight">
+                          <span
+                            className={
+                              up ? "text-success" : down ? "text-destructive" : "text-muted-foreground"
+                            }
+                            title="停售之后市场主力价的变化（对手的自动程序有没有把价抬回去）"
+                          >
+                            {gained === null
+                              ? "还没读到市场价"
+                              : up
+                                ? `↑ 回升 ${gained.toFixed(1)}pp`
+                                : down
+                                  ? `↓ 又跌了 ${Math.abs(gained).toFixed(1)}pp`
+                                  : "→ 没动"}
+                            {r.pauseRefPct !== null && (
+                              <span className="text-muted-foreground">
+                                {" "}
+                                （停售时 {fmtPct(r.pauseRefPct)}
+                                {r.refPctOff !== null ? ` → 现在 ${fmtPct(r.refPctOff)}` : ""}）
+                              </span>
+                            )}
+                          </span>
+                          <span className="text-[10px] text-muted-foreground">
+                            {done
+                              ? "已回升够 → 正在自动恢复竞价"
+                              : `回升一格（0.1pp）就自动恢复${
+                                  r.pauseNeedPp !== null ? `，还差 ${r.pauseNeedPp.toFixed(1)}pp` : ""
+                                }`}
+                          </span>
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-xs">
+                        <div className="flex flex-col gap-1">
+                          {left !== null ? (
+                            <span className="text-muted-foreground">
+                              {left > 0
+                                ? `还有 ${Math.floor(left / 60)} 分 ${left % 60} 秒到点恢复`
+                                : "到点即可恢复"}
+                            </span>
+                          ) : (
+                            <span className="text-muted-foreground">等你手动恢复</span>
+                          )}
+                          <button
+                            className="w-fit rounded-md border border-primary/40 bg-primary/10 px-2 py-0.5 text-[10px] text-primary hover:bg-primary/20 disabled:opacity-50"
+                            disabled={sellingOff}
+                            title="不等了，立刻恢复竞价（马上按当前市场重新定价）"
+                            onClick={() => void sellOn([r.model])}
+                          >
+                            立即恢复
+                          </button>
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-right text-[10px] text-muted-foreground">
+                        停售中
+                      </TableCell>
+                      <TableCell />
+                    </TableRow>
+                  )
+                }
                 return (
                   <Fragment key={r.model}>
                     <TableRow

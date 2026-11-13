@@ -23,8 +23,8 @@ from .price import close_price, fmt, pct_of, price_of
 from . import ladder as ladder_map
 from .sensing import measure_supply
 
-PAUSE_MINUTES = 30               # 停售默认时长（到点自动恢复竞价）
-RECOVER_PP = 1.0                 # 市场主力价回到停售前 1.0pp 以上 -> 认为对手抬回去了
+PAUSE_MINUTES = 5                # 停售默认时长（到点自动恢复竞价）
+RECOVER_PP = 0.1                 # 市场主力价往回抬一格（0.1pp）就算回升 —— 步进就是 0.1
 SALES_WINDOW = 30 * 60            # 成交流水窗口：最近这么久内有这个模型的成交才算"卖得掉"
 BOOK_MIN_ROUNDS = 2               # 连续这么多轮"撮合簿里没我"才下结论（躲开改价后的目录延迟）
 NOBOOK_TTL = 6 * 3600             # "没挂出去"的记忆最多保留这么久（长时间无法确认就退回正常比价）
@@ -166,6 +166,11 @@ class ModelResult:
     delta_pp: Optional[float] = None
     capped: bool = False
     model_enabled: bool = True              # 这个模型我现在有没有在卖（停售 = False）
+    # ---- 停售专用（界面在停售期间显示对手行情与恢复进度，不显示我的价）----
+    pause_until: Optional[float] = None     # 停售到点时间
+    pause_ref_pct: Optional[float] = None   # 停售那一刻的市场主力价（折扣）
+    pause_gained_pp: Optional[float] = None # 市场回来多少 pp（>0 = 涨回去了 = 好事）
+    pause_need_pp: Optional[float] = None   # 还差多少 pp 才算恢复
     reason_text: str = ""                   # 决策原因的中文整句（界面只显示这个）
     note: str = ""
     written: bool = False
@@ -213,6 +218,10 @@ class ModelResult:
             "trial": self.trial, "capacityFull": self.capacity_full,
             "action": self.action, "reason": self.reason, "capped": self.capped,
             "modelEnabled": self.model_enabled,
+            "pauseUntil": self.pause_until,
+            "pauseRefPct": self.pause_ref_pct,
+            "pauseGainedPp": None if self.pause_gained_pp is None else round(self.pause_gained_pp, 2),
+            "pauseNeedPp": None if self.pause_need_pp is None else round(self.pause_need_pp, 2),
             "reasonText": self.reason_text,
             "note": self.note, "targetPctOff": self.target_pct_off,
             "targetPrice": self.target_price, "deltaPp": self.delta_pp,
@@ -511,19 +520,29 @@ class Engine:
             official = _f(row.get("officialInputPerMtok")) or 0.0
             pct = _f(row.get("pctOff"))
             rec = (self.state.get("paused") or {}).get(model_key) or {}
+            ref_pct, ref_units, floor_pct = self._market_snapshot(card, official)
+            anchor = _f(rec.get("refPct"))
+            gained = None if (anchor is None or ref_pct is None) else anchor - ref_pct
             resume, why = self._resume_decision(rec, row, card, official,
                                                model_key, now, live)
             if not resume:
                 left = int(max(0.0, float(rec.get("until") or 0) - now))
+                left_txt = f"还有 {left // 60} 分 {left % 60} 秒" if left else "已到点"
                 note = (control.text_for(Reason.HOLD_PAUSED) if not rec else
-                        f"停售中（还有 {left // 60} 分 {left % 60} 秒，"
-                        f"等对手的自动程序把价抬回去）：{why}")
+                        f"已停售 · {left_txt} · {why}")
                 return ModelResult(
                     model=model_key, slug=slug, uuid=uuid, upstream_model=str(upid),
                     action="hold", reason=Reason.HOLD_PAUSED.value,
                     official=official, my_pct_off=pct,
                     my_price=(price_of(official, pct) if pct else None),
-                    reason_text=note, model_enabled=False)
+                    reason_text=note, model_enabled=False,
+                    ref_price=(official * (1 - ref_pct / 100.0) if ref_pct else None),
+                    ref_units=int(ref_units or 0),
+                    floor=(official * (1 - floor_pct / 100.0) if floor_pct else None),
+                    pause_until=_f(rec.get("until")),
+                    pause_ref_pct=anchor, pause_gained_pp=gained,
+                    pause_need_pp=(None if gained is None
+                                   else max(0.0, RECOVER_PP - gained)))
             row = dict(row)
             row["enabled"] = True            # 本轮就当它已经恢复，继续正常比价 + 写价
 
@@ -952,6 +971,27 @@ class Engine:
         every = minutes * 60 * min(4.0, 2.0 ** min(2, idle))
         return (time.time() - float(last.get("ts") or 0)) >= every
 
+    @staticmethod
+    def _market_snapshot(card: Optional[dict], official: float):
+        """目录卡 -> (主力价折扣%, 主力档家数, 最低价折扣%)。停售期间就显示这几个数。"""
+        if not card or not official:
+            return None, 0, None
+        try:
+            units = ladder_map.build_ladder(card, None, 0, side="in").units
+        except Exception:                      # noqa: BLE001
+            return None, 0, None
+        if not units:
+            return None, 0, None
+        ref_price, ref_units = sensing.market_reference(units)[:2]
+        floor_pct = pct_of(official, units[0][0])
+        return ((pct_of(official, ref_price) if ref_price else None),
+                int(ref_units or 0), floor_pct)
+
+    @staticmethod
+    def _market_ref(card: Optional[dict], official: float) -> Tuple[Optional[float], int]:
+        ref_pct, ref_units, _floor = Engine._market_snapshot(card, official)
+        return ref_pct, ref_units
+
     def _resume_decision(self, rec: dict, row: dict, card: Optional[dict],
                          official: float, model_key: str, now: float,
                          live: bool) -> Tuple[bool, str]:
@@ -966,12 +1006,7 @@ class Engine:
             # 没有停售记录（可能是别处手动关的）：给一个默认窗口，照常等
             rec = {"until": now + PAUSE_MINUTES * 60, "refPct": None, "auto": True}
             self.state.setdefault("paused", {})[model_key] = rec
-        ref_pct = None
-        if official and card:
-            ref_price = sensing.market_reference(
-                ladder_map.build_ladder(card, None, 0, side="in").units)[0]
-            if ref_price:
-                ref_pct = pct_of(official, ref_price)
+        ref_pct, _units, _floor = self._market_snapshot(card, official)
         why = ""
         if rec.get("refPct") is not None and ref_pct is not None:
             gained = float(rec["refPct"]) - float(ref_pct)     # >0 = 市场比停售时更贵

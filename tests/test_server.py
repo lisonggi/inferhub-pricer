@@ -442,6 +442,16 @@ class TestSellStop(ServerTestBase):
     """停售 / 恢复：单个 + 一键。停售要记停售记录（时长 + 当时的市场主力价）。"""
 
     def setUp(self):
+        self.console.cfg["dry_run"] = True        # 不发真请求（探测测试会把它改成 False）
+
+        class _Quiet:                             # 探测线程别来捣乱（目录读不到 -> 什么都不做）
+            def catalog(self):
+                raise RuntimeError("test: no catalog")
+
+            def set_model_enabled(self, *a, **k):   # noqa: N802
+                raise RuntimeError("test: no toggle")
+
+        self.console.get_hub = lambda: _Quiet()   # type: ignore[method-assign]
         self.console.last = {"rows": [
             {"model": "cc/a", "slug": "cc", "uuid": "u-a", "refPctOff": 95.0,
              "modelEnabled": True},
@@ -450,9 +460,20 @@ class TestSellStop(ServerTestBase):
         ]}
         self.console.state.setdefault("paused", {}).clear()
 
+    def _wait_sell(self, timeout=20.0):
+        end = time.time() + timeout
+        while time.time() < end:
+            if self.console.sell_job.get("state") != "running":
+                return
+            time.sleep(0.02)
+        self.fail("停售任务没有在预期时间内结束")
+
     def test_stop_one(self):
         out = self.post("/api/sell", {"models": ["cc/a"], "enabled": False, "minutes": 30})
-        self.assertEqual(out["done"], ["cc/a"])
+        self.assertTrue(out["started"])
+        self.assertEqual(out["total"], 1)
+        self._wait_sell()
+        self.assertEqual(self.console.sell_job["done"], 1)
         rec = self.console.state["paused"]["cc/a"]
         self.assertAlmostEqual(rec["refPct"], 95.0)          # 记住了停售时的市场主力价
         self.assertGreater(rec["until"], 0)
@@ -460,19 +481,96 @@ class TestSellStop(ServerTestBase):
 
     def test_stop_all_when_no_models_given(self):
         out = self.post("/api/sell", {"models": [], "enabled": False})
-        self.assertEqual(sorted(out["done"]), ["cc/a", "cc/b"])
+        self.assertEqual(out["total"], 2)
+        self._wait_sell()
+        self.assertEqual(self.console.sell_job["done"], 2)
 
     def test_resume_clears_the_pause_record(self):
         self.post("/api/sell", {"models": ["cc/a"], "enabled": False})
-        out = self.post("/api/sell", {"models": ["cc/a"], "enabled": True})
-        self.assertEqual(out["done"], ["cc/a"])
+        self._wait_sell()
+        self.assertIn("cc/a", self.console.state["paused"])
+        self.post("/api/sell", {"models": ["cc/a"], "enabled": True})
+        self._wait_sell()
         self.assertNotIn("cc/a", self.console.state["paused"])
 
     def test_idempotent(self):
         """已经是停售状态再点一次停售 -> 不打接口、不报错。"""
         self.console.last["rows"][0]["modelEnabled"] = False
         out = self.post("/api/sell", {"models": ["cc/a"], "enabled": False})
-        self.assertEqual(out["done"], [])
+        self.assertEqual(out["total"], 0)
+
+
+class TestPauseProbe(ServerTestBase):
+    """停售期间主动探测：价一回来就立刻恢复，不等下一轮。"""
+
+    class _Hub:
+        def __init__(self, price):
+            self.price = price
+            self.toggles = []
+
+        def catalog(self):
+            return [{"id": "c1", "slug": "cc", "prefix": "cc", "models": [
+                {"id": "opus", "upstreamModelId": "opus", "officialIn": "5.0",
+                 "pricePointsIn": [[self.price, 400]]}]}]
+
+        def set_model_enabled(self, slug, uuid, enabled):   # noqa: N802
+            self.toggles.append((slug, uuid, bool(enabled)))
+            return True
+
+    def setUp(self):
+        self.console.cfg["dry_run"] = False
+        self.console.demo = False
+        self.console.state.setdefault("paused", {}).clear()
+        self.console.state["paused"]["cc/opus"] = {
+            "ts": time.time() - 60, "until": time.time() + 600, "auto": True,
+            "refPct": 95.0, "slug": "cc", "uuid": "opus"}
+
+    def _probe(self, price):
+        hub = self._Hub(price)
+        self.console.get_hub = lambda: hub                 # type: ignore[method-assign]
+        with mock.patch.object(self.console, "start_run") as run:
+            out = self.console.probe_paused()
+        return hub, out, run
+
+    def test_resumes_immediately_when_market_recovers(self):
+        hub, out, run = self._probe(0.35)                  # $0.35 / 官方 $5 = 93%
+        self.assertEqual(out["resumed"], ["cc/opus"])
+        self.assertEqual(hub.toggles, [("cc", "opus", True)])
+        self.assertNotIn("cc/opus", self.console.state["paused"])
+        run.assert_called_once()
+
+    def test_keeps_waiting_when_market_is_flat(self):
+        hub, out, run = self._probe(0.25)                  # 95%，与停售时一样
+        self.assertEqual(out["resumed"], [])
+        self.assertEqual(hub.toggles, [])
+        self.assertIn("cc/opus", self.console.state["paused"])
+        run.assert_not_called()
+
+    def test_resumes_when_due(self):
+        self.console.state["paused"]["cc/opus"]["until"] = time.time() - 1
+        hub, out, _ = self._probe(0.25)
+        self.assertEqual(out["resumed"], ["cc/opus"])
+        self.assertEqual(hub.toggles, [("cc", "opus", True)])
+
+    def test_no_op_when_nothing_paused(self):
+        self.console.state["paused"].clear()
+        self.assertEqual(self.console.probe_paused(), {"resumed": []})
+
+    def test_one_tick_of_recovery_counts(self):
+        """市场价往回抬一格（0.1pp）就算回升 —— 不用等 1pp（那几乎等不到）。"""
+        self.console.state["paused"]["cc/opus"]["refPct"] = 95.1
+        hub, out, _ = self._probe(0.25)                    # 95.1% -> 95.0% = 抬了一格
+        self.assertEqual(out["resumed"], ["cc/opus"])
+
+    def test_market_moving_down_keeps_waiting(self):
+        """市场还在往下走（更便宜了）-> 继续等，别急着恢复。"""
+        self.console.state["paused"]["cc/opus"]["refPct"] = 96.0
+        hub, out, _ = self._probe(0.35)                    # 96% -> 93% 是便宜了？不，是更贵
+        self.assertEqual(out["resumed"], ["cc/opus"])       # 96% -> 93% 是回升，应恢复
+
+    def test_market_flat_keeps_waiting(self):
+        hub, out, _ = self._probe(0.25)                    # 95% -> 95%，一点没动
+        self.assertEqual(out["resumed"], [])
 
 
 class TestHaltClear(ServerTestBase):

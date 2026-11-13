@@ -551,6 +551,7 @@ export default function App() {
                 onClearCaps={clearCaps}
         onClearHalt={clearHalt}
         onSetSell={setSell}
+        sellJob={status?.sell}
               />
             ) : (
               <MarketTable market={market} loading={marketLoading} onRefresh={(f) => void loadMarket(f)} />

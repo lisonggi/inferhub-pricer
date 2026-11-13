@@ -18,6 +18,14 @@ export interface Status {
   running?: boolean
   job?: "idle" | "running" | "done" | "error"
   failStreak?: number
+  /** 停售/恢复后台任务的进度（一键全部要发 N 次请求） */
+  sell?: {
+    state: "idle" | "running" | "done" | "error"
+    total: number
+    done: number
+    enabled: boolean
+    error?: string | null
+  }
   lastMode: Mode | null
   lastTs: number | null
   lastSummary: Summary | null
@@ -109,6 +117,14 @@ export interface Row {
   capped: boolean
   /** 这个模型我现在有没有在卖（停售 = false） */
   modelEnabled: boolean
+  /** 停售到点时间（秒级时间戳） */
+  pauseUntil: number | null
+  /** 停售那一刻的市场主力价（折扣 %） */
+  pauseRefPct: number | null
+  /** 市场回来多少 pp（>0 = 对手把价抬回去了） */
+  pauseGainedPp: number | null
+  /** 还差多少 pp 才算恢复 */
+  pauseNeedPp: number | null
   note: string
   targetPctOff: number | null
   targetPrice: number | null
