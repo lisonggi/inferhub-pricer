@@ -277,13 +277,15 @@ def _supply_units(sales: Optional[dict], model_key: str, slot: Optional[int],
 
     if slot is not None:
         return max(0, int(slot)), "measured", last_ago, farm_n
+    # 「最近成交过」只能证明**有货**（>0），不能证明有几家 ——
+    # 绝不能拿"我这一档一共几家"当我的家数（那一档里绝大多数是别人）。
+    est = (min(cnt, capacity) if capacity is not None else cnt) if cnt > 0 else 0
     if last_ago is not None and last_ago <= window:
-        # 正向证据优先：最近真的成交过 -> 我一定有货（比"簿里没我"更硬）
-        return max(1, cnt), "sold", last_ago, farm_n
+        return max(1, est), "sold", last_ago, farm_n
     if no_book:
         return 0, "no-book", last_ago, farm_n
     if cnt > 0:
-        return (min(cnt, capacity) if capacity is not None else cnt), "estimate", last_ago, farm_n
+        return est, "estimate", last_ago, farm_n
     return (min(listed, capacity) if capacity is not None else listed), "estimate", last_ago, farm_n
 
 # ---------------------------------------------------------------------------

@@ -305,6 +305,24 @@ class TestCycle(unittest.TestCase):
         report = ih.Engine(hub, cfg(), {}, LOG).run(live=False)
         self.assertEqual(report.rows[0].my_units, 12)
 
+    def test_sold_does_not_report_the_whole_tier(self):
+        """最近成交过只能证明"有货"，绝不能把整档家数当成我的家数。
+
+        实测踩过的坑：deepseek-v4-flash 那一档 214 家（我最多 13 个号），
+        结果界面显示"我 214 家"，对手比较直接失效。
+        """
+        rows = [row(pct=80.0, enabledProviderCount=173, totalProviderCount=173)]
+        from datetime import datetime, timezone
+        just_now = datetime.now(timezone.utc).isoformat().replace("+00:00", "+00")
+        hub = FakeHub(market={}, cards=[card([[2.0, 214], [3.0, 50]])],
+                      pool=pool(routable=13), asks=asks(rows=rows),
+                      ledger=[{"model": "cc/m1", "created_at": just_now}])
+        report = ih.Engine(hub, cfg(), {}, LOG).run(live=False)
+        r = report.rows[0]
+        self.assertEqual(r.my_units_source, "sold")
+        self.assertEqual(r.my_units, 13)                       # min(214, 能接单 13)
+        self.assertEqual(r.rival_units, 213)                   # 214 - 我 1（未校准只剔 1）
+
     def test_only_me_means_no_competition(self):
         """整档都是我自己的账号（已校准）-> 没有对手 -> 不动（不能自己跟自己竞价）。"""
         rows = [row(pct=80.0, enabledProviderCount=7)]
