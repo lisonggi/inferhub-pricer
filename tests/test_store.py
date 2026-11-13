@@ -233,8 +233,10 @@ class TestLedger(unittest.TestCase):
 
     def test_keeps_the_historical_key_names(self):
         """换布局会让线上已有的几万条流水作废（水位归零 -> 重复计数）。"""
+        # 老的四个键一个没动（线上几万条流水仍在），新加的是：按 id 去重 / 按模型累计收入 / 起点
         self.assertEqual(sorted(Ledger().to_dict()),
-                         ["sales", "sales_count", "sales_recent", "sales_watermark"])
+                         ["sales", "sales_amounts", "sales_count", "sales_last_id",
+                          "sales_recent", "sales_since", "sales_watermark"])
 
     def test_roundtrip(self):
         led = Ledger()

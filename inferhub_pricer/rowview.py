@@ -94,6 +94,8 @@ FIELDS: List[Field] = [
     F("routable", "routable", None, "该 upstream 当前能接单的账号数"),
     F("lastSaleAgo", "last_sale_ago", None, "我这个模型上一次成交是多少秒前"),
     F("farmSales", "farm_sales", None, "最近窗口内我一共成交多少笔"),
+    F("incomeTotal", "income_total", 6,
+      "这个模型累计给我赚了多少 USD（自本机开始记录成交流水起；平台没有按模型的收入接口）"),
     F("unlisted", "unlisted", None, "我比公开最低价便宜、撮合簿里却没我这一档"),
     F("unlistedRounds", "unlisted_rounds", None, "连续多少轮处于上一条状态"),
     # -- 在线估计 ----------------------------------------------------------

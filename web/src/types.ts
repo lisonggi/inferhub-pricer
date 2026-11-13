@@ -67,6 +67,11 @@ export interface Row {
   lastSaleAgo: number | null
   /** 我最近窗口内一共成交了多少笔（证明号池在出货） */
   farmSales: number | null
+  /**
+   * 这个模型累计给我赚了多少 USD。
+   * 口径：自本机开始记录成交流水起（平台没有"按模型的收入"接口，只能逐行累加流水）。
+   */
+  incomeTotal: number | null
   /** 我比公开最低价还便宜、撮合簿里却没有我这一档（= 平台没挂我的卖单） */
   unlisted: boolean | null
   /** 连续多少轮处于上面那个状态 */

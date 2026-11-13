@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 
 import json
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
@@ -29,7 +30,13 @@ from .sensing import f as _f, i as _i
 SALES_WINDOW = 30 * 60            # 成交流水窗口：最近这么久内有这个模型的成交才算"卖得掉"
 BOOK_MIN_ROUNDS = 2               # 连续这么多轮"撮合簿里没我"才下结论（躲开改价后的目录延迟）
 LEDGER_KEEP = 4000                # 流水时间戳最多留这么多条（约 = 最近几千笔）
-LEDGER_MAX_PAGES = 3              # 一轮最多翻几页成交流水（平台一页最多 100 行）
+# 一轮最多翻几页成交流水（平台一页最多 100 行）。
+# 原来固定 3 页 = 300 行，而实测流量约 111 行/分钟、一轮间隔 5 分钟 ≈ 550 行 —— 必然截断；
+# 更糟的是水位在第 1 页就跳到最新，被截掉的那段**永远不会重扫**（线上 364 次扫描里 235 次
+# 正好报"新增 300 笔"，就是撞上限的签名）。现在按"这轮实际跨了多长时间"估算需要几页，
+# 上限只用来防跑飞：12 页 ≈ 1200 行 ≈ 11 分钟流量，加上一轮其它请求仍远低于 30 次/分钟。
+LEDGER_MAX_PAGES = 12
+LEDGER_MIN_PAGES = 2              # 至少翻两页：一页用来测流量密度，一页用来确认真的追上了
 
 # ---- 「我到底挂出了几家」的实测（唯一可信口径，见 AGENTS.md 2.1）-------------
 # 平台没有任何按模型字段能回答这个问题；唯一随它变化的观测量是撮合簿
@@ -104,6 +111,7 @@ class ModelResult:
     my_units_source: str = "estimate"       # sold / no-book / estimate
     last_sale_ago: Optional[int] = None     # 这个模型我上一次成交是多少秒前（None = 最近没成交）
     farm_sales: int = 0                     # 我最近窗口内一共成交了多少笔（证明号池在出货）
+    income_total: Optional[float] = None    # 这个模型累计给我赚了多少 USD（自本机开始记录流水起）
     unlisted: bool = False                  # 我比公开最低价还便宜、撮合簿里却没有我这一档
     unlisted_rounds: int = 0                # 连续多少轮处于上面那个状态
     slot_count: int = 0                     # 撮合簿里我这一档一共几家（含对手）
@@ -248,11 +256,38 @@ class Engine:
         store = Store(self.state)
         ledger = store.ledger()
         by_model, counts = ledger.by_model, ledger.counts
-        watermark = ledger.watermark
+        # 边界用"本轮开始时"的快照值。不能拿 ledger.last_id 边加边比 ——
+        # 一页里的行是按 id **从大到小**排的，边加边比会把同一页剩下的行全判成"见过"。
+        watermark, last_id0 = ledger.watermark, ledger.last_id
+
+        consumed: set = set()          # 本轮已经收下的流水 id（翻页漂移时同一行会出现在两页）
+
+        def _seen(row) -> bool:
+            """这条流水在**本轮开始之前**就已经算过了吗（边界判据，不含本轮内存去重）。"""
+            rid = _i(row.get("id"))
+            ts = _ts(row.get("created_at"))
+            if rid is not None and last_id0 and rid <= last_id0:
+                return True                  # id 判据：精确
+            return ts is not None and ts <= watermark
+
+        def _duplicate(row) -> bool:
+            """本轮里刚才是不是已经收过这一条了（新行会把旧行往下挤，两页可能各读到一次）。"""
+            rid = _i(row.get("id"))
+            if rid is None:
+                return False
+            if rid in consumed:
+                return True
+            consumed.add(rid)
+            return False
 
         fresh = 0
         new_by_model: Dict[str, int] = {}
+        budget = LEDGER_MIN_PAGES      # 本轮打算翻几页（第 1 页之后按实际流量密度修正）
+        pages = 0
+        caught_up = False              # 真的翻到"以前算过的边界"了吗
         for page in range(1, LEDGER_MAX_PAGES + 1):
+            if page > budget:
+                break
             try:
                 data = self.hub.ledger(page=page, page_size=100)
             except Exception as e:  # noqa: BLE001
@@ -260,20 +295,38 @@ class Engine:
                 break
             rows = data.get("rows") or []
             if not rows:
+                caught_up = True
                 break
-            oldest = None
+            pages = page
+            oldest = newest = None
             for row in rows:
-                ts, model = _ts(row.get("created_at")), row.get("model")
+                ts = _ts(row.get("created_at"))
                 if ts is None:
                     continue
                 oldest = ts if oldest is None else min(oldest, ts)
-                if not model or ts <= watermark:
+                newest = ts if newest is None else max(newest, ts)
+                model = row.get("model")
+                if not model or _seen(row) or _duplicate(row):
                     continue
-                ledger.add(ts, model)          # 最后一次成交时间 / 累计笔数 / 水位
+                amount = _f(row.get("amount_usdc"))
+                if amount is not None and str(row.get("direction") or "credit") != "credit":
+                    amount = -amount
+                ledger.add(ts, model, amount=amount, row_id=row.get("id"))
                 new_by_model[model] = new_by_model.get(model, 0) + 1
                 fresh += 1
-            # 已经翻到手头已知的旧数据（或没更多数据）就不再浪费请求
-            if oldest is None or oldest <= watermark or not data.get("hasMore"):
+            # 第 1 页顺便量一下流量密度：这页覆盖多少秒、要追多少秒 -> 这轮该翻几页。
+            # 平时追上只需 1 次请求；成交密集时自动多翻，而不是硬截在 300 行。
+            if page == 1 and oldest is not None and newest is not None and newest > oldest:
+                if not watermark:
+                    # 头一次跑（没有历史边界）：能翻多深翻多深，只受上限约束
+                    budget = LEDGER_MAX_PAGES
+                else:
+                    gap = max(0.0, newest - watermark)      # 要追多久
+                    need = int(math.ceil(gap / (newest - oldest))) + 1
+                    budget = max(LEDGER_MIN_PAGES, min(LEDGER_MAX_PAGES, need))
+            # 这页最旧的那行以前就算过（或平台说没有更多了）-> 已经追上，停
+            if _seen(rows[-1]) or not data.get("hasMore"):
+                caught_up = True
                 break
 
         now = time.time()
@@ -281,11 +334,19 @@ class Engine:
             ledger.trim(LEDGER_KEEP)               # 只留最近 LEDGER_KEEP 笔
             store.put_ledger(ledger)
             watermark = ledger.watermark
+        if fresh and not caught_up:
+            # 不装作没漏：这段窗口里可能有成交没被算进笔数与收入
+            self.log.warn(f"成交流水本轮翻到第 {pages} 页仍未追上更早的成交"
+                          f"（上限 {LEDGER_MAX_PAGES} 页）：更早那段不会重扫，"
+                          f"笔数与收入会偏小")
         window_by_model = ledger.window(now, SALES_WINDOW)
         window_total = sum(window_by_model.values())
         if fresh:
-            self.log.info(f"成交流水：新增 {fresh} 笔，最近 {SALES_WINDOW // 60} 分钟我共成交 {window_total} 笔")
+            self.log.info(f"成交流水：新增 {fresh} 笔（{pages} 页，"
+                          f"{'已追上' if caught_up else '未追上'}），"
+                          f"最近 {SALES_WINDOW // 60} 分钟我共成交 {window_total} 笔")
         return {"by_model": by_model, "count_by_model": counts, "new_by_model": new_by_model,
+                "amount_by_model": ledger.amounts, "income_since": ledger.since,
                 "window_by_model": window_by_model, "window_sales": window_total,
                 "farm": window_total, "window": float(SALES_WINDOW), "now": now}
 
@@ -478,6 +539,7 @@ class Engine:
                     official=official, my_pct_off=pct,
                     my_price=(price_of(official, pct) if pct else None),
                     reason_text=note, model_enabled=False,
+                    income_total=(sales.get("amount_by_model") or {}).get(model_key),
                     ref_price=(official * (1 - ref_pct / 100.0) if ref_pct else None),
                     ref_units=int(ref_units or 0),
                     floor=(official * (1 - floor_pct / 100.0) if floor_pct else None),
@@ -567,6 +629,7 @@ class Engine:
         result.my_units_source = facts.my_units_source
         result.last_sale_ago = facts.last_sale_ago
         result.farm_sales = int((sales.get("window_sales") or 0))
+        result.income_total = (sales.get("amount_by_model") or {}).get(model_key)
         result.unlisted = facts.unlisted
         result.unlisted_rounds = facts.unlisted_rounds
         result.slot_count = int(facts.tier_units or 0)

@@ -238,18 +238,38 @@ class Ledger:
     def __init__(self, by_model: Optional[Dict[str, float]] = None,
                  counts: Optional[Dict[str, int]] = None,
                  recent: Optional[List[list]] = None,
-                 watermark: float = 0.0) -> None:
+                 watermark: float = 0.0,
+                 last_id: int = 0,
+                 amounts: Optional[Dict[str, float]] = None,
+                 since: float = 0.0) -> None:
         self.by_model: Dict[str, float] = dict(by_model or {})
         self.counts: Dict[str, int] = dict(counts or {})
         self.recent: List[list] = list(recent or [])
         self.watermark: float = float(watermark or 0.0)
+        # 平台每条流水都有一个递增的 id —— 这才是**精确**的去重键。
+        # 按页码翻页时新成交会把旧行往下挤，同一行可能被两页各读到一次；
+        # 记下"已消费的最大 id"，重复读到就不会重复计数。
+        self.last_id: int = int(last_id or 0)
+        # 每个模型累计给我赚了多少（USD）。平台没有"按模型的收入"接口，
+        # 只能从流水里逐行累加 —— 所以口径是"自本机开始记录流水起"。
+        self.amounts: Dict[str, float] = dict(amounts or {})
+        self.since: float = float(since or 0.0)
 
-    def add(self, ts: float, model: str) -> None:
-        """记一笔成交：模型最后一次成交时间取 max，累计笔数 +1，水位抬高。"""
+
+    def add(self, ts: float, model: str, amount: Optional[float] = None,
+            row_id=None) -> None:
+        """记一笔成交：最后一次成交时间取 max，笔数 +1，水位/id 抬高，收入累加。"""
         self.by_model[model] = max(float(self.by_model.get(model, 0.0)), float(ts))
         self.counts[model] = int(self.counts.get(model, 0)) + 1
         self.recent.append([float(ts), str(model)])
         self.watermark = max(self.watermark, float(ts))
+        rid = _i(row_id)
+        if rid is not None:
+            self.last_id = max(self.last_id, int(rid))
+        if amount:
+            self.amounts[model] = round(float(self.amounts.get(model, 0.0)) + float(amount), 6)
+            if not self.since:
+                self.since = float(ts)
 
     def trim(self, keep: int) -> "Ledger":
         """只留最近 keep 笔（否则状态文件会无限长大）。"""
@@ -268,7 +288,9 @@ class Ledger:
 
     def to_dict(self) -> dict:
         return {"sales": self.by_model, "sales_count": self.counts,
-                "sales_recent": self.recent, "sales_watermark": self.watermark}
+                "sales_recent": self.recent, "sales_watermark": self.watermark,
+                "sales_last_id": self.last_id, "sales_amounts": self.amounts,
+                "sales_since": self.since}
 
     @classmethod
     def from_dict(cls, d: Optional[dict]) -> "Ledger":
@@ -279,7 +301,12 @@ class Ledger:
         recent = [[float(t), str(m)] for t, m in (d.get("sales_recent") or [])
                   if isinstance(t, (int, float)) and m]
         return cls(by_model=by_model, counts=counts, recent=recent,
-                   watermark=float(_f(d.get("sales_watermark")) or 0.0))
+                   watermark=float(_f(d.get("sales_watermark")) or 0.0),
+                   last_id=int(_i(d.get("sales_last_id")) or 0),
+                   amounts={str(k): float(v)
+                            for k, v in _dict(d.get("sales_amounts")).items()
+                            if _f(v) is not None},
+                   since=float(_f(d.get("sales_since")) or 0.0))
 
 
 class Store:

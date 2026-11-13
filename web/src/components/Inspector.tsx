@@ -8,7 +8,7 @@ import { Power, SlidersHorizontal } from "lucide-react"
 
 import { PriceRuler } from "@/components/PriceRuler"
 import { Button } from "@/components/ui/button"
-import { cn, fmtPct, fmtPrice } from "@/lib/utils"
+import { cn, fmtPct, fmtPrice, fmtUsd } from "@/lib/utils"
 import type { Row } from "@/types"
 
 interface Props {
@@ -263,6 +263,11 @@ export function Inspector(props: Props) {
         <Field label="最近成交价" value={`${fmtPct(row.lastRatePctOff)} · $${fmtPrice(row.lastRate)}`} />
         <Field label="我上次成交" value={ago(row.lastSaleAgo)} />
         <Field label="我 30 分钟成交" value={`${row.farmSales ?? 0} 笔`} />
+        <Field
+          label="累计收入"
+          value={row.incomeTotal === null ? "—" : `$${fmtUsd(row.incomeTotal)}`}
+          title="这个模型累计给我赚了多少。口径 = 自本机开始记录成交流水起（平台没有按模型的收入接口）"
+        />
         <Field label="成交速率" value={row.salesRate === null ? "—" : `${row.salesRate.toFixed(2)} 笔/分`} />
         <Field label="产能" value={row.capacityFull ? "吃满" : row.util === null ? "—" : `${Math.round(row.util * 100)}%`} />
         <Field label="份额" value={row.share === null ? "—" : `${(row.share * 100).toFixed(1)}%`} />

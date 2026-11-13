@@ -42,6 +42,7 @@
     "routable",
     "lastSaleAgo",
     "farmSales",
+    "incomeTotal",
     "unlisted",
     "unlistedRounds",
     "share",
@@ -273,6 +274,11 @@
       "from": "farm_sales",
       "round": null,
       "note": "最近窗口内我一共成交多少笔"
+    },
+    "incomeTotal": {
+      "from": "income_total",
+      "round": 6,
+      "note": "这个模型累计给我赚了多少 USD（自本机开始记录成交流水起；平台没有按模型的收入接口）"
     },
     "unlisted": {
       "from": "unlisted",
