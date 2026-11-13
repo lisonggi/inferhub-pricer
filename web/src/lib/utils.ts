@@ -31,6 +31,19 @@ export function pctOffOf(
   return 100 * (1 - price / official)
 }
 
+/**
+ * 钱：平台的金额是字符串（"93.617781"），最多 6 位小数，去掉多余的 0，至少留 2 位。
+ * 收入 / 待结 / 余额都用它，口径统一。
+ */
+export function fmtUsd(v: string | number | null | undefined, maxDp = 6): string {
+  const n = typeof v === "string" ? Number(v) : v
+  if (n === null || n === undefined || !Number.isFinite(n)) return DASH
+  let s = n.toFixed(maxDp).replace(/0+$/, "")
+  if (s.endsWith(".")) s += "00"
+  else if (/\.\d$/.test(s)) s += "0"
+  return s
+}
+
 /** 折扣 -> 挂单价（官方价 × (1 - pctOff/100)） */
 export function priceOf(official: number | null | undefined, pctOff: number | null | undefined): number | null {
   if (!official || pctOff === null || pctOff === undefined) return null

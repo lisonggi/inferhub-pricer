@@ -21,9 +21,27 @@ import {
 import { Toaster } from "@/components/ui/sonner"
 import { api, withToken } from "@/lib/api"
 import { applyTheme, getTheme, watchSystemTheme, type Theme } from "@/lib/theme"
+import { cn, fmtUsd } from "@/lib/utils"
 import type {
   AccountInfo, Config, LogLine, MarketSnapshot, Row, Schema, Snapshot, Status,
 } from "@/types"
+
+/** 平台上余额字段的名字 -> 中国人一眼看懂的说法。收入放最前面，那是真正在意的数。 */
+const MONEY_LABELS: Record<string, string> = {
+  publisher_earnings: "收入",
+  payout_pending: "待结",
+  consumer_balance: "余额",
+}
+
+/** [key, 中文标签, 原值]；认识的按 收入/待结/余额 排，不认识的原样列在后面 */
+function moneyRows(balances?: Record<string, string>): Array<[string, string, string]> {
+  if (!balances) return []
+  const known = ["publisher_earnings", "payout_pending", "consumer_balance"].filter(
+    (k) => balances[k] !== undefined
+  )
+  const rest = Object.keys(balances).filter((k) => !known.includes(k))
+  return [...known, ...rest].map((k) => [k, MONEY_LABELS[k] ?? k, balances[k]] as [string, string, string])
+}
 
 export default function App() {
   const [status, setStatus] = useState<Status | null>(null)
@@ -48,6 +66,12 @@ export default function App() {
   const revRef = useRef(0)
   // 每秒走一次：状态条上的"快照有多旧"要自己会动，否则看起来像没刷新
   const [nowTs, setNowTs] = useState(() => Date.now())
+  /** 上一次把"我的那一半"（账号 / 余额 / 收入）拉下来的时刻 */
+  const [selfAt, setSelfAt] = useState<number | null>(null)
+  /** 渲染期的 dirty 镜像：refreshSelf 里要判断"用户是不是正在编辑参数" */
+  const dirtyRef = useRef(false)
+  /** 上次拉"我这一半"的时刻（节流用：别每次快照变动都去打 /me） */
+  const selfAtRef = useRef(Date.now())
   useEffect(() => {
     const t = setInterval(() => setNowTs(Date.now()), 1000)
     return () => clearInterval(t)
@@ -58,6 +82,10 @@ export default function App() {
     applyTheme(theme)
     return watchSystemTheme(() => applyTheme(getTheme()))
   }, [theme])
+
+  useEffect(() => {
+    dirtyRef.current = dirty
+  }, [dirty])
 
   // 参数改了没保存就关页面 —— 提醒一句（否则改了一半就没了）
   useEffect(() => {
@@ -89,6 +117,27 @@ export default function App() {
     }
   }, [])
 
+  /**
+   * "我的那一半"：账号（含余额 / 收入 / 待结）、参数、状态。
+   *
+   * 这一份东西不在 2 秒轮询里 —— 每次轮询都去打 /me 会白白吃掉限流额度。
+   * 所以它只在打开页面、以及按「刷新」时拉一次；拉完记一个时间戳，界面上能看见"刚刷过"。
+   */
+  const refreshSelf = useCallback(async (): Promise<AccountInfo | null> => {
+    const [st, cf, acc] = await Promise.allSettled([api.status(), api.config(), api.verify()])
+    if (st.status === "fulfilled") setStatus(st.value)
+    // 有未保存的参数改动时不要用服务端的旧值盖掉用户正在编辑的东西
+    if (cf.status === "fulfilled" && !dirtyRef.current) {
+      setCfg(cf.value)
+      setOrig(cf.value)
+    }
+    const info = acc.status === "fulfilled" ? acc.value : null
+    setAccount(info)
+    selfAtRef.current = Date.now()
+    setSelfAt(selfAtRef.current)
+    return info
+  }, [])
+
   /** 状态 + 快照一起刷新（SSE 收到状态事件时用） */
   const refreshLive = useCallback(async (force = false) => {
     const [st, sn] = await Promise.allSettled([
@@ -118,7 +167,16 @@ export default function App() {
     if (cf.status === "fulfilled") {
       setCfg(cf.value)
       setOrig(cf.value)
-      if (cf.value.has_key) void api.verify().then(setAccount).catch(() => setAccount(null))
+      if (cf.value.has_key) {
+        void api
+          .verify()
+          .then((a) => {
+            setAccount(a)
+            selfAtRef.current = Date.now()
+            setSelfAt(selfAtRef.current)
+          })
+          .catch(() => setAccount(null))
+      }
     }
     if (sn.status === "fulfilled") setSnap(sn.value)
     if (sc.status === "fulfilled") setSchema(sc.value)
@@ -224,6 +282,14 @@ export default function App() {
     }
   }, [refreshLive])
 
+  // 服务端每跑完一轮（含自动轮）就会换一份快照 —— 顺手把余额/收入也带上，
+  // 免得"收入"只有手动点刷新才动。30 秒最多一次，不浪费限流额度。
+  useEffect(() => {
+    if (!snap?.ts) return
+    if (Date.now() - selfAtRef.current < 30_000) return
+    void refreshSelf()
+  }, [snap?.ts, refreshSelf])
+
   // 一轮正在跑（手动或自动）时高频刷新：改价落地后界面几百毫秒内就能看到
   const running = !!(busy || status?.running || status?.job === "running")
   useEffect(() => {
@@ -235,11 +301,13 @@ export default function App() {
   const runCycle = useCallback(
     async (opts: { live?: boolean; readOnly?: boolean } = {}) => {
       setBusy(true)
-      const t = toast.loading(opts.readOnly ? "正在读市场…" : "正在跑一轮…", {
+      const t = toast.loading(opts.readOnly ? "正在刷新…" : "正在跑一轮…", {
         description: opts.readOnly
-          ? "读 /market、/catalog 和各 upstream 的报价，重新算一遍决策（不写价）"
+          ? "读市场报价 + 我自己的挂单/账号/余额/收入（不写价）"
           : "抓取市场报价并计算决策",
       })
+      // 「刷新」要立刻看到我这一半（余额、收入、账号）—— 不等引擎那一轮跑完
+      if (opts.readOnly) void refreshSelf()
       try {
         await api.run({ live: opts.live ?? !cfg?.dry_run })
         // 一轮可能十几秒到几十秒：轮询 job 状态，避免请求超时
@@ -271,28 +339,40 @@ export default function App() {
         const stamp = out.ts
           ? new Date(out.ts * 1000).toLocaleTimeString("zh-CN", { hour12: false })
           : new Date().toLocaleTimeString("zh-CN", { hour12: false })
+        // 跑完再拉一次：收入、余额、账号状态可能在这几秒里就变了
+        const me = opts.readOnly ? await refreshSelf() : null
         toast.success(
           opts.readOnly
-            ? `已读取市场：${s?.examined} 个模型，${s?.would_change ?? 0} 个要改价（没写）`
+            ? `已刷新：我的 ${s?.examined} 个挂单，${s?.would_change ?? 0} 个要改价（没写）`
             : real
               ? `检查 ${s?.examined} 个模型，改价 ${s?.changed} 个${s?.verified ? `，回读校验 ${s.verified} 个通过` : ""}`
               : `演练完成：${s?.would_change} 个模型需要调整`,
           {
             id: t,
-            description: `快照 ${stamp} · API 调用 ${s?.calls} 次 · 耗时 ${s?.duration}s${
-              real ? "" : " · 未下发任何改动"
-            }${s?.mismatch ? ` · ⚠ ${s.mismatch} 个回读不一致` : ""}`,
+            description: opts.readOnly
+              ? `收入 $${fmtUsd(me?.balances?.publisher_earnings)}${
+                  me?.balances?.payout_pending !== undefined
+                    ? ` · 待结 $${fmtUsd(me.balances.payout_pending)}`
+                    : ""
+                }${me?.balances?.consumer_balance !== undefined
+                  ? ` · 余额 $${fmtUsd(me.balances.consumer_balance)}`
+                  : ""} · 快照 ${stamp}`
+              : `快照 ${stamp} · API 调用 ${s?.calls} 次 · 耗时 ${s?.duration}s${
+                  real ? "" : " · 未下发任何改动"
+                }${s?.mismatch ? ` · ⚠ ${s.mismatch} 个回读不一致` : ""}`,
           }
         )
         await refreshLive(true)
         void loadMarket(true)          // 顺手把全市场行情也拉新（后台刷，不等）
+        // 每跑完一轮，余额/收入也跟着走一遍（1 次请求，不用你手动点）
+        if (!opts.readOnly) void refreshSelf()
       } catch (e) {
         toast.error("运行失败", { description: (e as Error).message, id: t })
       } finally {
         setBusy(false)
       }
     },
-    [cfg, refreshLive, loadMarket]
+    [cfg, refreshLive, loadMarket, refreshSelf]
   )
 
   const patch = useCallback((p: Partial<Config>) => {
@@ -500,7 +580,7 @@ export default function App() {
         onTheme={setTheme}
         onAccounts={() => setAccountsOpen(true)}
         onCalibrate={() => void calibrate()}
-        onReadMarket={() => void runCycle({ live: false, readOnly: true })}
+        onRefresh={() => void runCycle({ live: false, readOnly: true })}
         lastUpdate={snap?.ts ?? null}
         nowAt={nowTs}
       />
@@ -529,12 +609,27 @@ export default function App() {
           {(account.roles ?? []).map((r) => (
             <span key={r} className="rounded-sm border border-border px-1 text-[10px]">{r}</span>
           ))}
-          {account.balances && Object.keys(account.balances).length > 0 && (
-            <span className="num">
-              {Object.entries(account.balances).map(([k, v]) => `${k} ${v}`).join(" · ")}
+          {moneyRows(account.balances).map(([k, label, value]) => (
+            <span key={k} className="flex items-baseline gap-1" title={k}>
+              <span className="text-[10px] text-muted-foreground">{label}</span>
+              <span
+                className={cn(
+                  "num",
+                  k === "publisher_earnings" ? "font-semibold text-foreground" : "text-muted-foreground"
+                )}
+              >
+                ${fmtUsd(value)}
+              </span>
             </span>
-          )}
-          <span className="num ml-auto">{status?.keyMasked}</span>
+          ))}
+          <span className="num ml-auto flex items-center gap-2">
+            {selfAt !== null && (
+              <span className="text-[10px]" title="上一次把账号 / 余额 / 收入拉下来的时刻">
+                刷新于 {new Date(selfAt).toLocaleTimeString("zh-CN", { hour12: false })}
+              </span>
+            )}
+            <span>{status?.keyMasked}</span>
+          </span>
         </div>
       )}
 

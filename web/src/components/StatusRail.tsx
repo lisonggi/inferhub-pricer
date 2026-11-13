@@ -27,8 +27,8 @@ interface Props {
   onTheme: (t: Theme) => void
   onAccounts: () => void
   onCalibrate: () => void
-  /** 真的去市场读一遍（引擎只读路径：读行情、算决策、不写价） */
-  onReadMarket: () => void
+  /** 真的去市场读一遍，同时把我自己的挂单 / 账号 / 余额 / 收入重新拉一遍（不写价） */
+  onRefresh: () => void
   /** 快照时间（秒级时间戳） */
   lastUpdate: number | null
   /** 每秒走一次的当前时间（用来显示"快照多旧"） */
@@ -215,16 +215,16 @@ export function StatusRail(props: Props) {
             size="sm"
             variant="outline"
             className="h-7 px-2 text-[11px]"
-            onClick={props.onReadMarket}
+            onClick={props.onRefresh}
             disabled={running}
-            title="真的去市场读一遍：/market + /catalog + 各 upstream 报价，重新算一遍决策，但不写任何价格"
+            title="真的去市场读一遍（/market + /catalog + 各 upstream 的报价），同时把我的挂单、账号状态、余额与收入重新拉一遍 —— 全程不写任何价格"
           >
             {running ? (
               <Loader2 aria-hidden="true" className="h-3 w-3 animate-spin" />
             ) : (
               <RefreshCw aria-hidden="true" className="h-3 w-3" />
             )}
-            读市场
+            刷新
           </Button>
           <Button
             size="sm"
