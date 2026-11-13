@@ -1104,6 +1104,7 @@ class Console:
             "lastSummary": last.get("summary"),
             "failStreak": self._fail_streak,
             "sell": self.sell_job,
+            "probe": self.probe_job,
             "seq": self.seq,
         }
 
