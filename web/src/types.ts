@@ -166,7 +166,6 @@ export interface Config {
   price_basis: "input" | "output" | "blended"
   manage_unlisted: boolean
   skip_when_no_capacity: boolean
-  max_writes_per_cycle: number
   max_requests_per_minute: number
   transport?: "auto" | "urllib" | "curl"
   insecure_tls?: boolean

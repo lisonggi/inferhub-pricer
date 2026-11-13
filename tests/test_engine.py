@@ -21,7 +21,7 @@ LOG = ih.Log(None, verbose=False)
 
 def cfg(**kw) -> dict:
     base = {"dry_run": True, "cooldown_seconds_per_model": 0,
-            "max_writes_per_cycle": 0, "verify_writes": True}
+            "verify_writes": True}
     base.update(kw)
     return base
 
@@ -377,17 +377,18 @@ class TestCycle(unittest.TestCase):
         report = ih.Engine(hub, cfg(), {}, LOG).run(live=False)
         self.assertEqual(report.rows, [])
 
-    def test_write_cap_marks_pending_target(self):
-        cards = [card([[2.0, 1]], upid=f"m{i}", uuid=f"cc-m{i}") for i in range(3)]
+    def test_every_decision_is_written_in_the_same_round(self):
+        """没有「单轮改价上限」这回事：算出来几个就下发几个，一个都不许顺延。"""
+        cards = [card([[2.0, 1]], upid=f"m{i}", uuid=f"cc-m{i}") for i in range(6)]
         hub = FakeHub(market={}, cards=cards, pool=pool(),
-                      asks=asks(rows=[row(upid=f"m{i}", uuid=f"cc-m{i}") for i in range(3)]))
-        report = ih.Engine(hub, cfg(max_writes_per_cycle=1), {}, LOG).run(live=True)
-        pending = [r for r in report.rows if r.reason == "hold_write_cap"]
-        self.assertEqual(len(pending), 2)
-        self.assertTrue(all(r.target_pct_off is not None for r in pending))
+                      asks=asks(rows=[row(upid=f"m{i}", uuid=f"cc-m{i}") for i in range(6)]))
+        report = ih.Engine(hub, cfg(), {}, LOG).run(live=True)
+        self.assertEqual(len(hub.writes), 6)
+        self.assertEqual(report.changed, 6)
+        self.assertFalse([r for r in report.rows if "下一轮" in (r.note or "")])
 
 class TestRealtimeAndBudget(unittest.TestCase):
-    """改价后快照立刻反映；一轮中途就能推进度；写入按限流预算封顶。"""
+    """改价后快照立刻反映；一轮中途就能推进度；限流不丢决策。"""
 
     def test_write_updates_snapshot_immediately(self):
         """下发成功后，"我的出价"必须马上变成新价（否则界面要等下一轮才更新）。"""
@@ -423,8 +424,12 @@ class TestRealtimeAndBudget(unittest.TestCase):
         ih.Engine(hub, cfg(), {}, LOG, on_progress=on_progress).run(live=False)
         self.assertEqual([n for n, _ in seen], [1, 2, 3])     # 逐个增长，不是最后才给
 
-    def test_rate_budget_caps_writes(self):
-        """限流桶只剩几次就只改几个，其余顺延 —— 不去硬撞限流。"""
+    def test_rate_limit_never_drops_decisions(self):
+        """限流桶快空了也不许丢决策：限流器会自己等待，不能把改价推下一轮。
+
+        （之前按"这一分钟还剩几次"砍本轮改价数量，界面会冒出"本轮预算满 · 顺延"，
+        用户完全看不懂，而且改价白白晚 5 分钟。）
+        """
         cards = [card([[2.0, 300]], upid=f"m{i}", uuid=f"cc-m{i}") for i in range(5)]
         rows = [row(upid=f"m{i}", uuid=f"cc-m{i}", pct=60.0) for i in range(5)]
         hub = FakeHub(market={}, cards=cards, pool=pool(), asks=asks(rows=rows))
@@ -433,17 +438,15 @@ class TestRealtimeAndBudget(unittest.TestCase):
             per_minute = 25
 
             def remaining(self):
-                return 3
+                return 3                       # 只剩 3 次，但绝不该因此少改
 
             def wait(self):
                 return None
 
         hub.limiter = Limiter()
         report = ih.Engine(hub, cfg(), {}, LOG).run(live=True)
-        self.assertLessEqual(len(hub.writes), 1)              # 3 - 预留(2) = 1 次写入
-        pending = [r for r in report.rows if r.reason == "hold_write_cap"]
-        self.assertTrue(pending)
-        self.assertTrue(all(r.target_pct_off is not None for r in pending))
+        self.assertEqual(len(hub.writes), 5)                      # 决策一个都不丢
+        self.assertFalse([r for r in report.rows if r.reason == "hold_write_cap"])
 
     def test_reads_do_not_scale_with_model_count(self):
         """读请求是批量的：模型从 1 个变成 6 个，采集阶段请求数不变。"""
@@ -471,19 +474,11 @@ class TestRealtimeAndBudget(unittest.TestCase):
 
 
 class TestCycleMore(unittest.TestCase):
-    """TestCycle 的续篇：写入上限、过滤与各种降级。"""
+    """TestCycle 的续篇：过滤与各种降级。"""
 
-    def test_max_writes_per_cycle(self):
-        cards = [card([[2.0, 1]], upid=f"m{i}", uuid=f"cc-m{i}") for i in range(3)]
-        for c in cards:
-            c["models"][0]["pricePointsIn"] = [[2.0, 1]]
-        hub = FakeHub(market={}, cards=cards, pool=pool(),
-                      asks=asks(rows=[row(upid=f"m{i}", uuid=f"cc-m{i}") for i in range(3)]))
-        report = ih.Engine(hub, cfg(max_writes_per_cycle=2), {}, LOG).run(live=True)
-        self.assertEqual(len(hub.writes), 2)
-        self.assertEqual(report.changed, 2)
-        notes = [r.note for r in report.rows if "顺延" in r.note]
-        self.assertEqual(len(notes), 1)
+    def test_no_write_cap_in_report(self):
+        """原因码里不该再出现 hold_write_cap（连枚举成员都删了）。"""
+        self.assertFalse(hasattr(ih.control.Reason, "HOLD_WRITE_CAP"))
 
     def test_only_owned_upstreams_queried(self):
         """目录卡里有很多 upstream，但只有 pool 里我确实有账号的才会被请求。"""

@@ -125,6 +125,8 @@ export function ModelTable({
   }, [snap, q, onlyChanges])
 
   const capCount = Object.keys(modelCaps ?? {}).length
+  const sum = snap?.summary
+  const blockedCount = rows.filter((r) => r.reason === "hold_at_threshold").length
   const toggle = (model: string) =>
     setPicked((prev) => {
       const next = new Set(prev)
@@ -194,6 +196,38 @@ export function ModelTable({
             </Button>
           </div>
         </div>
+
+        {/* 本轮摘要 + 被上限挡住的一键放开 */}
+        {sum && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
+            <span>检查 <b className="text-foreground tabular">{sum.examined}</b></span>
+            <span>改价 <b className="text-foreground tabular">{sum.changed}</b></span>
+            {!!sum.verified && (
+              <span>回读校验 <b className="text-success tabular">{sum.verified}</b></span>
+            )}
+            {!!sum.mismatch && (
+              <span className="text-destructive">不一致 <b className="tabular">{sum.mismatch}</b></span>
+            )}
+            <span>耗时 <b className="text-foreground tabular">{sum.duration}s</b></span>
+            {blockedCount > 0 && (
+              <button
+                className="ml-auto rounded-md border border-warning/40 bg-warning/10 px-2 py-0.5 text-warning hover:bg-warning/20"
+                disabled={savingCap}
+                title="这些模型想抬/让价，但被自己的最高出价挡住了"
+                onClick={() =>
+                  void runCap(async () => {
+                    await onSetCaps?.(
+                      rows.filter((r) => r.reason === "hold_at_threshold").map((r) => r.model),
+                      99.9
+                    )
+                  })
+                }
+              >
+                {blockedCount} 个被最高出价挡住 → 一键设为 99.9%
+              </button>
+            )}
+          </div>
+        )}
 
         {/* 独立上限：批量设置 + 一键清除 */}
         <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2">

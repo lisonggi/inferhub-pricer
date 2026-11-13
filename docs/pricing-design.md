@@ -188,7 +188,7 @@ p* = argmax_{p}  p × λ̂(m, p) × (1 − 平台抽成)
 | `engine.py`（新）`_refresh_capacity` | 从 `usage-windows` / pool 汇总额度利用率与"是否吃满"→ `state.capacity` |
 | `engine.py`（新）`_refresh_outcome` | 记"上次降价后的成交是否变多"→ `state.outcome`（学习回撤用） |
 | `decide.py` | 改成"护栏 → 产能闭环 → 反价格战 → 学习回撤"四段式；`Reason` 增加 `raise_supply_tight / hold_price_war / hold_learning_rollback` |
-| `params.py` | **一行都不加**；只把 cooldown / max_writes / rate / recheck 收进「高级（自动）」 |
+| `params.py` | **一行都不加**；只把 cooldown / rate / recheck 收进「高级（自动）」 |
 | 前端 | 每行显示：产能是否吃满、我的份额、对手跟随倾向、最近成交、"为什么这么定价" |
 | 测试 | 博弈仿真：对手是「跟降机器人 / 固定价 / 消失」三种，各跑 200 轮，断言 ①不崩盘 ②收入不低于基线 ③涨价不超上限 |
 
@@ -234,7 +234,7 @@ p* = argmax_{p}  p × λ̂(m, p) × (1 − 平台抽成)
 | 参数 | 处理 |
 |---|---|
 | `cooldown_seconds_per_model` | **隐藏**，按平台目录刷新时间（40~60 秒）自动取 3 倍 |
-| `max_writes_per_cycle` | **隐藏**，按限流桶剩余自动算 |
+| ~~`max_writes_per_cycle`~~ | **删除**：不允许"本轮最多改 N 个"，限流自己等待即可 |
 | `max_requests_per_minute` | **隐藏**，固定 25（平台硬上限 30，留余量） |
 | `recheck_minutes` | **隐藏**，跟着额度刷新周期自动跑 |
 | `transport` / `insecure_tls` | **隐藏**，auto 已经会自动回退 curl |

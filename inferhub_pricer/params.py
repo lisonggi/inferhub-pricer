@@ -12,7 +12,7 @@
 不需要旋钮；这里只留"钱"和"运维"两类必须由人来定的事：
 
     钱：最多打多少折（max_pct_off）、绝对底价、恶意砸价线
-    运维：api_key、限速、冷却、单轮写入上限、单模型覆盖
+    运维：api_key、限速、冷却、单模型覆盖
 
 所以别再往里加"要不要让价 / 让多少 / 同价容差 / 防抖死区"这类东西 ——
 那些是策略，策略写死在 decide.py 里，用测试守住。
@@ -95,8 +95,6 @@ SPECS: Tuple[Spec, ...] = (
          '有的模型本来就该打到 99.9，一刀切会把它们卡死卖不出去'),
     Spec("cooldown_seconds_per_model", 180, INT, "advanced", "单模型冷却",
          "同一模型两次改价的最小间隔", minimum=0, maximum=86400, step=30, suffix="秒"),
-    Spec("max_writes_per_cycle", 6, INT, "advanced", "单轮最多改价",
-         "保护限速桶，多出来的顺延到下一轮", minimum=0, maximum=500, step=1, suffix="个"),
     Spec("max_requests_per_minute", 25, INT, "advanced", "请求限速",
          "平台硬上限 30 次/分钟（与 MCP 共享），留点余量",
          minimum=5, maximum=30, step=1, suffix="次/分"),

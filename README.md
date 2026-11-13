@@ -56,7 +56,7 @@
 - **涨价贴着同价带上沿**：目标 = 最低价 − 同价带 − 一格；`keep_cheapest_edge_pct` 默认 `0`，
   一分钱都不额外让。
 - **单轮限幅** `max_step_pp`（默认 5pp）、**防抖** `deadband_pct`、**单模型冷却**、
-  **单轮最多改价数**、**额度不足不让价**、**绝对底价** `min_price_pct_of_official` / `min_price_abs`、
+  **额度不足不让价**、**绝对底价** `min_price_pct_of_official` / `min_price_abs`、
   **恶意砸价不跟**。
 
 > 比较容差统一换算到 0.1pp 格点上：`band = max(最低价 × tie_band_pct%, 1.5 × 一格)`。
@@ -243,7 +243,6 @@ docker run -d --name ih-pricer -p 8787:8787 \
 | `tie_band_pct` / `deadband_pct` / `max_step_pp` | `0.5` / `0.3` / `5.0` | 同价带容差 / 防抖 / 单轮限幅 |
 | `min_pct_off` | `50` | 平台固定的最贵上限 |
 | `cooldown_seconds_per_model` | `180` | 同一模型两次改价的最小间隔 |
-| `max_writes_per_cycle` | `6` | 单轮最多改几个（保护限速桶） |
 | `max_requests_per_minute` | `25` | 平台硬上限 30（与 MCP 共享） |
 | `price_basis` | `input` | `input` / `output` / `blended` |
 | `verify_writes` | `true` | 改价后回读校验 |
@@ -269,8 +268,10 @@ docker run -d --name ih-pricer -p 8787:8787 \
 | 写入 | 每个要改的模型 1 次 | 平台没得选 |
 | 回读 | 每个写过的 upstream 1 次 | 一次校验该 upstream 的全部模型 |
 
-每轮开始先查这个桶还剩几次，**本轮最多改 `剩余 − 预留` 个**（预留给回读和余量），
-多出来的顺延下一轮并标 `hold_write_cap` —— 不会硬撞 429，也不会把一轮拖成几十秒。
+**本轮要改几个价完全由决策决定，没有"这一轮最多改 N 个"的闸门。** 平台限流由
+`RateLimiter.wait()` 自己阻塞等到有额度再发 —— 算好的决策一律当轮下发，绝不顺延
+（曾经加过一层"按剩余额度砍改价数量"，结果是决策明明算对了却晚 5 分钟才落地，
+界面上还冒出"本轮预算满 · 顺延"，纯属自找麻烦，已彻底删除）。
 日志会写清楚：`API 调用 12 次（读 5 + 写 7）`。
 
 界面侧：一轮在跑时，每处理完一个模型就推一次快照（0.4s 节流），

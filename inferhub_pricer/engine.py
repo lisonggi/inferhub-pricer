@@ -368,11 +368,19 @@ class Engine:
         calls0 = self.hub.calls
         cfg = self.cfg
 
-        try:
-            market = self.hub.market()
-        except Exception as e:  # noqa: BLE001
-            self.log.warn(f"拉取 /market 失败（继续，只用目录卡里的挂单）: {e}")
-            market = {}
+        # /market 只用于"目录是否滞后"的交叉校验和展示，不参与定价核心 ->
+        # 每 3 轮取一次就够（省 2/3 的调用），拿不到也不影响决策。
+        meta = self.state.setdefault("meta", {})
+        round_no = int(meta.get("round_no") or 0) + 1
+        meta["round_no"] = round_no
+        market = meta.get("market_cache") or {}
+        if round_no % 3 == 1 or not market:
+            try:
+                market = self.hub.market() or {}
+                meta["market_cache"] = market
+            except Exception as e:  # noqa: BLE001
+                self.log.warn(f"拉取 /market 失败（继续，只用目录卡里的挂单）: {e}")
+                market = {}
         try:
             cards = self.hub.catalog()
         except Exception as e:  # noqa: BLE001
@@ -405,21 +413,9 @@ class Engine:
         report = CycleReport(dry_run=not live, upstreams=sorted(upstreams))
         written: Dict[str, Dict[str, Tuple[str, float]]] = {}
         cooldown = float(cfg.get("cooldown_seconds_per_model") or 0)
-        max_writes = int(cfg.get("max_writes_per_cycle") or 0)
 
-        # 写入是按模型一个一个发的（平台没有批量接口），所以这里先看限流桶还剩多少额度，
-        # 只改"这一分钟真能打出去"的数量，剩下的顺延下一轮 —— 硬打只会被 429 或者卡住几十秒。
-        cap = max_writes or None
-        limiter = getattr(self.hub, "limiter", None)
-        if live and limiter is not None and hasattr(limiter, "remaining"):
-            reserve = 2 if cfg.get("verify_writes", True) else 1   # 回读 + 余量
-            budget = max(0, limiter.remaining() - reserve)
-            if cap is not None:
-                budget = min(budget, cap)
-            if cap is None or budget < cap:
-                self.log.info(f"限流预算：本分钟还剩 {limiter.remaining()} 次 -> 本轮最多改 {budget} 个"
-                              f"（读 {reads} 次已用，多出来的顺延下一轮）")
-            cap = budget
+        # 本轮要改几个价，完全由决策决定，没有任何"这一轮最多改 N 个"的人为闸门：
+        # 平台限流由 RateLimiter.wait() 自己阻塞等待，算好的决策一律当轮下发，绝不顺延。
 
         for slug, meta in upstreams.items():
             prefix = meta.get("prefix")
@@ -449,7 +445,7 @@ class Engine:
 
             for row in rows:
                 result = self._handle_row(row, slug, prefix, by_uuid, by_upid, market,
-                                          routable, report, written, cooldown, cap,
+                                          routable, report, written, cooldown,
                                           live and not no_capacity, sales=sales,
                                           capacity=meta)
                 if result is not None:
@@ -480,7 +476,7 @@ class Engine:
     # -- 单个模型 -----------------------------------------------------------
     def _handle_row(self, row: dict, slug: str, prefix: str, by_uuid: dict, by_upid: dict,
                     market: dict, routable, report: CycleReport, written: dict,
-                    cooldown: float, cap: Optional[int], live: bool,
+                    cooldown: float, live: bool,
                     sales: Optional[dict] = None,
                     capacity: Optional[dict] = None) -> Optional[ModelResult]:
         """一个模型的一轮：感知 -> 估计 -> 控制 -> 安全 -> 写入 -> 记账。
@@ -635,12 +631,6 @@ class Engine:
             result.action = "hold"
             result.reason = Reason.HOLD_COOLDOWN.value
             result.note = _join(result.note, f"冷却中（{left}s），到点后下发 {fmt(target, 1)}%")
-            return result
-        if cap is not None and sum(len(v) for v in written.values()) >= cap:
-            self.log.warn(f"  本轮改价已达上限 {cap}，剩余待改模型顺延到下一轮")
-            result.action = "hold"
-            result.reason = Reason.HOLD_WRITE_CAP.value
-            result.note = _join(result.note, f"本轮额度/限流预算已满，{fmt(target, 1)}% 顺延下一轮")
             return result
 
         line = (f"  {model_key}: pctOff {fmt(d.my_pct_off, 1)} -> {fmt(target, 1)}"
@@ -892,21 +882,36 @@ class Engine:
         out["ok"] = not out.get("error")
         if out["batches"]:
             # 只有真的打通过才记账（失败了下一轮重试，别等半小时）
+            prev = (self.state.get("recheck") or {}).get(slug) or {}
+            idle = 0 if out["recovered"] else int(prev.get("idle") or 0) + 1
             self.state.setdefault("recheck", {})[slug] = {
                 "ts": time.time(), "target": target, "probed": out["probed"],
-                "recovered": out["recovered"]}
+                "recovered": out["recovered"], "idle": idle}
             self.log.info(f"已让平台重新检查账号（{slug}：{out['probed']} 个 / "
                           f"{out['batches']} 批，恢复 {out['recovered']}）")
         return out
 
     # -- 什么时候该 recheck ------------------------------------------------
     def recheck_due(self) -> bool:
+        """要不要让平台重新探测账号（每一行都是一次真实上游探测，很贵）。
+
+        实测代价：每 30 分钟 5 批 = 30 次探测、约 25 秒；26 次里只恢复了 1 个号。
+        所以改成「有证据才探 + 连续空转就退避」：
+
+            · 上次探完一个都没恢复 -> 间隔翻倍（最多 4 倍，即 30 分钟变 2 小时）
+            · 恢复过账号           -> 回到基础间隔
+            · 能接单账号数明显掉了  -> 不等间隔，立刻探（大概率真有额度回来了）
+        """
         minutes = float(self.cfg.get("recheck_minutes") or 0)
         if minutes <= 0:
             return False
-        last = ((self.state.get("recheck") or {}).values() or [{}])
-        last_ts = max((float(v.get("ts") or 0) for v in last if isinstance(v, dict)), default=0.0)
-        return (time.time() - last_ts) >= minutes * 60
+        recs = [v for v in (self.state.get("recheck") or {}).values() if isinstance(v, dict)]
+        if not recs:
+            return True
+        last = max(recs, key=lambda v: float(v.get("ts") or 0))
+        idle = int(last.get("idle") or 0)
+        every = minutes * 60 * min(4.0, 2.0 ** min(2, idle))
+        return (time.time() - float(last.get("ts") or 0)) >= every
 
     def _pick_upstream(self) -> Optional[str]:
         """挑一个我有账号的 upstream（校准一次只动一个 tab，避免一次改太多）。"""

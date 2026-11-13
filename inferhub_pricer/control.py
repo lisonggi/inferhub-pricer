@@ -75,7 +75,6 @@ class Reason(str, Enum):
     HOLD_NO_CHANGE = "hold_no_change"
     HOLD_AT_THRESHOLD = "hold_at_threshold"
     HOLD_COOLDOWN = "hold_cooldown"
-    HOLD_WRITE_CAP = "hold_write_cap"
 
 
 SET = "set"

@@ -78,9 +78,17 @@ export default function App() {
 
   /** 状态 + 快照一起刷新（SSE 收到状态事件时用） */
   const refreshLive = useCallback(async () => {
-    const [st, sn] = await Promise.allSettled([api.status(), api.snapshot()])
-    if (st.status === "fulfilled") setStatus(st.value)
-    if (sn.status === "fulfilled") setSnap(sn.value)
+    const [st, sn] = await Promise.allSettled([
+      api.status(),
+      api.snapshot(revRef.current),          // 没变化服务端回 304，这里就不 setState
+    ])
+    if (st.status === "fulfilled") {
+      setStatus(st.value)
+      if (typeof st.value.rev === "number") {
+        revRef.current = Math.max(revRef.current, st.value.rev)
+      }
+    }
+    if (sn.status === "fulfilled" && sn.value) setSnap(sn.value)
   }, [])
 
   const loadAll = useCallback(async () => {
@@ -111,7 +119,7 @@ export default function App() {
     void loadAll()
     // 状态靠 SSE 推送；这里兜底：漏事件、页面被挂起后恢复、SSE 断线期间。
     // 自动运行开着的时候刷新要更勤（否则改完价要等半分钟才看见）。
-    const every = status?.autoRun ? 8000 : 30000
+    const every = status?.autoRun ? 5000 : 30000   // 有 304 短路，刷勤一点几乎不花钱
     const t = setInterval(() => void refreshLive(), every)
     const onWake = () => {
       if (document.visibilityState === "visible") void refreshLive()

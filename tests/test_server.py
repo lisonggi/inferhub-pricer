@@ -411,6 +411,33 @@ class TestAccountsAndRecheck(ServerTestBase):
         self.assertIn("planned", out)
 
 
+class TestSnapshotRevision(ServerTestBase):
+    """前端轮询靠 rev 短路：没变化就必须 304，否则每 5 秒白拉 26KB。"""
+
+    def test_same_rev_is_304(self):
+        self.get("/api/snapshot")                       # 先塞一份快照
+        rev = srv.CONSOLE.rev
+        status, body = self._status("GET", f"/api/snapshot?rev={rev}")
+        self.assertEqual(status, 304)
+        self.assertEqual(body, "")
+
+    def test_stale_rev_returns_body(self):
+        self.get("/api/snapshot")
+        rev = srv.CONSOLE.rev
+        srv.CONSOLE.bump()                              # 状态变了
+        status, body = self._status("GET", f"/api/snapshot?rev={rev}")
+        self.assertEqual(status, 200)
+        self.assertIn("rows", body)
+
+    def _status(self, method, path):
+        req = urllib.request.Request(self.base + path, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as res:
+                return res.status, res.read().decode("utf-8")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode("utf-8")
+
+
 class TestCaps(ServerTestBase):
     """单模型最高出价：批量设置 / 一键清除 / 看得见当前生效值。"""
 

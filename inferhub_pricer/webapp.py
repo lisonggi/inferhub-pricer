@@ -898,7 +898,11 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/config":
                 return self._json(CONSOLE.public_cfg())
             if path == "/api/snapshot":
-                return self._json(CONSOLE.last or {"ts": None, "rows": [], "summary": None})
+                want = (q.get("rev") or [""])[0]
+                if want.isdigit() and int(want) == int(getattr(CONSOLE, "rev", -1)):
+                    return self._not_modified()      # 没变化：304，连 26KB 都不发
+                return self._json(CONSOLE.last or {"ts": None, "rows": [],
+                                                   "summary": None})
             if path == "/api/accounts":
                 return self._json(CONSOLE.accounts((q.get("slug") or [""])[0]))
             if path == "/api/logs":
@@ -978,6 +982,11 @@ class Handler(BaseHTTPRequestHandler):
         return self._guard(lambda: self._json(CONSOLE.update_cfg(self._body())))
 
     # ---------- SSE ----------
+    def _not_modified(self):
+        self.send_response(304)
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
     def _sse(self, since: int, rev: int = 0):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")

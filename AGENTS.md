@@ -114,7 +114,8 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 - **没有批量改价接口**：写只能一个一个 PUT；读接口全是批量的
 - 读预算：`/market` 1 + `/catalog` 1 + `/publisher/pool` 1 + `ledger` 1~3 + `asks` 1/upstream
   —— **与模型数无关**，不要写出"每个模型一次读"的代码
-- 写按限流预算封顶（`RateLimiter.remaining() − 预留`），超出的顺延下一轮并标 `hold_write_cap`
+- **写入不设本轮上限**：算出来的决策一律当轮下发。平台限流由 `RateLimiter.wait()` 自己阻塞等待，
+  绝不允许写"这一轮最多改 N 个"、"剩余预算不足就顺延"这类逻辑（用户明确否掉过，见 `hold_write_cap` 已删除）
 
 ### 2.4 凭据与数据
 
@@ -135,10 +136,10 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 | 文件 | 职责 | 注意 |
 |---|---|---|
 | `inferhub_pricer/params.py` | **参数单一真源** `SPECS`、`prune()`、`fill_defaults()`、`schema()`、`validate_patch()` | 加/删参数只在这里改；前端参数面板由 `/api/schema` 驱动 |
-| `inferhub_pricer/decide.py` | 纯决策函数 `decide()`、`Context`、`Decision`、`Reason` | **不许有 IO**；所有原因码都在 `Reason` 里 |
+| ~~`inferhub_pricer/decide.py`~~（v3.0 已删，逻辑拆进 sensing/estimate/control） | 纯决策函数 `decide()`、`Context`、`Decision`、`Reason` | **不许有 IO**；所有原因码都在 `Reason` 里 |
 | `inferhub_pricer/engine.py` | 一轮流程：采集 → 决策 → 下发 → 回读；供给槽位/流水校准 | 状态只放 `state`，引擎本身无状态 |
 | `inferhub_pricer/api.py` | 管理 API 封装（限速/重试/传输回退） | 端点语义写在 docstring，别凭字段名猜 |
-| `inferhub_pricer/transport.py` | urllib/curl 双通道 + `RateLimiter` | `remaining()` 用来算本轮能改几个 |
+| `inferhub_pricer/transport.py` | urllib/curl 双通道 + `RateLimiter` | `wait()` 自己阻塞等额度；**不许**用 `remaining()` 去砍本轮改价数量 |
 | `inferhub_pricer/ladder.py` | 撮合簿 `[(价位, 卖家数)]`、剔自己 | **不能去重**：最低价那档的家数才是"货多不多" |
 | `inferhub_pricer/price.py` | pctOff ↔ 价格、0.1 格取整、`clamp_step` | 所有价格必须落回 0.1 网格 |
 | `inferhub_pricer/webapp.py` | 控制台后端（`Console`、SSE、`/api/*`） | `--demo` 必须 `persist=False`，绝不碰真实 config/state |
@@ -203,8 +204,8 @@ git push origin main; git push origin v2.4.0
 - 全部离线：`tests/fake_platform.py` 的 `FakeHub`（静态/可注入失败）与 `SimPlatform`（会响应改价）
 - `FakeHub` 必须实现：`market / catalog / pool / upstream_asks / set_ask / ledger / providers / provider_asks`
 - 涉及"改价后行为"的测试，`set_ask` 要**真的把新价写回去**（模拟平台），否则回读校验会判不一致
-- 关键不变量：`0.1` 网格、不越 `max_pct_off` / 绝对底价、单轮限幅、冷却、写上限、限流预算
-- 改 `decide()` 必看 `tests/test_decide.py`；改流程必看 `tests/test_engine.py`；改接口必看 `tests/test_server.py`
+- 关键不变量：`0.1` 网格、不越 `max_pct_off` / 绝对底价、单轮限幅、冷却、**决策不漏发**
+- 改定价判定必看 `tests/test_control.py` / `tests/test_sensing.py` / `tests/test_estimate.py`；改流程必看 `tests/test_engine.py`；改接口必看 `tests/test_server.py`
 
 ---
 

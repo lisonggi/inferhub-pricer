@@ -26,6 +26,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
       ...(init?.headers || {}),
     },
   })
+  if (res.status === 304) return null as unknown as T   // 没变化，什么都不用做
   const text = await res.text()
   let data: unknown = null
   try {
@@ -51,7 +52,9 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(patch),
     }),
-  snapshot: () => req<Snapshot>("/api/snapshot"),
+  /** rev = 前端已知的版本号：服务端没变化就回 304（省掉 26KB 与整棵表格重渲染） */
+  snapshot: (rev?: number) =>
+    req<Snapshot>(rev ? `/api/snapshot?rev=${rev}` : "/api/snapshot"),
   run: (opts: { live?: boolean; dry?: boolean } = {}) =>
     req<{ started: boolean; job: Job }>("/api/run", { method: "POST", body: JSON.stringify(opts) }),
   job: () => req<Job>("/api/job"),
@@ -172,7 +175,6 @@ export const REASON_LABEL: Record<string, string> = {
   hold_no_change: "无需调整",
   hold_at_threshold: "最高出价挡住 · 不能让",
   hold_cooldown: "冷却中 · 待下发",
-  hold_write_cap: "本轮预算满 · 顺延",
   // 不参与
   skip_not_listed: "未上架",
   skip_no_official_price: "缺官方价",
@@ -193,7 +195,7 @@ export function reasonTone(
   if (reason === "raise_supply_tight" || reason === "raise" ||
       reason === "raise_market") return "success"
   if (reason === "revert_raise") return "warning"
-  if (reason === "hold_cooldown" || reason === "hold_write_cap" ||
+  if (reason === "hold_cooldown" ||
       reason === "hold_no_supply" || reason === "hold_learning" ||
       reason === "park_no_supply") return "warning"
   if (reason === "undercut" || reason === "match") return "default"

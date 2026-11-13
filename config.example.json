@@ -19,7 +19,6 @@
   "deadband_pct": 0.3,
   "max_step_pp": 5.0,
   "cooldown_seconds_per_model": 180,
-  "max_writes_per_cycle": 6,
   "max_requests_per_minute": 25,
   "price_basis": "input",
   "manage_unlisted": false,
