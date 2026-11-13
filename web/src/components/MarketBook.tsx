@@ -1,7 +1,7 @@
 /**
  * 全市场订单簿：公开目录里 200+ 个模型的当前最低价、家数、价差。
  *
- * 这里不看「我的决策」，只看市场长什么样 —— 用来核对「我的模型」页里的参照价。
+ * 这里不看「我的决策」，只看市场长什么样 —— 用来核对「我的模型」页里的市场主力价。
  * 数据来自 /v1/models + /market（后端 stale-while-revalidate，前端只管排序与筛选）。
  */
 import { useMemo, useState } from "react"
@@ -88,14 +88,14 @@ export function MarketBook({ market, loading, onRefresh }: Props) {
             checked={onlyFlagged}
             onChange={(e) => setOnlyFlagged(e.target.checked)}
           />
-          只看异常（砸价/僵尸挂单）
+          只看异常挂单（砸价 / 僵尸号）
         </label>
 
         <span className="ml-auto flex items-center gap-3 text-muted-foreground">
           {stats && (
             <>
               <span>模型 <b className="num text-foreground">{stats.models}</b></span>
-              <span className={stats.dump ? "text-warning" : ""}>异常 <b className="num">{stats.dump}</b></span>
+              <span className={stats.dump ? "text-warning" : ""}>异常挂单 <b className="num">{stats.dump}</b></span>
               <span>多档 <b className="num text-foreground">{stats.tierGt1}</b></span>
             </>
           )}

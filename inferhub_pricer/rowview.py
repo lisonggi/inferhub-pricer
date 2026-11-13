@@ -70,7 +70,7 @@ FIELDS: List[Field] = [
     F("secondPctOff", P("second"), 2, "次低档对应的折扣 %"),
     F("depth", "depth", None, "比最低价更便宜的档位数"),
     F("supply", "supply", None, "对手供给总数（全部档位）"),
-    F("refPrice", "ref_price", None, "市场主力价（参照价，跳过零星小档）"),
+    F("refPrice", "ref_price", None, "市场主力价（跳过零星小档）"),
     F("refPctOff", P("ref_price"), 2, "市场主力价的折扣 %——定价相对它来定"),
     F("refUnits", "ref_units", None, "主力价那一档有几家"),
     F("thinUnits", "thin_units", None, "比主力价更便宜的零星卖家数"),
@@ -103,11 +103,11 @@ FIELDS: List[Field] = [
     F("util", "util", 4, "产能利用率（1 = 全卖光），涨价的主信号"),
     F("follow", "follow", 3, "对手跟降倾向（0~1），高就说明价格战打不得"),
     F("salesRate", "sales_rate", 3, "我这个模型的成交速率（笔/分钟）"),
-    F("trial", "trial", None, "正在验证的降价试次状态"),
+    F("trial", "trial", None, "试价：刚改过一次价，正在观察窗内（pending = 还在观察）"),
     F("capacityFull", "capacity_full", None, "产能是否吃满（有号抽干 / 额度见底）"),
-    # -- 上限 --------------------------------------------------------------
+    # -- 最高折扣 ----------------------------------------------------------
     F("maxPctOff", "max_pct_off", None, "这个模型当前生效的最高折扣"),
-    F("maxPctOffSource", "max_pct_off_source", None, "上限哪来的：model = 单模型 / global = 全局"),
+    F("maxPctOffSource", "max_pct_off_source", None, "最高折扣哪来的：model = 单模型 / global = 全局"),
     # -- 决策 --------------------------------------------------------------
     F("action", "action", None, "这一轮的动作：set / hold / skip"),
     F("reason", "reason", None, "决策原因码（界面不显示，显示 reasonText）"),

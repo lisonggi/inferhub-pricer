@@ -22,14 +22,14 @@ import {
 import { Toaster } from "@/components/ui/sonner"
 import { api, withToken } from "@/lib/api"
 import { applyTheme, getTheme, watchSystemTheme, type Theme } from "@/lib/theme"
-import { cn, fmtUsd } from "@/lib/utils"
+import { cn, fmtUsd, timeAgo } from "@/lib/utils"
 import type {
   AccountInfo, Config, LogLine, MarketSnapshot, Row, Schema, Snapshot, Status,
 } from "@/types"
 
 /** 平台上余额字段的名字 -> 中国人一眼看懂的说法。收入放最前面，那是真正在意的数。 */
 const MONEY_LABELS: Record<string, string> = {
-  publisher_earnings: "收入",
+  publisher_earnings: "累计收入",
   payout_pending: "待结",
   consumer_balance: "余额",
 }
@@ -342,7 +342,7 @@ export default function App() {
       setBusy(true)
       const t = toast.loading(opts.readOnly ? "正在刷新…" : "正在跑一轮…", {
         description: opts.readOnly
-          ? "读市场报价 + 我自己的挂单/账号/余额/收入（不写价）"
+          ? "读一遍市场和我的挂单 / 账号 / 收入（不写价）"
           : "抓取市场报价并计算决策",
       })
       // 「刷新」要立刻看到我这一半（余额、收入、账号）—— 不等引擎那一轮跑完
@@ -501,7 +501,7 @@ export default function App() {
       try {
         const out = await api.clearHalt(models)
         toast.success(
-          out.freed ? `已解除 ${out.freed} 个模型的停手` : "没有需要解除的停手",
+          out.freed ? `已解除 ${out.freed} 个模型的熔断` : "没有需要解除的熔断",
           { description: out.freed ? "下一轮就会自动恢复改价" : undefined }
         )
       } catch (e) {
@@ -575,11 +575,11 @@ export default function App() {
       const table = { ...((cfg?.model_max_pct_off as Record<string, number>) || {}) }
       if (models.length === 0) {
         for (const k of Object.keys(table)) delete table[k]
-        await applyCaps(table, "已清除全部独立上限")
+        await applyCaps(table, "已清除全部最高折扣")
         return
       }
       for (const m of models) delete table[m]
-      await applyCaps(table, `已清除 ${models.length} 个模型的独立上限`)
+      await applyCaps(table, `已清除 ${models.length} 个模型的最高折扣`)
     },
     [cfg, applyCaps]
   )
@@ -587,7 +587,7 @@ export default function App() {
   const toggleAuto = useCallback(async (v: boolean) => {
     try {
       setStatus(await api.setAuto(v))
-      toast[v ? "success" : "info"](v ? "自动轮询已开启" : "自动轮询已暂停")
+      toast[v ? "success" : "info"](v ? "自动跑已开启" : "自动跑已暂停")
     } catch (e) {
       toast.error("切换失败", { description: (e as Error).message })
     }
@@ -705,7 +705,7 @@ export default function App() {
           <span className="num ml-auto flex items-center gap-2">
             {selfAt !== null && (
               <span className="text-[10px]" title="上一次把收入 / 待结 / 余额拉下来的时刻">
-                收入更新于 {new Date(selfAt).toLocaleTimeString("zh-CN", { hour12: false })}
+                收入 {timeAgo((nowTs - selfAt) / 1000)}
               </span>
             )}
             <span>{status?.keyMasked}</span>
@@ -803,7 +803,7 @@ export default function App() {
         }}
         onClearMax={async (model) => {
           await clearCaps([model])
-          toast.success(`${model} 已回落到全局上限 ${cfg?.max_pct_off ?? "—"}%`)
+          toast.success(`${model} 已回落到全局最高折扣 ${cfg?.max_pct_off ?? "—"}%`)
         }}
       />
 

@@ -142,7 +142,7 @@ class ModelFacts:
     rivals_same_price: int = 0             # 和我同价的对手 = tier_units − my_units
     # 竞品阶梯（已剔除我，升序）
     floor: Optional[float] = None          # 最便宜的挂单价（可能是零星散单）
-    ref_price: Optional[float] = None      # 市场主力价（跳过零星小档后的参照价）
+    ref_price: Optional[float] = None      # 市场主力价（跳过零星小档）
     ref_units: int = 0                     # 主力那一档有几家
     thin_units: int = 0                    # 比主力价更便宜、但只有零星几家的卖家数
     second: Optional[float] = None
@@ -227,8 +227,8 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
 
     # 剔除自己：删掉"我这么多"家，剩下的才是真对手。
     # 已经实测出 k 就精确剔除；还没量出来时用「能接单账号数」当上界：
-    #   少剔 -> 我自己那一档看起来"很有分量" -> 参照价=我自己的价 -> 永远不动（不会自我纠正）
-    #   多剔 -> 参照价上移到真实市场 -> 抬价 -> 抬完用成交验证，掉了自动撤回（可自愈）
+    #   少剔 -> 我自己那一档看起来"很有分量" -> 市场主力价=我自己的价 -> 永远不动（不会自我纠正）
+    #   多剔 -> 市场主力价上移到真实市场 -> 抬价 -> 抬完用成交验证，掉了自动撤回（可自愈）
     # 所以不确定时选"多剔"这个方向。
     if k is not None:
         remove = min(tier, max(0, int(k)))

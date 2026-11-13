@@ -8,7 +8,7 @@ import { Loader2, Power, SlidersHorizontal } from "lucide-react"
 
 import { PriceRuler } from "@/components/PriceRuler"
 import { Button } from "@/components/ui/button"
-import { cn, fmtPct, fmtPrice, fmtUsd } from "@/lib/utils"
+import { cn, fmtPct, fmtPrice, fmtUsd, timeAgo } from "@/lib/utils"
 import type { Row } from "@/types"
 
 interface Props {
@@ -37,9 +37,7 @@ function Field({ label, value, tone, title }: { label: string; value: React.Reac
 
 function ago(seconds: number | null): string {
   if (seconds === null || seconds === undefined) return "最近没有"
-  if (seconds < 60) return `${Math.round(seconds)} 秒前`
-  if (seconds < 3600) return `${Math.round(seconds / 60)} 分钟前`
-  return `${(seconds / 3600).toFixed(1)} 小时前`
+  return timeAgo(seconds)
 }
 
 /** 每秒走一次的时钟（停售倒计时要活着，也别在 render 里读 Date.now）。 */
@@ -185,7 +183,7 @@ export function Inspector(props: Props) {
       {/* 动作 */}
       <div className="mt-3 flex flex-wrap items-center gap-1.5">
         <Button size="sm" className="h-7 px-2 text-[11px]" onClick={() => props.onOpenPrice(row)}>
-          改价
+          手动改价
         </Button>
         {off ? (
           <Button
@@ -217,7 +215,7 @@ export function Inspector(props: Props) {
               className="h-7 px-2 text-[11px] text-destructive hover:text-destructive"
               disabled={busy || working}
               onClick={() => void doSell()}
-              title="在平台上真的关掉这个模型（不派单）"
+              title="在平台上停售这个模型（不派单，到点或市场回升后自动恢复）"
             >
               <Power className="h-3 w-3" />
               停售
@@ -231,9 +229,9 @@ export function Inspector(props: Props) {
             className="h-7 px-2 text-[11px] text-destructive"
             disabled={busy || working}
             onClick={() => void run(() => props.onClearHalt([row.model]))}
-            title="解除系统对这一个模型的停手"
+            title="解除系统对这一个模型的熔断"
           >
-            解除停手
+            解除熔断
           </Button>
         )}
         <Button
@@ -254,10 +252,10 @@ export function Inspector(props: Props) {
             className="h-7 px-2 text-[11px]"
             disabled={working}
             onClick={() => void run(() => props.onClearCap([row.model]))}
-            title={`清除这个模型的独立上限，回落到全局 ${globalMax ?? "—"}%`}
+            title={`清除这个模型的最高折扣，回落到全局 ${globalMax ?? "—"}%`}
           >
             <SlidersHorizontal className="h-3 w-3" />
-            清上限
+            清除最高折扣
           </Button>
         )}
       </div>
@@ -292,7 +290,7 @@ export function Inspector(props: Props) {
           title="只看这一个模型的成交笔数（号池的合计在表格页脚）"
         />
         <Field
-          label="累计收入"
+          label="本机记录收入"
           value={row.incomeTotal === null ? "—" : `$${fmtUsd(row.incomeTotal)}`}
           title="这个模型累计给我赚了多少。口径 = 自本机开始记录成交流水起（平台没有按模型的收入接口）"
         />

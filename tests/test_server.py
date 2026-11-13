@@ -289,7 +289,7 @@ class TestRun(ServerTestBase):
         out = self.post("/api/ask", {"slug": "cc", "uuid": "cc-opus", "pctOff": 99.5}, expect=400)
         # 报错文案来自 bounds.explain()：说清撞的是哪条护栏、超到哪
         self.assertIn("还便宜", out["error"])
-        self.assertIn("最高出价", out["error"])
+        self.assertIn("最高折扣", out["error"])
         # 显式强制才允许越过，并且要能真的下发（这里打到假平台）
         out = self.post("/api/ask", {"slug": "cc", "uuid": "cc-opus", "pctOff": 99.5,
                                      "force": True})

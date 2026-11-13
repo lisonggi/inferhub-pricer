@@ -50,7 +50,7 @@ class Bounds:
                     if self.abs_floor_pct is not None and
                     abs(self.hi - self.abs_floor_pct) < 1e-9 else "")
             return (f"折扣 {fmt(pct, 1)}% 比允许的最便宜位置 {fmt(self.hi, 1)}% 还便宜"
-                    f"{tail}：这是你的最高出价，不能再让")
+                    f"{tail}：这是你的最高折扣，不能再让")
         return (f"折扣 {fmt(pct, 1)}% 比平台允许的最贵位置 {fmt(self.lo, 1)}% 还贵："
                 f"平台不接受更贵的挂单")
 

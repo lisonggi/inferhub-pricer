@@ -8,7 +8,7 @@ import { useEffect, useState } from "react"
 import { CircleDot, Loader2, Moon, Play, RefreshCw, Sun, Wallet } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { cn } from "@/lib/utils"
+import { cn, timeAgo } from "@/lib/utils"
 import { resolveTheme, type Theme } from "@/lib/theme"
 import type { Snapshot, Status } from "@/types"
 
@@ -58,11 +58,7 @@ function Countdown({ at }: { at: number | null | undefined }) {
 
 /** "快照 12 秒前" —— 数据新不新，一眼就有答案。 */
 function ageText(ts: number, nowMs: number): string {
-  const age = Math.max(0, Math.round(nowMs / 1000 - ts))
-  if (age < 5) return "刚刚"
-  if (age < 60) return `${age} 秒前`
-  if (age < 3600) return `${Math.floor(age / 60)} 分 ${age % 60} 秒前`
-  return `${Math.floor(age / 3600)} 小时前`
+  return timeAgo(nowMs / 1000 - ts)
 }
 
 function Counter({
@@ -144,9 +140,12 @@ export function StatusRail(props: Props) {
               className="h-3 w-3 accent-[hsl(var(--primary))]"
               checked={!!status?.autoRun}
               onChange={(e) => props.onToggleAuto(e.target.checked)}
-              aria-label="自动轮询"
+              aria-label="自动跑（按间隔自动跑一轮）"
+              title={
+                live ? "勾上 = 按间隔自动跑一轮（真实改价）" : "演练模式下「自动跑」= 按间隔自动刷新（算决策、不下发）"
+              }
             />
-            自动
+            自动跑
           </label>
           <span className="text-muted-foreground">下一轮</span>
           <Countdown at={status?.nextRunAt} />
@@ -167,13 +166,13 @@ export function StatusRail(props: Props) {
           <Counter label="待改" value={sum?.would_change ?? 0} tone={(sum?.would_change ?? 0) ? "brass" : "plain"} />
           <Counter label="已改" value={sum?.changed ?? 0} tone="plain" />
           <Counter
-            label="校验"
+            label="回读"
             value={sum?.verified ?? 0}
             tone={(sum?.mismatch ?? 0) > 0 ? "down" : "up"}
             title={`回读校验通过 ${sum?.verified ?? 0} 个${sum?.mismatch ? `，不一致 ${sum.mismatch} 个` : ""}`}
           />
-          {safety > 0 && <Counter label="停手" value={safety} tone="down" title="系统自己停手（需要时可手动解除）" />}
-          {capped > 0 && <Counter label="卡上限" value={capped} tone="plain" title="被最高出价挡住" />}
+          {safety > 0 && <Counter label="熔断" value={safety} tone="down" title="系统自己熔断了（连续让价 / 让价额度用完 / 价格异常），可手动解除" />}
+          {capped > 0 && <Counter label="封顶" value={capped} tone="plain" title="折扣已经到自己的最高折扣，不能再更便宜" />}
           {paused > 0 && <Counter label="停售" value={paused} tone="plain" />}
           {!!status?.failStreak && (
             <span className="text-destructive" title="连续失败轮数">连败 {status.failStreak}</span>
@@ -237,20 +236,23 @@ export function StatusRail(props: Props) {
             )}
             刷新
           </Button>
-          <Button
-            size="sm"
-            className="h-7 px-2 text-[11px]"
-            onClick={props.onRun}
-            disabled={running || props.calibrating}
-            title={live ? "跑一轮并真实改价" : "跑一轮（演练模式下不改价）"}
-          >
-            {running ? (
-              <Loader2 aria-hidden="true" className="h-3 w-3 animate-spin" />
-            ) : (
-              <Play aria-hidden="true" className="h-3 w-3" />
-            )}
-            跑一轮
-          </Button>
+          {/* 演练模式下「跑一轮」只是一次不下发的计算，和「刷新」等价 —— 藏起来，少一个要选的词 */}
+          {live && (
+            <Button
+              size="sm"
+              className="h-7 px-2 text-[11px]"
+              onClick={props.onRun}
+              disabled={running || props.calibrating}
+              title="让引擎跑一轮并真实改价（实盘）"
+            >
+              {running ? (
+                <Loader2 aria-hidden="true" className="h-3 w-3 animate-spin" />
+              ) : (
+                <Play aria-hidden="true" className="h-3 w-3" />
+              )}
+              跑一轮
+            </Button>
+          )}
           <Button
             size="sm"
             variant="ghost"

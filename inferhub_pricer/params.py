@@ -67,11 +67,11 @@ SPECS: Tuple[Spec, ...] = (
     # ================= 核心：只跟钱有关，就这 6 个 =================
     Spec("dry_run", True, BOOL, "core", "演练模式",
          "打开时只算不下发；确认没问题再关掉"),
-    Spec("auto_run", False, BOOL, "core", "自动运行", "按轮询间隔自动跑，不用手点"),
-    Spec("interval_seconds", 300, INT, "core", "轮询间隔",
+    Spec("auto_run", False, BOOL, "core", "自动跑", "按间隔自己跑一轮，不用手点"),
+    Spec("interval_seconds", 300, INT, "core", "自动跑间隔",
          "改价后公开簿要约 40~60 秒才刷新，间隔太短没意义还吃限速",
          minimum=60, maximum=86400, step=30, suffix="秒"),
-    Spec("max_pct_off", 98.0, FLOAT, "core", "折扣上限（护城河）",
+    Spec("max_pct_off", 98.0, FLOAT, "core", "最高折扣（全局）",
          "最多愿意打多少折扣。98 = 不低于官方价 2%；让到这里就不再往下让",
          minimum=50, maximum=99.9, step=0.1, suffix="%"),
     Spec("min_price_pct_of_official", 0.1, FLOAT, "core", "绝对底价（占官方价）",
@@ -89,8 +89,8 @@ SPECS: Tuple[Spec, ...] = (
     Spec("only_models", [], LIST, "advanced", "只管理这些模型",
          "留空 = 全部已启用模型。支持通配符，例如 cbcn/*"),
     Spec("exclude_models", [], LIST, "advanced", "排除这些模型", "通配符，优先级高于白名单"),
-    Spec("model_max_pct_off", {}, MAP, "advanced", "★ 单模型最高出价（折扣上限）",
-         '按模型单独设上限，例如 {"cbcn/glm-5.3": 99.9, "cbcn/kimi-k3": 97}。'
+    Spec("model_max_pct_off", {}, MAP, "advanced", "★ 单模型最高折扣",
+         '按模型单独设最高折扣，例如 {"cbcn/glm-5.3": 99.9, "cbcn/kimi-k3": 97}。'
          '支持通配符 {"cbcn/*": 99}。留空 = 用上面的全局值。'
          '有的模型本来就该打到 99.9，一刀切会把它们卡死卖不出去'),
     Spec("cooldown_seconds_per_model", 180, INT, "advanced", "单模型冷却",
@@ -141,7 +141,7 @@ DEFAULTS: Dict[str, Any] = defaults()
 
 def resolve(cfg: Optional[dict], model_key: Optional[str] = None,
             override: Optional[dict] = None) -> Dict[str, Any]:
-    """合并配置，并把「单模型最高出价」解析成本模型实际生效的 max_pct_off。
+    """合并配置，并把「单模型最高折扣」解析成本模型实际生效的 max_pct_off。
 
     查找顺序：精确模型名 -> 通配符（按声明顺序）-> 全局 max_pct_off。
     """
@@ -160,7 +160,7 @@ def resolve(cfg: Optional[dict], model_key: Optional[str] = None,
 
 
 def _model_max(model_key: str, table: Any) -> Optional[float]:
-    """单模型最高出价：精确名优先，其次通配符（含 "*"），都没有就 None。"""
+    """单模型最高折扣：精确名优先，其次通配符（含 "*"），都没有就 None。"""
     if not isinstance(table, dict) or not model_key:
         return None
     for name, value in table.items():
@@ -180,7 +180,7 @@ def _model_max(model_key: str, table: Any) -> Optional[float]:
 
 
 def effective_max_pct(cfg: dict, model_key: str) -> Tuple[float, str]:
-    """这个模型当前**实际生效**的最高出价，以及它是哪来的。
+    """这个模型当前**实际生效**的最高折扣，以及它是哪来的。
 
     返回 (pct, source)，source ∈ {"model", "global"}：
         单模型覆盖（精确名优先于通配符）-> "model"

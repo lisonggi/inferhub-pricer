@@ -59,7 +59,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ models, enabled, minutes }),
     }),
-  /** 手动解除系统停手：给模型名只解这些，不给就一键全解 */
+  /** 手动解除熔断：给模型名只解这些，不给就一键全解 */
   clearHalt: (models: string[]) =>
     req<{ ok: boolean; freed: number; models: string[] }>("/api/halt/clear", {
       method: "POST",
@@ -87,7 +87,7 @@ export const api = {
   recheck: (p: { slug?: string; target?: string } = {}) =>
     req<RecheckResult>("/api/recheck", { method: "POST", body: JSON.stringify(p) }),
 
-  // ---- 单模型最高出价（独立折扣上限）----
+  // ---- 单模型最高折扣（单独设，覆盖全局值）----
   capsSet: (p: { models: string[]; value: number }) =>
     req<CapsResult>("/api/caps/set", { method: "POST", body: JSON.stringify(p) }),
   capsClear: (models: string[] = []) =>
@@ -122,7 +122,7 @@ export interface CapsResult {
   applied?: number
   cleared?: number
   value?: number
-  /** 清完之后剩下的独立上限表（空对象 = 全部回落全局值） */
+  /** 清完之后剩下哪些模型单独设了最高折扣（空对象 = 全部回落全局值） */
   model_max_pct_off: Record<string, number>
   /** 全局上限 */
   global: number

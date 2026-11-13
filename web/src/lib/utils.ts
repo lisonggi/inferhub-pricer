@@ -50,6 +50,16 @@ export function priceOf(official: number | null | undefined, pctOff: number | nu
   return official * (1 - pctOff / 100)
 }
 
+/** 相对时间：「刚刚 / 12 秒前 / 4 分 30 秒前 / 3 小时前」—— 全站只用这一种说法 */
+export function timeAgo(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return DASH
+  const s = Math.max(0, Math.round(seconds))
+  if (s < 5) return "刚刚"
+  if (s < 60) return `${s} 秒前`
+  if (s < 3600) return `${Math.floor(s / 60)} 分 ${s % 60} 秒前`
+  return `${Math.floor(s / 3600)} 小时前`
+}
+
 export function fmtTime(ts: number | string | null | undefined): string {
   if (!ts) return DASH
   const d = typeof ts === "number" ? new Date(ts * 1000) : new Date(ts)

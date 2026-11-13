@@ -70,7 +70,7 @@ class MarketView:
 
     floor: Optional[float] = None        # 最低价（可能只是零星散单）
     floor_units: int = 0                 # 最低价那一档几家
-    ref_price: Optional[float] = None    # 市场主力价（参照价）
+    ref_price: Optional[float] = None    # 市场主力价（跳过零星小档）
     ref_units: int = 0                   # 主力价那一档几家
     thin_units: int = 0                  # 比主力价更便宜、但只是零星的卖家总数
     second: Optional[float] = None       # 次低（不同价的第一档）

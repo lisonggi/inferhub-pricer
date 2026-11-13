@@ -176,7 +176,7 @@ export function RangeDialog(props: Props) {
                 }
               }}
             >
-              只保存上限
+              只保存最高折扣
             </Button>
             {maxSource === "model" && (
               <Button
@@ -204,7 +204,7 @@ export function RangeDialog(props: Props) {
             取消
           </Button>
           <Button size="sm" onClick={() => void submit()} disabled={busy || overGrid} className="min-w-24">
-            {dryRun ? "演练下发" : "确认改价"}
+            {dryRun ? "演练（不下发）" : "确认下发"}
           </Button>
         </DialogFooter>
       </DialogContent>

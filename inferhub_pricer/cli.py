@@ -103,12 +103,12 @@ def selftest() -> int:
         # ---- 学习：降价没换来量 -> 回撤一格 ------------------------------
         ("降价无效->回撤", facts(my_pct=80.5, book=((2.0, 30),), slot=5),
          P0, SET, Reason.ROLLBACK_INEFFECTIVE, 80.4),
-        # ---- 边界：护城河 / 单模型最高出价 / 未上架 ----------------------
+        # ---- 边界：护城河 / 单模型最高折扣 / 未上架 ----------------------
         ("护城河挡住让价", facts(my_pct=92.0, book=((0.6, 300),), slot=10),
          p(max_pct_off=92.0), HOLD, Reason.HOLD_AT_THRESHOLD, None),
-        ("单模型最高出价卡住", facts(my_pct=98.0, book=((0.15, 300),), slot=1),
+        ("单模型最高折扣卡住", facts(my_pct=98.0, book=((0.15, 300),), slot=1),
          P0, HOLD, Reason.HOLD_AT_THRESHOLD, None),
-        ("单模型最高出价=99.9 就能让", facts(my_pct=98.0, book=((0.15, 300),), slot=1),
+        ("单模型最高折扣=99.9 就能让", facts(my_pct=98.0, book=((0.15, 300),), slot=1),
          resolve({"model_max_pct_off": {"cc/demo": 99.9}}, "cc/demo"),
          SET, Reason.MATCH, 98.5),
         ("散户压着->抬到主力价", facts(official=0.66, my_pct=97.2, slot=73,

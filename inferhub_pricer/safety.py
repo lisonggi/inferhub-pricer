@@ -28,8 +28,8 @@ from .price import pct_of
 # ---- 内部常数（不是用户设置）-----------------------------------------------
 MAX_CUT_TICKS_PER_MODEL_DAY = 30     # 单个模型一天累计最多让 30 格（= 3.0pp）
 MAX_CUT_TICKS_TOTAL_DAY = 200        # 全部模型一天累计最多让 200 格（= 20pp）
-MAX_DIRECTION_STREAK = 12            # 连续同向变动这么多轮 -> 停手等人工确认
-HALT_SECONDS = 30 * 60               # 停手持续多久
+MAX_DIRECTION_STREAK = 12            # 连续同向变动这么多轮 -> 熔断等人工确认
+HALT_SECONDS = 30 * 60               # 熔断持续多久
 MAX_BELOW_FLOOR = 0.10               # 永远不许比市场最低价再便宜超过 10%（真砸价的形态）
 
 
@@ -74,14 +74,14 @@ def screen(decision, state: dict, now: Optional[float] = None):
 
     # ---- 熔断：只拦让价，绝不拦涨价 --------------------------------------
     # 涨价永远不亏钱，拦它 = 白少赚。之前这条检查放在最前面，把"该抬价"的行
-    # 也一起拦下来，界面上就出现"明明该涨价，却说系统自己停手了"的矛盾。
-    # 停手是**按模型**记的：某个模型连续让价不该把别的模型一起冻住。
+    # 也一起拦下来，界面上就出现"明明该涨价，却说系统自己熔断了"的矛盾。
+    # 熔断是**按模型**记的：某个模型连续让价不该把别的模型一起冻住。
     halts = store.setdefault("halted", {})
     until = float(halts.get(decision.model) or 0)
     if until > now and is_cut:
         left = int(until - now)
         return _hold(decision, Reason.HOLD_HALTED,
-                     f"这个模型连着好几轮往便宜里调，系统自己停手了："
+                     f"这个模型连着好几轮往便宜里调，系统自己熔断了："
                      f"还有 {left // 60} 分 {left % 60} 秒恢复（也可以一键解除）"), "halted"
 
     models = store.setdefault("models", {})
@@ -104,7 +104,7 @@ def screen(decision, state: dict, now: Optional[float] = None):
         store["cut_ticks"] = spent_total + depth
         models[decision.model] = rec
 
-    # 连续往便宜里调太多轮 -> 这个模型停手（防住"两边抖"或"我们自己在往下推"）
+    # 连续往便宜里调太多轮 -> 这个模型熔断（防住"两边抖"或"我们自己在往下推"）
     # 抬价不算：它不烧预算、也不亏钱，不该被计入熔断
     streaks = store.setdefault("streaks", {})
     if not is_cut:
@@ -116,16 +116,16 @@ def screen(decision, state: dict, now: Optional[float] = None):
         halts[decision.model] = now + HALT_SECONDS
         streaks[decision.model] = 0
         return _hold(decision, Reason.HOLD_HALTED,
-                     f"这个模型连着 {MAX_DIRECTION_STREAK} 轮往便宜里调，系统自己停手 "
+                     f"这个模型连着 {MAX_DIRECTION_STREAK} 轮往便宜里调，系统自己熔断 "
                      f"{HALT_SECONDS // 60} 分钟（可以一键解除）"), "streak"
     return decision, ""
 
 
 def clear(state: dict, models=None, now: Optional[float] = None) -> dict:
-    """手动解除停手：给了模型名就只解这些，不给就全解。
+    """手动解除熔断：给了模型名就只解这些，不给就全解。
 
-    用户的期望很直接：系统自己停手了，我要能一键放开，也能只放开某一个。
-    解除只清「停手 + 连续计数」，**不动**让价额度（那是当天真金白银花掉的账）。
+    用户的期望很直接：系统自己熔断了，我要能一键放开，也能只放开某一个。
+    解除只清「熔断 + 连续计数」，**不动**让价额度（那是当天真金白银花掉的账）。
     """
     store = state.setdefault("safety", {})
     halts = store.get("halted") or {}
@@ -149,7 +149,7 @@ def clear(state: dict, models=None, now: Optional[float] = None) -> dict:
 
 def _hold(decision, reason, message: str):
     # 原因码必须和「已经到最高折扣」分开：那是"想改、但上限不让"，
-    # 这是"系统自己停手"，两种情况用户该做的事完全不同（后者只要等）。
+    # 这是"系统自己熔断"，两种情况用户该做的事完全不同（后者只要等）。
     # message 是直接显示给人的中文整句，别在这里塞代码名。
     return replace(decision, action=HOLD, reason=reason, reason_text=message,
                    target_pct_off=None, target_price=None, delta_pp=None,

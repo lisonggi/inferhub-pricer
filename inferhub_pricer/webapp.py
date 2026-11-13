@@ -374,7 +374,7 @@ class Console:
         return payload
 
     def _refresh_rows_caps(self) -> None:
-        """配置里的"最高出价"变了 -> 立刻同步到快照的每一行（不等下一轮引擎）。"""
+        """配置里的"最高折扣"变了 -> 立刻同步到快照的每一行（不等下一轮引擎）。"""
         if not self.last:
             return
         rows = []
@@ -616,15 +616,15 @@ class Console:
         self.bump()
         return out
 
-    # ---------- 单模型最高出价（独立折扣上限）：批量设置 / 一键清除 ----------
+    # ---------- 单模型最高折扣（单独设，覆盖全局值）：批量设置 / 一键清除 ----------
     def caps_set(self, models, value) -> dict:
-        """把一批模型的「最高出价」写成同一个值（写进 config.model_max_pct_off）。"""
+        """把一批模型的「最高折扣」写成同一个值（写进 config.model_max_pct_off）。"""
         try:
             v = round(float(value), 1)
         except (TypeError, ValueError):
-            raise RuntimeError("最高出价必须是数字（50 ~ 99.9）") from None
+            raise RuntimeError("最高折扣必须是数字（50 ~ 99.9）") from None
         if not (50.0 <= v <= 99.9):
-            raise RuntimeError("最高出价必须在 50 ~ 99.9 之间")
+            raise RuntimeError("最高折扣必须在 50 ~ 99.9 之间")
         names = [str(m).strip() for m in (models or []) if str(m).strip()]
         if not names:
             raise RuntimeError("没有指定要设置的模型")
@@ -633,8 +633,8 @@ class Console:
             table[name] = v
         self.update_cfg({"model_max_pct_off": table})
         self._refresh_rows_caps()
-        self.log.info(f"最高出价：{len(names)} 个模型设为 {v}%"
-                      f"（现在共 {len(table)} 个独立上限）")
+        self.log.info(f"最高折扣：{len(names)} 个模型设为 {v}%"
+                      f"（现在共 {len(table)} 个模型单独设了最高折扣）")
         return {"ok": True, "applied": len(names), "value": v,
                 "model_max_pct_off": table, "global": self.cfg.get("max_pct_off")}
 
@@ -738,21 +738,21 @@ class Console:
                 "minutes": pause_min, "live": live}
 
     def halt_clear(self, models=None) -> dict:
-        """手动解除系统停手：不给模型名就一键全解，给了就只解这些。"""
+        """手动解除熔断：不给模型名就一键全解，给了就只解这些。"""
         from . import safety
         out = safety.clear(self.state, models)
         self._patch_rows(out["models"],
                          reason="hold_no_change", action="hold",
-                         reasonText="已解除停手：下一轮就会恢复改价")
+                         reasonText="已解除熔断：下一轮就会恢复改价")
         if out["freed"]:
-            self.log.info(f"手动解除停手：{out['freed']} 个模型"
+            self.log.info(f"手动解除熔断：{out['freed']} 个模型"
                           f"（{'全部' if not models else '、'.join(out['models'][:5])}）")
         self.save_state()
         self.bump()
         return out
 
     def caps_clear(self, models=None) -> dict:
-        """清除独立上限：给了模型名就只清这些，不给就一键清掉全部（回到全局值）。"""
+        """清除单独设的最高折扣：给了模型名就只清这些，不给就一键清掉全部（回到全局值）。"""
         table = dict(self.cfg.get("model_max_pct_off") or {})
         before = len(table)
         names = [str(m).strip() for m in (models or []) if str(m).strip()]
@@ -764,7 +764,7 @@ class Console:
         self.update_cfg({"model_max_pct_off": table})
         self._refresh_rows_caps()
         cleared = before - len(table)
-        self.log.info(f"最高出价：清除 {cleared} 个独立上限"
+        self.log.info(f"最高折扣：清除 {cleared} 个模型单独设的最高折扣"
                       f"（{'全部' if not names else '、'.join(names[:5])}"
                       f"{'…' if len(names) > 5 else ''}）-> 回落到全局 {self.cfg.get('max_pct_off')}%")
         return {"ok": True, "cleared": cleared, "model_max_pct_off": table,

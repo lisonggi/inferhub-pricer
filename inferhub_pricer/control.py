@@ -5,7 +5,7 @@
 
 ## 规则顺序（先护栏，后赚钱）
 
-    0  硬边界       平台 0.1 格 / 50–99.9 / 绝对底价 / 单模型最高出价   -> 不满足就夹住或不动
+    0  硬边界       平台 0.1 格 / 50–99.9 / 绝对底价 / 单模型最高折扣   -> 不满足就夹住或不动
     1  没上架       ask=0（我没定价）                                   -> 跳过，不主动上架
     2  恶意砸价     最低价低于砸价线，或比次低便宜 4 倍以上（僵尸挂单） -> 不跟
     3  没货         k = 0（一个号都接不了单）                           -> 停到最低价下方一格
@@ -35,7 +35,7 @@
       Belobaba 1989 / Talluri & van Ryzin, The Theory and Practice of Revenue Management, 2004
     - 带容量约束的探索与"降价无效就收手"：Bandits with Knapsacks, Badanidiyuru,
       Kleinberg & Slivkins, FOCS 2013 / JACM 65(4) 2018
-    - 稳健参照价（剔除砸价/僵尸挂单）：Huber 1964；Rousseeuw & Croux 1993（MAD）
+    - 稳健的市场主力价（剔除砸价/僵尸挂单）：Huber 1964；Rousseeuw & Croux 1993（MAD）
     - 变化率限幅 / 滞回（防震荡）：控制理论常识 + MPC 综述 Mayne et al. 2000
 """
 from __future__ import annotations
@@ -83,7 +83,7 @@ class Reason(str, Enum):
     HOLD_COOLDOWN = "hold_cooldown"
     HOLD_TIER_TIE = "hold_tier_tie"    # 和主力价同价：守价，不主动破价
     CUT_TRIAL = "cut_trial"            # 真的卖不动：往下一格试一次（带验证）
-    # 安全层停手：三种情况分开，用户一看就懂
+    # 安全层熔断：三种情况分开，用户一看就懂
     HOLD_HALTED = "hold_halted"        # 连续同方向改价太多次 -> 熔断休息
     HOLD_BUDGET = "hold_budget"        # 今天的让价额度用完了
     HOLD_ABSURD = "hold_absurd"        # 算出来的价格不合理，已拒绝
@@ -122,10 +122,10 @@ REASON_TEXT = {
     Reason.HOLD_NO_CHANGE: "价格合适，不用动",
     Reason.HOLD_AT_THRESHOLD: "已经到最高折扣，不能再让",
     Reason.HOLD_COOLDOWN: "刚改过价，冷却完再下发",
-    # 安全层停手
-    Reason.HOLD_HALTED: "系统自己停手了：连续多轮往同一个方向改价，休息一下",
-    Reason.HOLD_BUDGET: "系统自己停手了：今天的让价额度用完，明天恢复",
-    Reason.HOLD_ABSURD: "系统自己停手了：算出来的价格不合理，已拒绝",
+    # 安全层熔断
+    Reason.HOLD_HALTED: "系统自己熔断了：连续多轮往同一个方向改价，休息一下",
+    Reason.HOLD_BUDGET: "系统自己熔断了：今天的让价额度用完，明天恢复",
+    Reason.HOLD_ABSURD: "系统自己熔断了：算出来的价格不合理，已拒绝",
 }
 
 
@@ -142,7 +142,7 @@ REASON_KIND = {
     Reason.ROLLBACK_INEFFECTIVE: "action",
     Reason.RECOVER_PRICE: "action",
     Reason.REVERT_RAISE: "action",
-    # 保护：砸价不跟 / 系统自己停手（用户可能想手动解除）
+    # 保护：砸价不跟 / 系统自己熔断（用户可能想手动解除）
     Reason.HOLD_SUSPICIOUS_FLOOR: "safety",
     Reason.HOLD_HALTED: "safety",
     Reason.HOLD_BUDGET: "safety",
@@ -253,7 +253,7 @@ def decide(facts, est, p: dict) -> Decision:
         return replace(base, action=HOLD, reason=Reason.HOLD_NO_COMPETITION, rival_units=None,
                        note=_join(note_head, "这个模型没有别的卖家；不主动降价，也不乱涨价"))
 
-    # 参照价 = 市场主力价（跳过零星小档）；没有主力档时才退回最便宜那一档。
+    # 市场主力价（跳过零星小档）；没有主力档时才退回最便宜那一档。
     # 为什么要这样：实测 cbcn/deepseek-v4-pro 上只有 3 个散户跟我同价，而市场主力在
     # 94.3%（178 家）/93.5%（1179 家）。拿"最便宜那一档"当参照，会被这几个散户牵着
     # 鼻子走，把自己钉在一个只有市场价 43% 的位置上（白送上倍利润）。
@@ -320,7 +320,7 @@ def decide(facts, est, p: dict) -> Decision:
     # 铁律「不领跌」（用户实测：我一降价，市场主力立刻同步跟下来）：
     # 同价档里对手 1100~1300 个号、我只有 50~76 个。我压一格换来的优先权，对手
     # 一分钟内就跟上了 —— 订单没多一笔，毛利永久少 0.1pp，而且每轮往下滑，12 轮后
-    # 触发停手。这种"我降他也降"的局里，唯一有效的动作是守价：
+    # 触发熔断。这种"我降他也降"的局里，唯一有效的动作是守价：
     # 让"跟着我降"变成一个没有收益的动作，它自然就不跟了（价格匹配承诺，Salop 1986）。
     starving = _starving(facts)
 
@@ -369,13 +369,13 @@ def decide(facts, est, p: dict) -> Decision:
         return replace(base, action=HOLD, reason=Reason.HOLD_LEARNING,
                        note=_join(note_head, "上次抬价后成交掉了，这一档先不抬（等下一个额度周期）"))
     if cheapest_pct > bounds.hi + 1e-9:
-        # 自己的最高出价挡住了：抬不到"仍低于市场主力价"的位置。
+        # 自己的最高折扣挡住了：抬不到"仍低于市场主力价"的位置。
         # 硬抬到上限只会让我们比市场主力还贵、白白丢单，不如保持现在这个更便宜的价。
         return replace(base, action=HOLD, reason=Reason.HOLD_AT_THRESHOLD, capped=True,
                        note=_join(note_head,
-                                  f"我的最高出价 {fmt(bounds.hi, 1)}% 抬不到市场主力价以下"
+                                  f"我的最高折扣 {fmt(bounds.hi, 1)}% 抬不到市场主力价以下"
                                   f"（主力在 {fmt(ref_pct, 1)}%）：保持现在的更低价，"
-                                  f"要抬就得先放宽这个模型的最高出价"))
+                                  f"要抬就得先放宽这个模型的最高折扣"))
     thin = f"（只有 {facts.thin_units} 家零星挂单比我更便宜，不算市场主力）" if facts.thin_units else ""
     return _emit(base, cheapest_pct, bounds, Reason.RAISE_MARKET,
                  _join(note_head,

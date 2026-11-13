@@ -163,7 +163,7 @@
     "refPrice": {
       "from": "ref_price",
       "round": null,
-      "note": "市场主力价（参照价，跳过零星小档）"
+      "note": "市场主力价（跳过零星小档）"
     },
     "refPctOff": {
       "from": "派生",
@@ -313,7 +313,7 @@
     "trial": {
       "from": "trial",
       "round": null,
-      "note": "正在验证的降价试次状态"
+      "note": "试价：刚改过一次价，正在观察窗内（pending = 还在观察）"
     },
     "capacityFull": {
       "from": "capacity_full",
@@ -328,7 +328,7 @@
     "maxPctOffSource": {
       "from": "max_pct_off_source",
       "round": null,
-      "note": "上限哪来的：model = 单模型 / global = 全局"
+      "note": "最高折扣哪来的：model = 单模型 / global = 全局"
     },
     "action": {
       "from": "action",

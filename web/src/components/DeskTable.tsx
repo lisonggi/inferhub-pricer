@@ -52,7 +52,7 @@ function KindTag({ kind, deltaPp }: { kind: Row["reasonKind"]; deltaPp: number |
             : "border-success/40 bg-success/10 text-up"
           : "border-border bg-muted text-muted-foreground"
   return <span className={cn("shrink-0 rounded-sm border px-1 py-px text-[10px]", cls)}>
-    {kind === "action" ? "改价" : kind === "safety" ? "停手" : kind === "paused" ? "停售" : kind === "capped" ? "卡上限" : "不动"}
+    {kind === "action" ? "改价" : kind === "safety" ? "熔断" : kind === "paused" ? "停售" : kind === "capped" ? "封顶" : "不动"}
   </span>
 }
 
@@ -240,7 +240,7 @@ export function DeskTable(props: Props) {
           className="h-6 px-2 text-[11px]"
           disabled={locked || chosen.size === 0}
           onClick={() => void sell([...picked])}
-          title="把这些模型在平台上关掉（不派单），到点或市场回升后自动恢复"
+          title="把这些模型在平台上停售（不派单），到点或市场回升后自动恢复竞价"
         >
           停售选中 {chosen.size || ""}
         </Button>
@@ -291,13 +291,13 @@ export function DeskTable(props: Props) {
         <span className="h-4 w-px bg-border" />
 
         <label className="flex items-center gap-1 text-muted-foreground">
-          上限
+          最高折扣
           <input
             value={capValue}
             onChange={(e) => setCapValue(e.target.value)}
             inputMode="decimal"
             className="num h-6 w-14 rounded-sm border border-input bg-background px-1 text-right text-[11px] focus-visible:border-primary"
-            aria-label="最高出价（折扣上限）"
+            aria-label="最高折扣（不许跌得更低）"
             aria-invalid={!Number.isFinite(Number(capValue))}
           />
           <Button
@@ -316,7 +316,7 @@ export function DeskTable(props: Props) {
             className="h-6 px-1.5 text-[11px]"
             disabled={working || capCount === 0}
             onClick={() => void run(() => props.onClearCaps([]))}
-            title={`清掉全部 ${capCount} 个独立上限，回落到全局值`}
+            title={`清掉全部 ${capCount} 个模型单独设的最高折扣，回落到全局值`}
           >
             清除 {capCount || ""}
           </Button>
@@ -329,9 +329,9 @@ export function DeskTable(props: Props) {
             className="h-6 px-1.5 text-[11px] text-warning"
             disabled={working}
             onClick={() => void run(() => props.onSetCaps(cappedRows.map((r) => r.model), 99.9))}
-            title="这些模型想动价但被自己的上限挡住了"
+            title="这些模型想再便宜一点，但已经顶到自己的最高折扣了"
           >
-            卡上限的 {cappedRows.length} 个 → 放到 99.9%
+            封顶的 {cappedRows.length} 个 → 放到 99.9%
           </Button>
         )}
         {haltCount > 0 && (
@@ -341,9 +341,9 @@ export function DeskTable(props: Props) {
             className="h-6 px-1.5 text-[11px] text-destructive"
             disabled={working}
             onClick={() => void run(() => props.onClearHalt([]))}
-            title="把所有模型的停手都解掉，下一轮立刻恢复改价"
+            title="把所有模型的熔断都解掉，下一轮立刻恢复改价"
           >
-            解除停手 {haltCount}
+            解除熔断 {haltCount}
           </Button>
         )}
 
@@ -355,7 +355,7 @@ export function DeskTable(props: Props) {
               停售 {sellJob.done}/{sellJob.total}
             </span>
           )}
-          {snap?.ts ? <span className="num">更新于 {new Date(snap.ts * 1000).toLocaleTimeString("zh-CN", { hour12: false })}</span> : null}
+          {snap?.ts ? <span className="num">快照 {new Date(snap.ts * 1000).toLocaleTimeString("zh-CN", { hour12: false })}</span> : null}
         </span>
       </div>
 
@@ -537,7 +537,7 @@ export function DeskTable(props: Props) {
                         className="rounded-sm border border-border px-1.5 py-px text-[10px] text-muted-foreground hover:border-primary/60 hover:text-primary"
                         title="手动改这个模型的折扣，或设它的最高折扣"
                       >
-                        改价
+                        手动改价
                       </button>
                     </div>
                   </td>
@@ -547,7 +547,7 @@ export function DeskTable(props: Props) {
             {rows.length === 0 && (
               <tr>
                 <td colSpan={9} className="px-3 py-10 text-center text-[12px] text-muted-foreground">
-                  {snap ? "没有匹配的模型" : dryRun ? "还没有跑过一轮：点右上角「跑一轮」" : "还没有数据"}
+                  {snap ? "没有匹配的模型" : "还没有数据：点右上角「刷新」读一遍市场"}
                 </td>
               </tr>
             )}
@@ -558,7 +558,9 @@ export function DeskTable(props: Props) {
       {/* 页脚：本轮账目 */}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border px-3 py-1 text-[10px] text-muted-foreground">
         <span>检查 <b className="num text-foreground">{sum?.examined ?? 0}</b></span>
-        <span>改价 <b className="num text-foreground">{sum?.changed ?? 0}</b></span>
+        <span title="这一轮真的改完的模型数（状态条上的「已改」是同一个数）">
+          已改 <b className="num text-foreground">{sum?.changed ?? 0}</b>
+        </span>
         <span>调用 <b className="num text-foreground">{sum?.calls ?? 0}</b></span>
         <span>耗时 <b className="num text-foreground">{sum?.duration ?? 0}s</b></span>
         <span>不动 <b className="num text-foreground">{sum?.holds ?? 0}</b></span>

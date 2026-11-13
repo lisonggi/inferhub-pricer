@@ -129,16 +129,16 @@ class ModelResult:
     last_rate: Optional[float] = None
     avg_price_in: Optional[float] = None
     # ---- 估计层给出的在线统计量（用户要能看到"为什么"）------------------
-    ref_price: Optional[float] = None       # 市场主力价（跳过零星小档后的参照价）
+    ref_price: Optional[float] = None       # 市场主力价（跳过零星小档）
     ref_units: int = 0                      # 主力档有几家
     thin_units: int = 0                     # 比主力价更便宜、但只是零星的卖家数
-    max_pct_off: Optional[float] = None     # 这个模型当前生效的最高出价（折扣上限）
+    max_pct_off: Optional[float] = None     # 这个模型当前生效的最高折扣
     max_pct_off_source: str = "global"      # model = 单模型单独设的 / global = 用全局
     share: Optional[float] = None           # 我的成交占市场成交的比例
     util: Optional[float] = None            # 产能利用率（1 = 全卖光）
     follow: Optional[float] = None          # 对手跟降倾向（0~1）
     sales_rate: Optional[float] = None      # 我这个模型的成交速率（笔/分钟）
-    trial: str = ""                         # 正在验证的降价试价状态
+    trial: str = ""                         # 试价：刚改过一次价，正在观察窗内
     capacity_full: bool = False             # 产能是否吃满
     target_pct_off: Optional[float] = None
     target_price: Optional[float] = None
@@ -595,7 +595,7 @@ class Engine:
             row = dict(row)
             row["enabled"] = True            # 本轮就当它已经恢复，继续正常比价 + 写价
 
-        p = resolve(self.cfg, model_key)      # 单模型最高出价在这里生效
+        p = resolve(self.cfg, model_key)      # 单模型最高折扣在这里生效
         cap_pct, cap_src = effective_max_pct(self.cfg, model_key)
         card = by_uuid.get(uuid) or by_upid.get(upid)
         sales = sales or {}
@@ -667,7 +667,7 @@ class Engine:
         safety_state = self.state if live else copy.deepcopy(self.state)
         d, blocked = safety.screen(d, safety_state, now)
         if blocked:
-            self.log.warn(f"  {model_key}: 系统自己停手了 —— {d.reason_text or blocked}")
+            self.log.warn(f"  {model_key}: 系统自己熔断了 —— {d.reason_text or blocked}")
 
         result = _to_result(d, market.get(model_key), row, slug, uuid, upid, routable)
         result.my_units_source = facts.my_units_source
