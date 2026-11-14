@@ -344,6 +344,10 @@ def decide(facts, est, p: dict) -> Decision:
     ref = facts.ref_price or floor
     ref_pct = _pct_of_price(official, ref) or _pct_of_price(official, floor)
     cheapest_pct = next_cheaper_pct(ref_pct)          # 严格低于市场主力价的最高折扣
+    # 锚点一次算好，挂到 base 上：后面任何一条早退分支（砸价不跟 / 没货停车 / 回撤 / 恢复）
+    # 也都能在界面上看到"这个档位本来该落在哪一格"。
+    anchor = anchor_pct(mode, ref_pct, _pct_of_price(official, floor))
+    base = replace(base, anchor_pct_off=anchor)
     if facts.ref_units:
         base = replace(base, rival_units=int(facts.ref_units),
                        rival_heavy=bool(int(facts.ref_units) > (facts.my_units or 0)))
@@ -352,11 +356,10 @@ def decide(facts, est, p: dict) -> Decision:
     # 动了也是白动（没人接单），还会把价格推到一个"额度回来时已经不对"的位置上。
     # 这是额度问题，不是价格问题 —— 所以连"没货就停车"也不做，直接保持原价。
     if facts.routable is not None and int(facts.routable) <= 0:
-        want = anchor_pct(mode, ref_pct, _pct_of_price(official, floor))
-        return replace(base, action=HOLD, reason=Reason.HOLD_NO_QUOTA, anchor_pct_off=want,
+        return replace(base, action=HOLD, reason=Reason.HOLD_NO_QUOTA,
                        note=_join(note_head,
                                   f"号池现在没有可接单的账号（额度问题，不是价格问题）：先不动价，"
-                                  f"额度回来再按「{label}」对齐到 {fmt(want, 1)}%"))
+                                  f"额度回来再按「{label}」对齐到 {fmt(anchor, 1)}%"))
 
     # ---- 3) 恶意砸价 / 僵尸挂单 -----------------------------------------
     suspicion = _suspicion(facts, p, ref)
@@ -409,9 +412,6 @@ def decide(facts, est, p: dict) -> Decision:
     # 以前那条分支每轮把价往上推一格，深折扣下每格就是几个点的价格，推着推着就没人买了
     # （用户原话："货快卖光了，往贵里调，搞的都他妈卖不出去了"）。
     # 想卖贵一点选「惜售」，想卖快一点选「抢单 / 压价 / 清仓」—— 价由档位说话。
-    anchor = anchor_pct(mode, ref_pct, _pct_of_price(official, floor))
-    base = replace(base, anchor_pct_off=anchor)
-
     if my_pct is None:
         return _emit(base, anchor, bounds, Reason.MATCH,
                      _join(note_head, f"「{label}」档：直接挂到锚点 {fmt(anchor, 1)}%"),
