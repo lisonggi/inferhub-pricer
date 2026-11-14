@@ -29,12 +29,26 @@ def P(**kw) -> dict:
 
 
 def cut(**kw):
-    """造一个"往下让价"的决策：市场有成交而我卖不动 -> 往主力价下面试一格。"""
-    kw.setdefault("market_volume", 800)
-    kw.setdefault("sales", {"window_by_model": {"cc/m1": 0}})
-    facts = make_facts(my_pct=84.0, book=((1.6, 300),), slot=10, **kw)
+    """造一个"往下让价"的决策。
+
+    官方价 10、簿里最低 1.4（= 折扣 86%）、我在 84%（更贵）-> 稳价档要把我让到 86%。
+    """
+    facts = make_facts(my_pct=84.0, book=((1.4, 300),), slot=10, **kw)
     d = decide(facts, make_est(facts.model), P(max_pct_off=99.9))
-    assert d.action == SET, d
+    assert d.action == SET and d.delta_pp < 0, d
+    return d
+
+
+def deep_cut(**kw):
+    """比市场最低价还深 0.2pp 的让价（抢单/压价/清仓档那种）。
+
+    预算和熔断都只盯"比最低价还便宜"的部分 —— 从 84% 一步跟到最低价 86% 不算让价。
+    """
+    d = cut(**kw)
+    pct = round(pct_of(d.official, d.floor) + 0.2, 1)
+    d.target_pct_off = pct
+    d.target_price = price_of(d.official, pct)
+    d.delta_pp = round(d.my_pct_off - pct, 2)
     return d
 
 
@@ -122,6 +136,7 @@ class TestBudget(unittest.TestCase):
         d = cut()
         d.target_pct_off = round(pct_of(d.official, d.floor) + 1.0, 1)
         d.target_price = price_of(d.official, d.target_pct_off)
+        d.delta_pp = round(d.my_pct_off - d.target_pct_off, 2)
         return d
 
     def test_deep_cut_burns_budget(self):
@@ -163,8 +178,8 @@ class TestHalt(unittest.TestCase):
     """熔断：某个模型连着往便宜里调 -> 它自己停手 30 分钟，到点恢复。"""
 
     def _halt_one(self, state):
-        """把这个模型连续让价直到它被停手。"""
-        d = cut()
+        """把这个模型连续深层让价直到它被熔断。"""
+        d = deep_cut()
         for _ in range(MAX_DIRECTION_STREAK):
             out, why = screen(d, state, now=NOW)
             if why == "streak":
@@ -194,7 +209,7 @@ class TestHalt(unittest.TestCase):
         self.assertEqual((out.action, why), (SET, ""))
         # 另一个模型自己的让价也不受影响
         state["safety"]["halted"].pop(d.model)
-        other_cut = cut()
+        other_cut = deep_cut()
         other_cut.model = "cc/m2"
         out, why = screen(other_cut, state, now=NOW + 60)
         self.assertEqual((out.action, why), (SET, ""))
@@ -223,7 +238,7 @@ class TestHalt(unittest.TestCase):
         self.assertIn("cc/other", state["safety"]["halted"])
         # 被点名解除的那个能改价了，没点名的仍然停着
         self.assertEqual(screen(d, state, now=NOW + 60)[1], "")
-        other_cut = cut()
+        other_cut = deep_cut()
         other_cut.model = "cc/other"
         self.assertEqual(screen(other_cut, state, now=NOW + 60)[1], "halted")
 

@@ -451,6 +451,25 @@ export default function App() {
     [cfg, refreshStatus]
   )
 
+  /** 换档位：一句话决定挂价落在哪一格。改完立刻落盘，下一轮生效。 */
+  const setStrategy = useCallback(
+    async (v: string) => {
+      const opt = schema?.fields
+        ?.find((f) => f.key === "strategy")
+        ?.options?.find((o) => o.value === v)
+      const name = opt?.label?.split(" —— ")[0] ?? v
+      try {
+        await saveCfg({ strategy: v } as Partial<Config>)
+        toast.success(`卖法已切到「${name}」`, {
+          description: "下一轮按新档位对齐到锚点；已经挂着的价不动，直到那一轮跑完",
+        })
+      } catch (e) {
+        toast.error("切换失败", { description: (e as Error).message })
+      }
+    },
+    [saveCfg, schema]
+  )
+
   const toggleMode = useCallback(
     async (live: boolean) => {
       if (live) {
@@ -648,6 +667,14 @@ export default function App() {
         onAccounts={() => setAccountsOpen(true)}
         onCalibrate={() => void calibrate([])}
         calibrating={manualProbe.length > 0}
+        strategy={cfg?.strategy ?? "steady"}
+        strategies={
+          schema?.fields?.find((f) => f.key === "strategy")?.options?.map((o) => ({
+            value: o.value,
+            label: o.label,
+          })) ?? []
+        }
+        onStrategy={(v) => void setStrategy(v)}
         onRefresh={() => void runCycle({ live: false, readOnly: true })}
         lastUpdate={snap?.ts ?? null}
         nowAt={nowTs}

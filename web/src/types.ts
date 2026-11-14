@@ -148,6 +148,10 @@ export interface Row {
   dumping: boolean
   /** 「动作」列那一格短词：改价 / 熔断 / 防砸价 / 额度用完 / 价格异常 / 数据过期 / 封顶 / 停售 / 不动 */
   actionLabel: string
+  /** 这一行用的档位：惜售 / 稳价 / 抢单 / 压价 / 清仓 */
+  strategyLabel: string | null
+  /** 这个档位该落在哪一格（折扣 %）：决策就是往它对齐 */
+  anchorPctOff: number | null
   capped: boolean
   /** 这个模型我现在有没有在卖（停售 = false） */
   modelEnabled: boolean
@@ -197,6 +201,8 @@ export interface Config {
   has_key: boolean
   dry_run: boolean
   auto_run: boolean
+  /** 卖法（档位）：shy 惜售 / steady 稳价 / fast 抢单 / push 压价 / clear 清仓 */
+  strategy: string
   interval_seconds: number
   base_url: string
   upstreams: string[]

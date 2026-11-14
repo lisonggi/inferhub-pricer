@@ -68,7 +68,9 @@ class TestHaltedIsARealState(unittest.TestCase):
         # day 必须是"今天"：跨天那一轮安全层会把预算清零（顺带清掉旧的 halted 记录）
         state = {"safety": {"day": safety._today(time.time()), "cut_ticks": 0, "models": {},
                             "halted": {"cc/m1": time.time() + 600}, "streaks": {}}}
-        report = ih.Engine(hub_for([row()]), cfg(), state, LOG).run(live=True)
+        # 让这一轮的决策是"想深层让价"（清仓档：比最低价还便宜一格），熔断才会挡在它前面
+        hub = hub_for([row(pct=86.0)], points=((1.4, 300),))
+        report = ih.Engine(hub, cfg(strategy="clear"), state, LOG).run(live=True)
         r = report.rows[0]
         self.assertTrue(r.halted, "在熔断期里的行必须标出来（否则没有解除的入口）")
         self.assertEqual(r.row()["actionLabel"], "熔断")

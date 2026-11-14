@@ -23,10 +23,20 @@ class TestSpecs(unittest.TestCase):
                      "skip_when_no_capacity"}
         self.assertFalse(forbidden & set(BY_KEY), forbidden & set(BY_KEY))
 
+    def test_strategy_is_a_core_knob(self):
+        """「卖法（档位）」是核心参数：它决定挂价落在哪一格，必须给用户能选。"""
+        from inferhub_pricer.params import BY_KEY
+        spec = BY_KEY["strategy"]
+        self.assertEqual(spec.group, "core")
+        self.assertEqual([k for k, _ in spec.options],
+                         ["shy", "steady", "fast", "push", "clear"])
+        self.assertEqual(spec.default, "steady")
+
     def test_core_is_small(self):
-        """核心参数只该跟"钱"有关，最多 6 个。"""
-        self.assertLessEqual(len(CORE_KEYS), 6)
-        for key in ("dry_run", "max_pct_off", "min_price_pct_of_official",
+        """核心参数只该跟"钱"有关：演练/自动跑/卖法/最高折扣/底价/砸价线 = 7 个，不许再加。"""
+        self.assertLessEqual(len(CORE_KEYS), 7)
+        for key in ("dry_run", "auto_run", "strategy", "max_pct_off",
+                    "min_price_pct_of_official",
                     "suspicious_price_pct_of_official"):
             self.assertIn(key, CORE_KEYS)
 

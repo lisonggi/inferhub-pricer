@@ -284,6 +284,16 @@ export function Inspector(props: Props) {
             "点状态条上的「刷新」重算一遍最稳。"
           }
         />
+        <Field
+          label="档位"
+          value={row.strategyLabel || "—"}
+          title="卖法：惜售（比主力贵）/ 稳价（与主力并列）/ 抢单（便宜一格）/ 压价（便宜三格）/ 清仓（压过全场最低）"
+        />
+        <Field
+          label="锚点"
+          value={fmtPct(row.anchorPctOff)}
+          title="这个档位该落在哪一格（折扣 %）：决策就是往这个锚点对齐，最高折扣 / 绝对底价 / 让价额度 / 熔断 才是护栏"
+        />
         <Field label="官方价" value={`$${fmtPrice(row.official, 4)}`} />
         <Field label="我的挂单价" value={`$${fmtPrice(row.myPrice)}`} />
         <Field

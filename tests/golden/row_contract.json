@@ -53,6 +53,8 @@
     "capacityFull",
     "maxPctOff",
     "maxPctOffSource",
+    "strategyLabel",
+    "anchorPctOff",
     "action",
     "reason",
     "reasonKind",
@@ -333,6 +335,16 @@
       "from": "max_pct_off_source",
       "round": null,
       "note": "最高折扣哪来的：model = 单模型 / global = 全局"
+    },
+    "strategyLabel": {
+      "from": "strategy_label",
+      "round": null,
+      "note": "这一行用的档位：惜售 / 稳价 / 抢单 / 压价 / 清仓（决定挂价相对市场主力价落在哪一格）"
+    },
+    "anchorPctOff": {
+      "from": "anchor_pct_off",
+      "round": 2,
+      "note": "这个档位该落在哪一格（折扣 %）：决策就是往这个锚点对齐，剩下的全是护栏"
     },
     "action": {
       "from": "action",

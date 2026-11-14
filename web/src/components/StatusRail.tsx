@@ -31,6 +31,11 @@ interface Props {
   onRefresh: () => void
   /** 正在校准（量价）：期间先别跑一轮 */
   calibrating?: boolean
+  /** 当前档位（shy / steady / fast / push / clear） */
+  strategy?: string
+  /** 档位选项（来自 /api/schema，别在前端再抄一份词） */
+  strategies?: { value: string; label: string }[]
+  onStrategy?: (v: string) => void
   /** 快照时间（秒级时间戳） */
   lastUpdate: number | null
   /** 每秒走一次的当前时间（用来显示"快照多旧"） */
@@ -134,6 +139,36 @@ export function StatusRail(props: Props) {
           />
           {live ? "实盘" : "演练"}
         </button>
+
+        {/* 卖法（档位）：决定挂价落在市场主力价的哪一格 */}
+        {props.strategies && props.strategies.length > 0 && (
+          <div
+            className="flex items-center gap-0.5 rounded-sm border border-border p-0.5"
+            role="radiogroup"
+            aria-label="卖法（档位）"
+          >
+            {props.strategies.map((s) => {
+              const name = s.label.split(" —— ")[0]
+              const on = (props.strategy ?? "steady") === s.value
+              return (
+                <button
+                  key={s.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={on}
+                  onClick={() => props.onStrategy?.(s.value)}
+                  title={s.label}
+                  className={cn(
+                    "px-1.5 py-[2px] text-[11px] transition-colors",
+                    on ? "bg-primary/15 text-primary brass" : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  {name}
+                </button>
+              )
+            })}
+          </div>
+        )}
 
         {/* 自动 + 倒计时 */}
         <div className="flex items-center gap-2 text-[11px]">

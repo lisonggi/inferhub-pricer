@@ -109,6 +109,10 @@ FIELDS: List[Field] = [
     F("maxPctOff", "max_pct_off", None, "这个模型当前生效的最高折扣"),
     F("maxPctOffSource", "max_pct_off_source", None, "最高折扣哪来的：model = 单模型 / global = 全局"),
     # -- 决策 --------------------------------------------------------------
+    F("strategyLabel", "strategy_label", None,
+      "这一行用的档位：惜售 / 稳价 / 抢单 / 压价 / 清仓（决定挂价相对市场主力价落在哪一格）"),
+    F("anchorPctOff", "anchor_pct_off", 2,
+      "这个档位该落在哪一格（折扣 %）：决策就是往这个锚点对齐，剩下的全是护栏"),
     F("action", "action", None, "这一轮的动作：set / hold / skip"),
     F("reason", "reason", None, "决策原因码（界面不显示，显示 reasonText）"),
     F("reasonKind", lambda row: control.kind_for(row.reason), None,

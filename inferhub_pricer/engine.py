@@ -164,6 +164,8 @@ class ModelResult:
     halted: bool = False                    # 现在在不在熔断期里（只有这个能"解除熔断"）
     dumping: bool = False                   # 有人砸价、我不跟（不是熔断，解除也没用）
     action_label: str = "不动"              # 「动作」列那一格短词（后端给，前端别自己映射）
+    anchor_pct_off: Optional[float] = None  # 这一档该落在哪一格（折扣 %）—— 决策就是往它对齐
+    strategy_label: str = ""                # 这一行用的档位（惜售 / 稳价 / 抢单 / 压价 / 清仓）
 
     @property
     def rival_over(self) -> Optional[float]:
@@ -693,6 +695,8 @@ class Engine:
         result.halted = safety.halted_until(self.state, model_key, now) is not None
         result.dumping = d.reason is Reason.HOLD_SUSPICIOUS_FLOOR
         result.action_label = control.short_label(d.reason, d.capped)
+        result.anchor_pct_off = d.anchor_pct_off
+        result.strategy_label = control.STRATEGY_LABEL.get(d.strategy, "")
         result.my_units_source = facts.my_units_source
         result.last_sale_ago = facts.last_sale_ago
         # 这一行是"这个模型我最近窗口内成交几笔"；所有模型的合计放在 report.sales_window

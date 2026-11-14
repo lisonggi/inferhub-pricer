@@ -167,26 +167,40 @@ class TestCalibrationRespectsPause(unittest.TestCase):
         self.assertEqual(state, {}, "演练校准不该落地任何东西")
 
 
-class TestCapacityFullRaisesTheRightWay(unittest.TestCase):
-    """线上实证：产能吃满的那一轮，94.4 被"涨"到了 94.5（更便宜）—— 方向反了。
+class TestCapacityFullNoLongerDriftsThePrice(unittest.TestCase):
+    """产能吃满**不再是涨价的理由**（用户："货快卖光了，往贵里调，搞的都他妈卖不出去了"）。
 
-    复现：官方价 10、簿里最低 0.57（= 折扣 94.3）、我在 94.4、号池额度见底（产能吃满）。
-    正确动作：涨价一格 -> 94.3。以前写成了 94.5（更便宜）。
+    以前：产能吃满 -> 每轮把价往上推一格 -> 深折扣下每格几个点 -> 推着推着没人买了。
+    现在：价由档位说话，产能吃满只影响"要不要紧"，不影响价格。
     """
 
-    def test_capacity_full_moves_the_price_up_not_down(self):
-        hub = FakeHub(
-            market={}, cards=[card([(0.57, 400)])],
+    def _hub(self, pct, points=((0.57, 400),)):
+        return FakeHub(
+            market={}, cards=[card(list(points))],
             pool={"upstreams": [{"upstreamSlug": "cc", "upstreamPrefix": "cc",
                                  "total": 3, "routable": 3, "avgRemainingPct": 2.0}]},
-            asks=asks([row(pct=94.4)]),
+            asks=asks([row(pct=pct)]),
         )
-        rep = ih.Engine(hub, cfg(), {}, LOG).run(live=False)
+
+    def test_capacity_full_holds_at_the_anchor(self):
+        """我正好在锚点上（= 主力价 94.3 档）-> 产能吃满也一动不动。"""
+        rep = ih.Engine(self._hub(94.3), cfg(), {}, LOG).run(live=False)
         r = rep.rows[0]
-        self.assertEqual(r.reason, "raise_supply_tight")
-        self.assertLess(r.target_pct_off, 94.4,
-                        f"产能吃满要涨价（折扣变小），却被改成 {r.target_pct_off}")
-        self.assertGreater(r.target_price or 0, r.my_price or 0, "涨价之后价格必须更高")
+        self.assertEqual(r.action, "hold")
+        self.assertIsNone(r.target_pct_off)
+        self.assertNotIn("涨价", r.reason_text + (r.note or ""))
+
+    def test_strategy_decides_the_direction(self):
+        """同一份市场：稳价档不动，抢单档让一格，惜售档抬到主力价上面。"""
+        steady = ih.Engine(self._hub(94.3), cfg(), {}, LOG).run(live=False).rows[0]
+        self.assertEqual(steady.action, "hold")
+
+        fast = ih.Engine(self._hub(94.3), cfg(strategy="fast"), {}, LOG).run(live=False).rows[0]
+        self.assertAlmostEqual(fast.target_pct_off, 94.4, places=6)      # 比主力便宜一格
+
+        shy = ih.Engine(self._hub(94.3), cfg(strategy="shy"), {}, LOG).run(live=False).rows[0]
+        self.assertAlmostEqual(shy.target_pct_off, 94.0, places=6)       # 比主力贵
+        self.assertGreater(shy.target_price or 0, shy.my_price or 0)
 
 
 class TestDecisionUsesThisRoundsData(unittest.TestCase):

@@ -659,11 +659,12 @@ class TestConvergence(unittest.TestCase):
         self.assertEqual([w for w in plat.write_log if w[0] >= plat.round - 3], [])
 
     def test_raises_when_cheapest_and_stops(self):
+        """抢单档：我比主力便宜太多 -> 抬到"比主力低一格"就停（不再每轮往上磨）。"""
         plat = SimPlatform([
             dict(slug="cc", upid="opus", official_in=0.6, official_out=2.4, my_pct=95.0,
                  comps_in=[(0.06, 4), (0.10, 3)], last_rate=0.03)])
         state: dict = {}
-        c = self._cfg()
+        c = dict(self._cfg(), strategy="fast")
         for _ in range(25):
             plat.step(c, state)
         m = plat.models[0]
@@ -787,7 +788,9 @@ class TestSupply(unittest.TestCase):
             return True
 
         hub.set_ask = set_ask
-        report, state = self.run_rounds(hub, rounds=4, live=True)
+        # 清仓档：一直压在场内最低价下面一格，"簿里没我"这个状态才成立
+        # （稳价档会把我抬进主力那一档，那是另一件事：跟平）
+        report, state = self.run_rounds(hub, c=cfg(strategy="clear"), rounds=4, live=True)
         r = report.rows[0]
         self.assertEqual(r.my_units, 0)
         self.assertEqual(r.my_units_source, "no-book")
