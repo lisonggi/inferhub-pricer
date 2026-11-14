@@ -99,6 +99,8 @@ export function StatusRail(props: Props) {
   const paused = rows.filter((r) => r.modelEnabled === false).length
   const halted = rows.filter((r) => r.halted).length
   const dumping = rows.filter((r) => r.dumping).length
+  // 号池一个可接单的账号都没有：这一轮引擎只算不改价（额度问题，不是价格问题）
+  const noQuota = rows.length > 0 && rows.every((r) => (r.routable ?? 0) === 0)
   const capped = rows.filter((r) => r.capped).length
   const darkNow = resolveTheme(theme) === "dark"
 
@@ -190,6 +192,14 @@ export function StatusRail(props: Props) {
           )}
           {capped > 0 && <Counter label="封顶" value={capped} tone="plain" title="折扣已经到自己的最高折扣，不能再更便宜" />}
           {paused > 0 && <Counter label="停售" value={paused} tone="plain" />}
+          {noQuota && (
+            <span
+              className="text-destructive"
+              title="平台现在没有可接单的账号（额度抽干 / 冷却 / 待复查）。这一轮引擎只算不改价 —— 额度一回来，下一轮自己就把价改上去"
+            >
+              号池可接单 0 · 只诊断不下发
+            </span>
+          )}
           {!!status?.failStreak && (
             <span className="text-destructive" title="连续失败轮数">连败 {status.failStreak}</span>
           )}
