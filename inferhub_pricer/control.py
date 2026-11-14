@@ -70,7 +70,8 @@ class Reason(str, Enum):
     RECOVER_PRICE = "recover_price"     # 抢单无效 -> 恢复到合理价格
     HOLD_LEARNING = "hold_learning"
     # 主动动作
-    RAISE_SUPPLY_TIGHT = "raise_supply_tight"
+    # 已删除：RAISE_SUPPLY_TIGHT（"产能吃满就自动涨价"）。定价意图改由档位决定，
+    # 旧日志里可能还留着这个码，kind_for() 认不出来会退回 info，不会崩。
     RAISE_MARKET = "raise_market"                     # 比市场主力价便宜 -> 抬上去
     REVERT_RAISE = "revert_raise"                     # 抬价后成交掉了 -> 撤回
     HOLD_PRICE_WAR = "hold_price_war"
@@ -111,8 +112,7 @@ REASON_TEXT = {
     Reason.RECOVER_PRICE: "前几轮抢单没用、对手还在跟：恢复到之前能卖动的价格",
     Reason.HOLD_LEARNING: "上次动价没有效果，先观察一会儿",
     # 主动动作
-    Reason.RAISE_SUPPLY_TIGHT: "货快卖光了，往贵里调",
-    Reason.RAISE_MARKET: "我比市场主力价便宜，抬到主力价下面",
+    Reason.RAISE_MARKET: "按档位抬价，对齐到锚点",
     Reason.REVERT_RAISE: "涨价后成交掉太多，撤回原价",
     Reason.HOLD_PRICE_WAR: "和对手同价，但我的号不比对手少，不动",
     Reason.UNDERCUT: "按档位让价，对齐到锚点",
@@ -141,7 +141,6 @@ REASON_KIND = {
     Reason.MATCH: "action",
     Reason.RAISE: "action",
     Reason.RAISE_MARKET: "action",
-    Reason.RAISE_SUPPLY_TIGHT: "action",
     Reason.CUT_TRIAL: "action",
     Reason.UNDERCUT: "action",
     Reason.PARK_NO_SUPPLY: "action",
