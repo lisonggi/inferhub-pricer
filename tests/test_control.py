@@ -14,13 +14,14 @@ from __future__ import annotations
 
 import random
 import sys
+import time
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from inferhub_pricer.control import (HOLD, SET, SKIP, Reason, decide,   # noqa: E402
-                                     anchor_pct, strategy_of)
+                                     anchor_pct, state_label, strategy_of)
 from inferhub_pricer.params import resolve                              # noqa: E402
 from inferhub_pricer.price import PCT_MAX, PCT_MIN                      # noqa: E402
 from tests.facts import make_est, make_facts                            # noqa: E402
@@ -64,8 +65,11 @@ class TestStrategyLadder(unittest.TestCase):
 
     def test_steady_holds_when_already_there(self):
         d = run(make_facts(my_pct=80.0, book=((2.0, 30),), slot=5))
-        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_NO_CHANGE))
+        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_AT_TARGET))
         self.assertIsNone(d.target_pct_off)
+        # 不再是那句"价格合适，不用动"：必须说清是哪个档位、锚点在哪一格
+        self.assertIn("稳价", d.reason_text)
+        self.assertIn("80", d.reason_text)
 
     def test_steady_raises_back_to_the_bulk(self):
         """稳价：我比主力便宜 -> 抬回主力价（不白送利润）。"""
@@ -105,7 +109,7 @@ class TestStrategyLadder(unittest.TestCase):
         推着推着就没人买了。现在价由档位说话：产能吃满不构成涨价的理由。
         """
         d = run(make_facts(my_pct=80.0, book=((2.0, 30),), slot=5, drained=1.0))
-        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_NO_CHANGE))
+        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_AT_TARGET))
         self.assertIsNone(d.target_pct_off)
         self.assertNotIn("涨价", d.note)
 
@@ -166,10 +170,11 @@ class TestProtections(unittest.TestCase):
         self.assertAlmostEqual(d.target_pct_off, 80.1, places=6)
 
     def test_no_supply_already_parked_holds(self):
-        d = run(make_facts(my_pct=80.1, book=((2.0, 30),), slot=0))
+        d = run(make_facts(my_pct=80.1, book=((2.0, 30),), slot=0, routable=8))
         self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_NO_SUPPLY))
-        self.assertIn("额度问题", d.note)
+        # 说清"是供给问题，不是价格问题"，但**不能**把 routable=8 说成"额度没了"
         self.assertIn("不是价格问题", d.note)
+        self.assertIn("号池里还有 8 个", d.note)
 
 
 class TestLearning(unittest.TestCase):
@@ -311,6 +316,77 @@ class TestNotes(unittest.TestCase):
         d = run(make_facts(my_pct=75.0, book=((2.0, 20),), slot=12), S("fast"))
         self.assertIn("「抢单」档", d.note)
         self.assertIn("锚点", d.note)
+
+
+class TestStateGates(unittest.TestCase):
+    """状态互斥：手动锁 > 没货停车 > 一次性待办 > 试价窗 > 档位锚点。
+
+    这一组全是"状态互相踩"的回归 —— 每一个都对应线上真的出过（或必然出）的问题。
+    """
+
+    def test_manual_lock_wins_and_says_so(self):
+        """你亲手定的价，锁定期内档位不许覆盖它。"""
+        f = make_facts(my_pct=90.0, book=((2.0, 30),), slot=5)
+        f.manual_pct, f.manual_until = 90.0, time.time() + 600
+        d = run(f, S("fast"))
+        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_MANUAL))
+        self.assertIn("手动", d.reason_text)
+        self.assertEqual(state_label(d.reason), "手动锁")
+        self.assertIn("抢单", d.note)          # 说明里要写清档位本来想挂哪一格
+
+    def test_manual_lock_lets_go_when_it_expires(self):
+        f = make_facts(my_pct=90.0, book=((2.0, 30),), slot=5)
+        f.manual_until = time.time() - 1
+        d = run(f, S("fast"))
+        self.assertEqual(d.action, SET)       # 锁过期 -> 回到档位
+
+    def test_satisfied_todo_is_consumed_not_a_deadlock(self):
+        """**线上 8 行卡死的回归**：档位是抢单，可待办写着"先不再抬"。
+
+        revert_to 已经等于当前价 = 待办已经做到了 -> 销账，继续走档位。
+        以前这里直接 return hold（reason 又被改成"价格合适"），于是待办永远销不掉，
+        档位永远不生效。
+        """
+        est = make_est(revert_to=80.0, raise_ban_until=1e12)
+        d = run(make_facts(my_pct=80.0, book=((2.0, 30),), slot=5), S("fast"), est=est)
+        self.assertIn("revert_to", d.consumed)
+        self.assertEqual((d.action, d.reason), (SET, Reason.UNDERCUT))
+        self.assertAlmostEqual(d.target_pct_off, 80.1, places=6)
+
+    def test_applied_todo_is_marked_for_the_write(self):
+        est = make_est(revert_to=83.0)
+        d = run(make_facts(my_pct=80.0, book=((2.0, 30),), slot=5), est=est)
+        self.assertEqual((d.action, d.reason), (SET, Reason.REVERT_RAISE))
+        self.assertEqual(d.applied, ("revert_to",))
+
+    def test_satisfied_recover_is_consumed(self):
+        est = make_est(recover_to=80.0)
+        d = run(make_facts(my_pct=80.0, book=((2.0, 30),), slot=5), S("fast"), est=est)
+        self.assertIn("recover_to", d.consumed)
+
+    def test_stale_rollback_is_consumed(self):
+        """回撤的条件已经不成立（对手也降了）-> 待办过期，不能留着下一轮乱动。"""
+        est = make_est(rollback=True)
+        d = run(make_facts(my_pct=80.0, book=((2.0, 30),), slot=5), est=est)
+        self.assertIn("rollback", d.consumed)
+
+    def test_trial_blocks_another_cut(self):
+        """刚让过一格：观察窗内不再往下追（否则每轮都在重启观察窗）。"""
+        est = make_est(trial={"p0": 79.9, "p1": 80.0, "dir": "cut", "ts": time.time()})
+        d = run(make_facts(my_pct=80.0, book=((2.0, 30),), slot=5), S("push"), est=est)
+        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_TRIAL))
+        self.assertIn("分钟", d.reason_text)
+
+    def test_trial_does_not_block_a_raise(self):
+        """抬价永远放行：市场涨上去还不跟 = 白丢利润。"""
+        est = make_est(trial={"p0": 79.9, "p1": 80.5, "dir": "cut", "ts": time.time()})
+        d = run(make_facts(my_pct=83.0, book=((2.0, 30),), slot=5), est=est)
+        self.assertEqual(d.action, SET)
+        self.assertAlmostEqual(d.target_pct_off, 80.0, places=6)
+
+    def test_every_state_has_a_label(self):
+        for reason in Reason:
+            self.assertTrue(state_label(reason), f"{reason.value} 没有状态词")
 
 
 if __name__ == "__main__":

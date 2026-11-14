@@ -12,6 +12,7 @@
     ZeroStrikes     连续几次"两条等式都在 0 上对上"（才敢认 0）
     NobookRecord    连续几轮"簿里没我"
     ModelRecord     我最后一次下发的价格（冷却、回读校验用）
+    ManualRecord    用户亲手定的价（锁定期内引擎不覆盖）
     RecheckRecord   让平台重新探测账号的节奏（退避）
 
 `Store(state)` 是这些记录在 state 上的类型化视图；过期清理集中在 `prune()`。
@@ -27,6 +28,7 @@ from typing import Dict, List, Optional
 from .sensing import SLOT_MAX_TTL, SLOT_TTL, SWAP_MIN_AGE, SWAP_TTL
 
 NOBOOK_TTL = 6 * 3600        # "没挂出去"的记忆最多留这么久（太久没确认就退回正常比价）
+MANUAL_LOCK_SECONDS = 15 * 60   # 手动改价的锁定时长：这段时间引擎不覆盖你定的价
 
 
 def _f(value) -> Optional[float]:
@@ -183,9 +185,41 @@ class ModelRecord:
 
 
 @dataclass(frozen=True)
+class ManualRecord:
+    """用户亲手定的价：锁定期内引擎不覆盖它。
+
+    为什么需要这条：手动改价是用户的一次判断（试试这个价 / 临时压一下），
+    下一轮立刻被档位锚点覆盖掉，是最让人火大的一种"自动化"。锁定到期自动回到档位；
+    换档位 = 一条新指令，立刻解锁。
+    """
+
+    model: str
+    pct_off: float
+    since: float = 0.0
+    until: float = 0.0
+
+    def left(self, now: float) -> float:
+        return max(0.0, float(self.until or 0.0) - float(now))
+
+    def expired(self, now: float) -> bool:
+        return self.left(now) <= 0.0
+
+    def to_dict(self) -> dict:
+        return {"pct": self.pct_off, "ts": self.since, "until": self.until}
+
+    @classmethod
+    def from_dict(cls, model: str, d: Optional[dict]) -> Optional["ManualRecord"]:
+        d = _dict(d)
+        pct = _f(d.get("pct"))
+        if pct is None:
+            return None
+        return cls(model=model, pct_off=pct, since=float(_f(d.get("ts")) or 0.0),
+                   until=float(_f(d.get("until")) or 0.0))
+
+
+@dataclass(frozen=True)
 class RecheckRecord:
     """让平台重新探测账号的节奏：有证据才探，连续空转就退避。"""
-
     slug: str
     since: float = 0.0
     target: str = "recoverable"
@@ -428,6 +462,11 @@ class Store:
         raw = self._read("estimate").get(model)
         return raw if isinstance(raw, dict) else None
 
+    def estimates(self) -> Dict[str, dict]:
+        """所有模型的在线估计（换档位时要把它们的学习待办一起清掉）。"""
+        return {str(k): v for k, v in self._read("estimate").items()
+                if isinstance(v, dict)}
+
     def put_estimate(self, model: str, rec: dict) -> None:
         self._write("estimate")[model] = rec
 
@@ -437,6 +476,45 @@ class Store:
 
     def put_ledger(self, ledger: "Ledger") -> None:
         self._write(self.SUPPLY).update(ledger.to_dict())
+
+    # -- 手动锁（用户亲手定的价）-------------------------------------------
+    def manual(self, model: str, now: float) -> Optional[ManualRecord]:
+        raw = self._read("manual")
+        rec = ManualRecord.from_dict(model, raw.get(model))
+        if rec is not None and rec.expired(now):
+            raw.pop(model, None)               # 过期就顺手清掉（不留垃圾）
+            return None
+        return rec
+
+    def put_manual(self, rec: ManualRecord) -> None:
+        self._write("manual")[rec.model] = rec.to_dict()
+
+    def drop_manual(self, model: str) -> None:
+        self._read("manual").pop(model, None)
+
+    def drop_all_manual(self) -> int:
+        raw = self._read("manual")
+        n = len(raw)
+        raw.clear()
+        return n
+
+    # -- 档位（卖法）的版本号：换了档位 = 一条新指令 -------------------------
+    # 为什么要版本号而不是比字符串：用户可能把档位切走再切回来（"再试一次"），
+    # 或者在同一档上点一下表示"重新开始"。比字符串会把这种意图当成"没变化"。
+    def strategy_rev(self) -> int:
+        return int(_i(self._read("meta").get("strategy_rev")) or 0)
+
+    def bump_strategy_rev(self) -> int:
+        meta = self._write("meta")
+        meta["strategy_rev"] = self.strategy_rev() + 1
+        return int(meta["strategy_rev"])
+
+    def strategy_seen(self) -> Optional[dict]:
+        mark = self._read("meta").get("strategy_seen")
+        return mark if isinstance(mark, dict) else None
+
+    def put_strategy_seen(self, rev: int, value: str) -> None:
+        self._write("meta")["strategy_seen"] = {"rev": int(rev), "value": str(value)}
 
     # -- 轮次与行情缓存 ----------------------------------------------------
     def round_no(self) -> int:
@@ -484,5 +562,11 @@ class Store:
         for model in list(probes):
             if float(_f(probes.get(model)) or 0.0) < now - 7 * 24 * 3600:
                 probes.pop(model, None)
+                removed += 1
+        manual = self._read("manual")             # 过期的手动锁没用了（引擎读的时候也会清）
+        for model in list(manual):
+            rec = ManualRecord.from_dict(model, manual.get(model))
+            if rec is None or rec.expired(now):
+                manual.pop(model, None)
                 removed += 1
         return removed

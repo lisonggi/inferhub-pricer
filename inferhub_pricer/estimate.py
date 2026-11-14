@@ -81,7 +81,7 @@ class ModelEstimate:
     cum: float = 0.0                          # 我累计成交笔数（单调递增，试价评估用）
     trial: Optional[dict] = None              # 正在观察的那次改价（降价/涨价都记）
     rollback: bool = False                    # 这次降价被判定"没换来量" -> 该回撤
-    anchor_pct: Optional[float] = None        # 价格战前的"合理价格"（真能卖动的折扣）
+    sellable_pct: Optional[float] = None      # 价格战之前我们真能卖动的折扣（"合理价格"）
     recover_to: Optional[float] = None        # 抢单无效 -> 恢复到合理价格（这个折扣）
     revert_to: Optional[float] = None         # 涨价后成交掉了 -> 同步到市场价（这个折扣）
     raise_ban_until: float = 0.0              # 在这之前不再抬价（抬价失败后的冷却）
@@ -128,11 +128,15 @@ class ModelEstimate:
         """这段时间不再**抬价**（抬价后成交掉了的冷却）。"""
         return self.raise_ban_until > (now if now is not None else time.time())
 
-    def trial_pending(self, now: Optional[float] = None) -> bool:
+    def trial_left(self, now: Optional[float] = None) -> float:
+        """观察窗还剩多少秒（<= 0 = 没有在观察 / 已经到期）。"""
         if not self.trial:
-            return False
+            return 0.0
         now = now if now is not None else time.time()
-        return now - float(self.trial.get("ts") or 0) < TRIAL_WINDOW
+        return float(self.trial.get("ts") or 0) + TRIAL_WINDOW - float(now)
+
+    def trial_pending(self, now: Optional[float] = None) -> bool:
+        return self.trial_left(now) > 0
 
     # -- 存 / 取 -------------------------------------------------------------
     def to_state(self) -> dict:
@@ -263,10 +267,10 @@ def start_trial(est: ModelEstimate, facts, target_pct: float,
     }
     est.rollback = False
     est.revert_to = None
-    if delta > 0 and est.anchor_pct is None:
+    if delta > 0 and est.sellable_pct is None:
         # 价格战之前我们卖得动的那个折扣 = 之后的"合理价格"。
         # 只记第一次：连着往下试几格时，合理价格仍然是战前那个，不是被打下来的价。
-        est.anchor_pct = round(float(facts.my_pct), 2)
+        est.sellable_pct = round(float(facts.my_pct), 2)
     return est
 
 
@@ -302,7 +306,7 @@ def _evaluate_trial(est: ModelEstimate, facts, now: float) -> None:
                 f"抬价后成交掉了（对手没跟上来）-> 同步到市场价 {est.revert_to}%")
         else:
             # 涨价守住了成交 -> 这个水平就是新的"合理价格"
-            est.anchor_pct = _f(trial.get("p1")) or est.anchor_pct
+            est.sellable_pct = _f(trial.get("p1")) or est.sellable_pct
         est.trial = None
         return
     # 双重差分：市场同期也在变（facts.my_sales 是全窗口的，拿不到同期增量时
@@ -314,13 +318,13 @@ def _evaluate_trial(est: ModelEstimate, facts, now: float) -> None:
         est.rollback = True
         est.ban_until = now + BAN_PERIOD
         # 恢复合理价格：抢单无效就别赖在被打下来的价位上（回撤一格只会永远卡在那里）
-        est.recover_to = est.anchor_pct if est.anchor_pct is not None else _f(trial.get("p0"))
+        est.recover_to = est.sellable_pct if est.sellable_pct is not None else _f(trial.get("p0"))
         est.notes["rollback"] = (
             f"降价没换来成交（对手跟着降） -> 恢复到合理价格 {est.recover_to}%，"
             f"本额度周期内不再往下试")
     else:
         # 这一格确实换来了量 -> 它成为新的合理价格
-        est.anchor_pct = _f(trial.get("p1")) or est.anchor_pct
+        est.sellable_pct = _f(trial.get("p1")) or est.sellable_pct
     # 对手有没有跟着我降？（follow 系数，控制层用）
     floor0 = _f(trial.get("floor0"))
     floor_now = facts.floor

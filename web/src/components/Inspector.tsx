@@ -322,6 +322,26 @@ export function Inspector(props: Props) {
           title="只看这一个模型的成交笔数（号池的合计在表格页脚）"
         />
         <Field
+          label="状态"
+          value={row.stateLabel || "—"}
+          title="这一行现在处于什么状态（持续的）：已对齐 / 试价中 / 手动锁 / 观察中 / 没货 / 冷却 / 熔断 / 停售 / 防砸价 / 额度用完 / 未上架 / 改价"
+        />
+        {row.manualUntil !== null && row.manualUntil !== undefined && (
+          <Field
+            label="手动锁"
+            value={`还剩 ${Math.max(0, Math.ceil((row.manualUntil - now / 1000) / 60))} 分钟`}
+            tone="text-warning"
+            title="这个价是你手动定的：锁定期内引擎不覆盖它。到期自动回到档位；换档位会立刻解锁"
+          />
+        )}
+        {row.trialUntil !== null && row.trialUntil !== undefined && (
+          <Field
+            label="试价到点"
+            value={`${Math.max(0, Math.ceil((row.trialUntil - now / 1000) / 60))} 分钟后结算`}
+            title="刚改过一次价：到点用成交笔数判断这次改价到底有没有用。观察窗内不再往便宜里追"
+          />
+        )}
+        <Field
           label="本机记录收入"
           value={row.incomeTotal === null ? "—" : `$${fmtUsd(row.incomeTotal)}`}
           title="这个模型累计给我赚了多少。口径 = 自本机开始记录成交流水起（平台没有按模型的收入接口）"
@@ -346,13 +366,6 @@ export function Inspector(props: Props) {
           value={row.slotMethod || "—"}
           title={`这一格的供给是怎么量出来的（swap=改价前后对账 / probe=校准探针）；slotCount=${row.slotCount} slotAge=${row.slotAge}`}
         />
-        {row.trial && (
-          <Field
-            label="试价"
-            value="观察中"
-            title="刚改过一次价，正在观察窗内（约 20 分钟）看成交有没有变；没量会自动退回战前价"
-          />
-        )}
       </div>
     </aside>
   )

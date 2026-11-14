@@ -172,6 +172,26 @@ class TestBasic(ServerTestBase):
         self.assertEqual(self.get("/api/config")["suspicious_price_pct_of_official"], 100.0)
         self.put("/api/config", {"max_pct_off": 50})
 
+    def test_gear_switch_bumps_the_version_but_saving_everything_does_not(self):
+        """换档位 = 一条新指令（版本号 +1）；参数页"整份保存"不该重置任何东西。
+
+        版本号是引擎作废旧待办的唯一依据（见 docs/core-logic.md 第 5 节）。
+        如果"整份保存"也算换档位，用户每存一次参数就会把所有模型的学习状态清一遍。
+        """
+        from inferhub_pricer.store import Store
+        store = Store(self.console.state)
+        cfg = self.get("/api/config")
+        full = {k: v for k, v in cfg.items() if k != "has_key"}
+        rev0 = store.strategy_rev()
+        self.put("/api/config", full)                       # 整份回写（档位值没变）
+        self.assertEqual(store.strategy_rev(), rev0)
+        self.put("/api/config", {"strategy": "fast"})        # 点档位
+        self.assertGreater(store.strategy_rev(), rev0)
+        rev1 = store.strategy_rev()
+        self.put("/api/config", {"strategy": "fast"})        # 同一档再点一次 = 重新开始
+        self.assertGreater(store.strategy_rev(), rev1)
+        self.put("/api/config", {"strategy": "steady"})
+
     def test_config_roundtrip(self):
         """前端保存的是整份配置：GET 回来的东西必须能原样 PUT 回去。"""
         cfg = self.get("/api/config")
@@ -281,6 +301,9 @@ class TestRun(ServerTestBase):
         self.assertEqual(after["myPctOff"], 96.5)
         self.assertEqual(after["prevPctOff"], before["myPctOff"])
         self.assertTrue(after["written"])
+        # 手动锁：界面立刻显示"手动锁 + 到点时间"，下一轮引擎不会覆盖它
+        self.assertEqual(after["stateLabel"], "手动锁")
+        self.assertIsNotNone(after["manualUntil"])
         self.put("/api/config", {"dry_run": True})
 
     def test_manual_ask_respects_policy_bounds(self):

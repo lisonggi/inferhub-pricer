@@ -3,26 +3,33 @@
 
 这是整个系统唯一会动钱的地方，所以规则写死、顺序写死、纯函数、无 IO。
 
-## 规则顺序（先护栏，后赚钱）
+## 一条决策链，顺序不能改（完整状态表见 docs/core-logic.md）
 
-    0  硬边界       平台 0.1 格 / 50–99.9 / 绝对底价 / 单模型最高折扣   -> 不满足就夹住或不动
-    1  没上架       ask=0（我没定价）                                   -> 跳过，不主动上架
-    2  恶意砸价     最低价低于砸价线，或比次低便宜 4 倍以上（僵尸挂单） -> 不跟
-    3  没货         k = 0（一个号都接不了单）                           -> 停到最低价下方一格
-    4  回撤         上次降价没换来量                                    -> 涨回一格 + 锁定
-    5  产能吃满     drained / 额度见底                                   -> 涨价（供不应求）
-    6  我比市场贵   我 > 最低价                                          -> 跟到最低价（或压一格）
-    7  我在最低价   我 = 最低价                                          -> 我是主导供给就同价不动（不打价格战）
-    8  我最便宜     我 < 最低价                                          -> 涨到"仍然最便宜"的最高价
+    1  没官方价     算不出折扣                              -> skip
+    2  没上架       ask=0（我没定价）                        -> skip，永不主动上架
+    3  没对手       簿里一个别的卖家都没有                    -> 不动
+    4  号池没货     routable<=0（动价也没人接单）             -> 不动（额度问题，不是价格问题）
+    5  防砸价       最低价 < 砸价线 / 比次低便宜 4 倍 / MAD 离群 -> 不跟
+    6  手动锁       用户刚手动定了价                          -> 不动（锁定期内不覆盖）
+    7  我没货       k<=0（这个模型一个号都接不了单）          -> 停到最低价下方一格
+    8  一次性待办   回撤 / 恢复合理价 / 撤回抬价（学习层留下的）-> 执行完就销账
+    9  试价观察窗   刚改过价、观察窗还没结束                  -> 不往同一个方向追
+   10  档位锚点     把挂价对齐到「市场主力价 ± 档位偏移」     -> 改价 or 已对齐不动
 
 ## 为什么是这个顺序
 
-**降价是唯一有成本的动作**，所以它要穿过五道门（硬边界 / 砸价 / 没货 / 回撤 / 非主导供给）；
-**涨价几乎无风险**，所以默认放行，只受"必须仍然最便宜"约束（涨价不可能涨到对手头上）。
+**先护栏，后赚钱**：前 7 条都是"这一轮不该动价"的理由（不参与 / 没货 / 危险 / 用户锁定），
+它们必须在"对齐档位"之前 —— 否则一次砸价、一次额度归零就能把价格推到一个错误的位置。
 
-体量不对称下这是最优的：每让 0.1pp，我损失 my_units 份利润率，对手只损失 rival 份。
-主导厂商模型（dominant firm + competitive fringe）说得很清楚：大供给方是价格制定者，
-小供给方是价格接受者 —— 我跟着小供给方降价，是把利润白送。
+**第 8 条（一次性待办）必须在第 10 条之前**，但它是一次性的：做到了销账，没做到（已经在了）
+也销账。以前它不销账，于是一条"抬上去卖不动 -> 同步到市场价"的待办会一轮一轮压住档位 ——
+线上真的卡死过 8 行：档位是抢单，界面却永远显示"先不再抬"。
+
+**第 9 条（试价观察窗）只挡"同一个方向"**：刚让完价就再让，等于每轮都在重启观察窗，
+永远测不出"降价到底有没有用"。往反方向走（抬价）不受限 —— 涨价永远安全。
+
+体量不对称下这个顺序也是最优的：每让 0.1pp，我损失 my_units 份利润率，对手只损失 rival 份
+（主导厂商模型：大供给方是价格制定者，小供给方是价格接受者）。
 
 ## 成熟方法出处
 
@@ -31,8 +38,6 @@
     - 算法定价的默契高价与"以牙还牙"式惩罚：Calvano, Calzolari, Denicolò & Pastorello,
       "Artificial Intelligence, Algorithmic Pricing and Collusion", AER 110(10), 2020；
       Axelrod, The Evolution of Cooperation, 1984
-    - 产能受限时的最优定价（先卖高价，产能紧就涨价）：Littlewood 规则 1972 / EMSR-b
-      Belobaba 1989 / Talluri & van Ryzin, The Theory and Practice of Revenue Management, 2004
     - 带容量约束的探索与"降价无效就收手"：Bandits with Knapsacks, Badanidiyuru,
       Kleinberg & Slivkins, FOCS 2013 / JACM 65(4) 2018
     - 稳健的市场主力价（剔除砸价/僵尸挂单）：Huber 1964；Rousseeuw & Croux 1993（MAD）
@@ -40,6 +45,8 @@
 """
 from __future__ import annotations
 
+import math
+import time
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import List, Optional, Tuple
@@ -47,16 +54,21 @@ from typing import List, Optional, Tuple
 from . import bounds as bounds_mod
 from . import market as market_mod
 from .bounds import Bounds
-from .price import (PCT_MAX, PCT_MIN, close_price, finalize_pct, fmt,
-                    next_cheaper_pct, pct_of, price_of)
+from .price import (finalize_pct, fmt, next_cheaper_pct, pct_of, price_of)
 
 TICK = 0.1                       # 平台价格网格（百分点）
-FOLLOW_TIGHT = 0.5               # 对手跟价倾向 >= 这个值 -> 破价没用（我降一格它跟一格）
 DUMP_OUTLIER_RATIO = market_mod.DUMP_OUTLIER_RATIO   # 唯一来源在 market.py
 MAD_SIGMA = 5.0                  # 中位数 ± 这个倍数的稳健标准差以外 -> 离群
 
 
 class Reason(str, Enum):
+    """一个原因码 = 决策链上的一格状态。名字就是界面上的状态词（见 STATE_LABEL）。
+
+    ⚠ 别再加"同义码"：同一个状态只有一个词。旧日志里的码（raise_supply_tight /
+    hold_price_war / hold_tier_tie / cut_trial / raise）已经删掉，`kind_for()` 认不出来
+    会退回 info，不会把界面搞崩。
+    """
+
     # 不参与
     SKIP_NOT_LISTED = "skip_not_listed"
     SKIP_NO_OFFICIAL_PRICE = "skip_no_official_price"
@@ -68,22 +80,19 @@ class Reason(str, Enum):
     PARK_NO_SUPPLY = "park_no_supply"
     ROLLBACK_INEFFECTIVE = "rollback_ineffective"
     RECOVER_PRICE = "recover_price"     # 抢单无效 -> 恢复到合理价格
-    HOLD_LEARNING = "hold_learning"
+    HOLD_LEARNING = "hold_learning"     # 学习层暂时锁住某个方向（不是熔断）
     # 主动动作
-    # 已删除：RAISE_SUPPLY_TIGHT（"产能吃满就自动涨价"）。定价意图改由档位决定，
-    # 旧日志里可能还留着这个码，kind_for() 认不出来会退回 info，不会崩。
-    RAISE_MARKET = "raise_market"                     # 比市场主力价便宜 -> 抬上去
-    REVERT_RAISE = "revert_raise"                     # 抬价后成交掉了 -> 撤回
-    HOLD_PRICE_WAR = "hold_price_war"
+    RAISE_MARKET = "raise_market"                     # 比档位锚点便宜 -> 抬上去
+    REVERT_RAISE = "revert_raise"                     # 抬价后成交掉了 -> 同步市场价
     UNDERCUT = "undercut"
     MATCH = "match"
-    RAISE = "raise"
     # 不动
-    HOLD_NO_CHANGE = "hold_no_change"
+    HOLD_AT_TARGET = "hold_at_target"       # 已经停在档位锚点上（这就是你要的卖法）
+    HOLD_MANUAL = "hold_manual"             # 这个价是用户手动定的，锁定期内不覆盖
+    HOLD_TRIAL = "hold_trial"               # 刚改过价，观察窗内不往同一个方向追
+    HOLD_NO_CHANGE = "hold_no_change"       # 兜底：不需要动（不再用于"已对齐"）
     HOLD_AT_THRESHOLD = "hold_at_threshold"
     HOLD_COOLDOWN = "hold_cooldown"
-    HOLD_TIER_TIE = "hold_tier_tie"    # 和主力价同价：守价，不主动破价
-    CUT_TRIAL = "cut_trial"            # 真的卖不动：往下一格试一次（带验证）
     # 安全层熔断：三种情况分开，用户一看就懂
     HOLD_HALTED = "hold_halted"        # 连续同方向改价太多次 -> 熔断休息
     HOLD_BUDGET = "hold_budget"        # 今天的让价额度用完了
@@ -97,7 +106,8 @@ class Reason(str, Enum):
         return kind_for(self)
 
 
-# 每个原因码对应的一句中文明白话（Web 直接显示这句，不再显示代码名）
+# 每个原因码对应的一句中文明白话（Web 直接显示这句，不再显示代码名）。
+# 需要带数字的（"已经停在 93.8%"）由决策现场传 text=...，这里只是兜底。
 REASON_TEXT = {
     # 不参与
     Reason.SKIP_NOT_LISTED: "我还没上架这个模型",
@@ -114,14 +124,13 @@ REASON_TEXT = {
     # 主动动作
     Reason.RAISE_MARKET: "按档位抬价，对齐到锚点",
     Reason.REVERT_RAISE: "涨价后成交掉太多，撤回原价",
-    Reason.HOLD_PRICE_WAR: "和对手同价，但我的号不比对手少，不动",
     Reason.UNDERCUT: "按档位让价，对齐到锚点",
-    Reason.HOLD_TIER_TIE: "我和市场主力同价：守价，不主动往下破（破了对手立刻跟）",
-    Reason.CUT_TRIAL: "市场有成交而我没卖动：往下一格试一次，没量就退回",
     Reason.MATCH: "对齐到市场主力价",
-    Reason.RAISE: "按档位抬价，对齐到锚点",
     # 不动
-    Reason.HOLD_NO_CHANGE: "价格合适，不用动",
+    Reason.HOLD_AT_TARGET: "已经停在这个档位的锚点上，不用动",
+    Reason.HOLD_MANUAL: "这个价是你手动定的：锁定期内引擎不覆盖",
+    Reason.HOLD_TRIAL: "刚改过价，观察窗内不再往同一个方向追",
+    Reason.HOLD_NO_CHANGE: "不需要动",
     Reason.HOLD_AT_THRESHOLD: "已经到最高折扣，不能再让",
     Reason.HOLD_COOLDOWN: "刚改过价，冷却完再下发",
     # 安全层熔断
@@ -139,9 +148,7 @@ REASON_TEXT = {
 REASON_KIND = {
     # 改了价
     Reason.MATCH: "action",
-    Reason.RAISE: "action",
     Reason.RAISE_MARKET: "action",
-    Reason.CUT_TRIAL: "action",
     Reason.UNDERCUT: "action",
     Reason.PARK_NO_SUPPLY: "action",
     Reason.ROLLBACK_INEFFECTIVE: "action",
@@ -162,8 +169,9 @@ REASON_KIND = {
     Reason.HOLD_NO_COMPETITION: "info",
     Reason.HOLD_NO_SUPPLY: "info",
     Reason.HOLD_LEARNING: "info",
-    Reason.HOLD_PRICE_WAR: "info",
-    Reason.HOLD_TIER_TIE: "info",
+    Reason.HOLD_AT_TARGET: "info",
+    Reason.HOLD_MANUAL: "info",
+    Reason.HOLD_TRIAL: "info",
     Reason.HOLD_NO_CHANGE: "info",
     Reason.HOLD_COOLDOWN: "info",
     Reason.HOLD_STALE_DATA: "info",
@@ -182,6 +190,42 @@ SHORT_LABEL = {
     Reason.HOLD_NO_QUOTA: "号池没货",         # 额度问题，不是价格问题
     Reason.HOLD_PAUSED: "停售",
     Reason.HOLD_AT_THRESHOLD: "封顶",
+    Reason.HOLD_AT_TARGET: "已对齐",          # 这就是你要的卖法，不动
+    Reason.HOLD_MANUAL: "手动锁",             # 你定的价，锁定期内不覆盖
+    Reason.HOLD_TRIAL: "试价中",              # 观察窗内不追价
+    Reason.HOLD_LEARNING: "观察中",           # 学习层暂时锁住一个方向
+    Reason.HOLD_COOLDOWN: "冷却",
+}
+
+# 「这一行现在处于什么状态」—— 和"这一轮做了什么"分开。
+# 状态是持续的（停售 / 熔断 / 试价 / 手动锁），动作是当轮的（改价 / 不动）。
+# 界面用 stateLabel 上状态徽标，用 actionLabel 上"动作"那一格。
+STATE_LABEL = {
+    Reason.SKIP_NOT_LISTED: "未上架",
+    Reason.SKIP_NO_OFFICIAL_PRICE: "缺官方价",
+    Reason.HOLD_NO_COMPETITION: "没对手",
+    Reason.HOLD_PAUSED: "停售",
+    Reason.HOLD_SUSPICIOUS_FLOOR: "防砸价",
+    Reason.HOLD_NO_SUPPLY: "没货",
+    Reason.PARK_NO_SUPPLY: "没货",
+    Reason.HOLD_NO_QUOTA: "号池没货",
+    Reason.HOLD_MANUAL: "手动锁",
+    Reason.HOLD_TRIAL: "试价中",
+    Reason.HOLD_LEARNING: "观察中",
+    Reason.HOLD_AT_TARGET: "已对齐",
+    Reason.HOLD_AT_THRESHOLD: "封顶",
+    Reason.HOLD_COOLDOWN: "冷却",
+    Reason.HOLD_HALTED: "熔断",
+    Reason.HOLD_BUDGET: "额度用完",
+    Reason.HOLD_ABSURD: "价格异常",
+    Reason.HOLD_STALE_DATA: "数据过期",
+    Reason.ROLLBACK_INEFFECTIVE: "回撤中",
+    Reason.RECOVER_PRICE: "恢复中",
+    Reason.REVERT_RAISE: "撤回中",
+    Reason.MATCH: "改价",
+    Reason.UNDERCUT: "改价",
+    Reason.RAISE_MARKET: "改价",
+    Reason.HOLD_NO_CHANGE: "不动",
 }
 
 
@@ -195,6 +239,19 @@ def short_label(reason, capped: bool = False) -> str:
         except ValueError:
             return "不动"
     label = SHORT_LABEL.get(reason)
+    if label:
+        return label
+    return "改价" if getattr(reason, "kind", "") == "action" else "不动"
+
+
+def state_label(reason) -> str:
+    """这一行现在处于什么状态（持续的东西）。认不出来就说"不动"，别崩。"""
+    if isinstance(reason, str):
+        try:
+            reason = Reason(reason)
+        except ValueError:
+            return "不动"
+    label = STATE_LABEL.get(reason)
     if label:
         return label
     return "改价" if getattr(reason, "kind", "") == "action" else "不动"
@@ -295,6 +352,12 @@ class Decision:
     model_enabled: bool = True
     reason_text: str = ""     # 决策原因的中文整句（Web 只显示这个）
     note: str = ""
+    # ---- 一次性待办的销账（学习层留下的"该回撤 / 该恢复 / 该撤回"）----------
+    # consumed：这一轮确认"已经做到了"的待办（不用动作，直接销账）
+    # applied ：这一轮的动作就是在执行这些待办（**写成功之后**才销账）
+    # 两条都必须销账，否则待办会一轮一轮压住档位（线上真的卡死过）。
+    consumed: Tuple[str, ...] = ()
+    applied: Tuple[str, ...] = ()
 
     @property
     def will_write(self) -> bool:
@@ -302,18 +365,24 @@ class Decision:
 
 
 # ---------------------------------------------------------------------------
-# 主函数
+# 主函数：一条决策链（模块开头那张表的 1~10），顺序不能改
 # ---------------------------------------------------------------------------
 def decide(facts, est, p: dict) -> Decision:
-    """一个模型的定价决策。facts = sensing.ModelFacts；est = estimate.ModelEstimate。"""
+    """一个模型的定价决策：纯函数，无 IO。
+
+    facts = sensing.ModelFacts（这一轮从平台读到的价与簿）
+    est   = estimate.ModelEstimate（跨轮学习到的在线统计量，可能为 None）
+    p     = 这个模型生效的参数（含卖法档位 strategy）
+    """
+    # ---- 1) 缺官方价 -----------------------------------------------------
     official = float(facts.official or 0.0)
     if official <= 0:
-        return Decision(model=facts.model, action=SKIP, reason=Reason.SKIP_NO_OFFICIAL_PRICE)
+        return _skip(Decision(model=facts.model), Reason.SKIP_NO_OFFICIAL_PRICE)
 
     bounds = _bounds(facts, p)
-    note_head = _supply_note(facts, est)
     mode = strategy_of(p)
     label = STRATEGY_LABEL[mode]
+    note_head = _supply_note(facts, est)
 
     base = Decision(
         model=facts.model, official=official, strategy=mode,
@@ -323,19 +392,19 @@ def decide(facts, est, p: dict) -> Decision:
         rival_heavy=bool((facts.rival_units or 0) > (facts.my_units or 0)),
     )
 
-    # ---- 1) 没上架 -------------------------------------------------------
+    # ---- 2) 没上架 -------------------------------------------------------
     if facts.not_priced or facts.my_price is None:
-        return replace(base, action=SKIP, reason=Reason.SKIP_NOT_LISTED,
-                       note="这个模型我还没定价（ask=0）；不主动上架，等你手动设一次")
+        return _skip(base, Reason.SKIP_NOT_LISTED,
+                     "这个模型我还没定价（ask=0）；不主动上架，等你手动设一次")
 
     my_pct = float(facts.my_pct) if facts.my_pct is not None else None
     my_price = float(facts.my_price)
     floor = facts.floor
 
-    # ---- 2) 没有别的卖家 ------------------------------------------------
+    # ---- 3) 没有别的卖家 -------------------------------------------------
     if floor is None:
-        return replace(base, action=HOLD, reason=Reason.HOLD_NO_COMPETITION, rival_units=None,
-                       note=_join(note_head, "这个模型没有别的卖家；不主动降价，也不乱涨价"))
+        return _hold(base, Reason.HOLD_NO_COMPETITION,
+                     note_head, "这个模型没有别的卖家；不主动降价，也不乱涨价")
 
     # 市场主力价（跳过零星小档）；没有主力档时才退回最便宜那一档。
     # 为什么要这样：实测 cbcn/deepseek-v4-pro 上只有 3 个散户跟我同价，而市场主力在
@@ -343,97 +412,147 @@ def decide(facts, est, p: dict) -> Decision:
     # 鼻子走，把自己钉在一个只有市场价 43% 的位置上（白送上倍利润）。
     ref = facts.ref_price or floor
     ref_pct = _pct_of_price(official, ref) or _pct_of_price(official, floor)
-    cheapest_pct = next_cheaper_pct(ref_pct)          # 严格低于市场主力价的最高折扣
-    # 锚点一次算好，挂到 base 上：后面任何一条早退分支（砸价不跟 / 没货停车 / 回撤 / 恢复）
-    # 也都能在界面上看到"这个档位本来该落在哪一格"。
+    cheapest_pct = next_cheaper_pct(ref_pct)          # 严格低于主力价的最高折扣（没货停车用）
+    # 锚点一次算好并挂到 base 上：后面任何一条早退分支（砸价 / 没货 / 手动锁 / 待办）
+    # 界面上都能看到"这个档位本来该落在哪一格"。
     anchor = anchor_pct(mode, ref_pct, _pct_of_price(official, floor))
     base = replace(base, anchor_pct_off=anchor)
     if facts.ref_units:
         base = replace(base, rival_units=int(facts.ref_units),
                        rival_heavy=bool(int(facts.ref_units) > (facts.my_units or 0)))
 
-    # ---- 2.5) 号池一个能接单的账号都没有 -> 这一轮不动价 ------------------
+    # ---- 4) 号池一个能接单的账号都没有 -----------------------------------
     # 动了也是白动（没人接单），还会把价格推到一个"额度回来时已经不对"的位置上。
-    # 这是额度问题，不是价格问题 —— 所以连"没货就停车"也不做，直接保持原价。
     if facts.routable is not None and int(facts.routable) <= 0:
-        return replace(base, action=HOLD, reason=Reason.HOLD_NO_QUOTA,
-                       note=_join(note_head,
-                                  f"号池现在没有可接单的账号（额度问题，不是价格问题）：先不动价，"
-                                  f"额度回来再按「{label}」对齐到 {fmt(anchor, 1)}%"))
+        return _hold(base, Reason.HOLD_NO_QUOTA, note_head,
+                     f"号池现在没有能接单的账号（额度问题，不是价格问题）：先不动价，"
+                     f"额度回来再按「{label}」对齐到 {fmt(anchor, 1)}%",
+                     text=f"号池没有能接单的账号，先不动价（「{label}」档要挂在 {fmt(anchor, 1)}%）")
 
-    # ---- 3) 恶意砸价 / 僵尸挂单 -----------------------------------------
+    # ---- 5) 恶意砸价 / 僵尸挂单 -----------------------------------------
     suspicion = _suspicion(facts, p, ref)
     if suspicion:
-        return replace(base, action=HOLD, reason=Reason.HOLD_SUSPICIOUS_FLOOR,
-                       note=_join(note_head, suspicion))
+        return _hold(base, Reason.HOLD_SUSPICIOUS_FLOOR, note_head, suspicion)
 
-    # ---- 4) 我这个模型一个号都接不了单 ----------------------------------
+    # ---- 6) 手动锁：你亲手定的价，锁定期内不覆盖 -------------------------
+    # 手动改一次价，说明你有判断（或者想试一下）；下一轮立刻被档位覆盖掉，
+    # 是最让人火大的一种"自动化"。锁定期过了自动回到档位，换档位立刻解锁。
+    lock_left = 0.0 if not facts.manual_until else float(facts.manual_until) - time.time()
+    if lock_left > 0:
+        mins = max(1, int(math.ceil(lock_left / 60.0)))
+        return _hold(base, Reason.HOLD_MANUAL, note_head,
+                     f"这个价是你手动定的（{fmt(my_pct, 1)}%）：{mins} 分钟内引擎不覆盖它；"
+                     f"「{label}」档的锚点是 {fmt(anchor, 1)}%，换档位会立刻解锁并重新对齐",
+                     text=f"手动价 {fmt(my_pct, 1)}%，锁定 {mins} 分钟内不覆盖")
+
+    # ---- 7) 这个模型一个号都接不了单 -> 停车 ------------------------------
     if (facts.my_units or 0) <= 0:
         park = finalize_pct(cheapest_pct, bounds.lo, bounds.hi, up=True)
         if my_pct is not None and my_pct >= park - 1e-9:
-            return replace(base, action=HOLD, reason=Reason.HOLD_NO_SUPPLY,
-                           note=_join(note_head, "我已经停在最低价下方，但撮合簿里仍然没有我的卖单；"
-                                                "这是额度问题，不是价格问题 —— 额度一恢复就自动回到比价"))
+            return _hold(base, Reason.HOLD_NO_SUPPLY, note_head, _no_supply_note(facts, parked=True))
         return _emit(base, cheapest_pct, bounds, Reason.PARK_NO_SUPPLY,
-                     _join(note_head, "我没货（0 个号能接单，撮合簿里也没有我的卖单）："
-                                      "让价也抢不到单，只把挂单挪到最低价下方一格等着"))
+                     _join(note_head,
+                           "我这个模型一个号都接不了单：让价也抢不到单，"
+                           "先把挂单停到最低价下方一格等着",
+                           _no_supply_note(facts, parked=False)))
 
-    # ---- 5) 抬价后成交掉了 -> 撤回（lose-reverse）-----------------------
-    if est is not None and est.revert_to is not None and my_pct is not None:
-        return _emit(base, est.revert_to, bounds, Reason.REVERT_RAISE,
-                     _join(note_head, f"抬上去卖不动（对手没跟着涨上来）-> "
-                                      f"同步到市场价 {fmt(est.revert_to, 1)}%，先不再抬"))
+    # ---- 8) 一次性待办：学习层留下的指令，**做到就销账** -------------------
+    # 三条都来自"上一次动价没有换来成交"：撤回抬价 / 恢复到战前价 / 回撤一格。
+    # 它们的共同点是**一次性**：这一轮要么执行（applied），要么发现已经做到了
+    # （consumed）。以前不销账 —— 一条"同步到市场价 95.1%"的待办会一轮一轮压住档位，
+    # 线上真的卡死过 8 行：档位是抢单，界面却永远写着"先不再抬"。
+    done: List[str] = []
 
-    # ---- 4.5) 抢单无效 -> 恢复合理价格 ---------------------------------
-    # 用户："前几轮抢单无效，对手持续跟价，恢复合理价格"。
-    # 只回撤一格等于永远卡在被对手打下来的价位上；这里直接回到"战前能卖动的价"。
-    if (est is not None and est.recover_to is not None and my_pct is not None
-            and my_pct > est.recover_to + 1e-9):
-        return _emit(base, est.recover_to, bounds, Reason.RECOVER_PRICE,
-                     _join(note_head, f"前几轮往下抢单没换来量（对手跟着降）-> "
-                                      f"恢复到之前能卖动的 {fmt(est.recover_to, 1)}%"))
+    def _at(target) -> bool:
+        return my_pct is not None and abs(float(target) - float(my_pct)) < 0.05
 
-    # ---- 6) 回撤：上次降价没换来量 --------------------------------------
-    if est is not None and est.rollback and my_price < ref * (1 - 1e-9) \
-            and my_price < floor * (1 - 1e-9):
-        if my_pct is not None:
-            back = finalize_pct(my_pct - TICK, bounds.lo, bounds.hi, up=True)
-            return _emit(base, back, bounds, Reason.ROLLBACK_INEFFECTIVE,
-                         _join(note_head, "上次降价后成交没变多 -> 回撤一格，"
-                                          "本额度周期内不再主动降价"))
-    if est is not None and est.banned():
-        base = replace(base, note=_join(note_head, "本额度周期内不再主动降价（上次降价无效）"))
+    if est is not None and est.revert_to is not None:
+        if _at(est.revert_to):
+            done.append("revert_to")          # 已经在这个价上了：销账
+        else:
+            return _one_shot(base, "revert_to", est.revert_to, bounds, done,
+                             Reason.REVERT_RAISE,
+                             _join(note_head,
+                                   f"抬上去卖不动（对手没跟着涨上来）-> "
+                                   f"同步到市场价 {fmt(est.revert_to, 1)}%"),
+                             text=f"抬上去没卖动，退回市场价 {fmt(est.revert_to, 1)}%",
+                             up=False)
 
-    # ---- 7) 档位锚点：我的挂价该落在哪一格 --------------------------------
+    if est is not None and est.recover_to is not None:
+        if my_pct is not None and my_pct <= float(est.recover_to) + 1e-9:
+            done.append("recover_to")         # 已经不比它便宜了：销账
+        else:
+            return _one_shot(base, "recover_to", est.recover_to, bounds, done,
+                             Reason.RECOVER_PRICE,
+                             _join(note_head,
+                                   f"前几轮往下抢单没换来量（对手跟着降）-> "
+                                   f"恢复到之前能卖动的 {fmt(est.recover_to, 1)}%"),
+                             text=f"抢单无效，恢复到之前能卖动的 {fmt(est.recover_to, 1)}%",
+                             up=False)
+
+    if est is not None and est.rollback:
+        if my_pct is not None and my_price < ref * (1 - 1e-9) and my_price < floor * (1 - 1e-9):
+            back = finalize_pct(my_pct - TICK, bounds.lo, bounds.hi, up=False)
+            if abs(back - my_pct) < 1e-9:
+                done.append("rollback")       # 已经顶到最高折扣，退不动了：销账
+            else:
+                return _one_shot(base, "rollback", back, bounds, done,
+                                 Reason.ROLLBACK_INEFFECTIVE,
+                                 _join(note_head, "上次降价后成交没变多 -> 回撤一格，"
+                                                  "这个额度周期内不再主动降价"),
+                                 text="上次降价没换来成交，回撤一格", up=False)
+        else:
+            done.append("rollback")           # 条件不成立了（对手也降了 / 我已经不便宜了）
+
+    # ---- 9) 试价观察窗：刚让过价，观察窗内不再往便宜里追 ---------------------
+    # 每轮都追一格 = 每轮都在重启观察窗，"降价到底有没有用"永远测不出来。
+    # **只挡让价**：让价是唯一花钱的动作；抬价永远放行（市场涨上去还不跟 = 白丢利润）。
+    if (est is not None and est.trial_pending()
+            and str((est.trial or {}).get("dir") or "cut") == "cut"):
+        if my_pct is not None and anchor is not None and float(anchor) > my_pct + 0.05:
+            trial = est.trial or {}
+            left = max(1, int(math.ceil(float(est.trial_left()) / 60.0)))
+            return _done(_hold(
+                base, Reason.HOLD_TRIAL, note_head,
+                f"刚把价从 {fmt(trial.get('p0'), 1)}% 让到 {fmt(trial.get('p1'), 1)}%，"
+                f"观察窗还有 {left} 分钟：这期间不再往下追，等成交说话"
+                f"（「{label}」档的锚点是 {fmt(anchor, 1)}%）",
+                text=f"试价观察中，还有 {left} 分钟（等成交说话）"), done)
+
+    # ---- 10) 档位锚点：把挂价对齐到"这一档该在的那一格" --------------------
     # 这是整个定价策略唯一的"意图"来源：用户选一个档位，锚点就定了，剩下的全是护栏
     # （最高折扣 / 绝对底价 / 让价额度 / 熔断 / 试价观察窗）。
-    #
-    # 为什么不再"产能吃满就自动涨价"：产能吃满只说明现在没货，不代表市场肯出更高价。
-    # 以前那条分支每轮把价往上推一格，深折扣下每格就是几个点的价格，推着推着就没人买了
-    # （用户原话："货快卖光了，往贵里调，搞的都他妈卖不出去了"）。
-    # 想卖贵一点选「惜售」，想卖快一点选「抢单 / 压价 / 清仓」—— 价由档位说话。
+    if anchor is None:
+        return _done(_hold(base, Reason.HOLD_NO_COMPETITION, note_head,
+                           "读不到市场主力价（簿是空的）：先不动"), done)
+
     if my_pct is None:
-        return _emit(base, anchor, bounds, Reason.MATCH,
-                     _join(note_head, f"「{label}」档：直接挂到锚点 {fmt(anchor, 1)}%"),
-                     up=(mode != "shy"))
+        # 平台给了挂单价却没给 pctOff（极少数行）：直接挂到锚点，不猜方向
+        return _done(_emit(base, anchor, bounds, Reason.MATCH,
+                           _join(note_head, f"「{label}」档：直接挂到锚点 {fmt(anchor, 1)}%"),
+                           up=(mode != "shy")), done)
 
-    drift = round(float(anchor) - float(my_pct), 1)
+    drift = round(float(anchor) - my_pct, 1)
     if abs(drift) < 0.05:
-        return replace(base, action=HOLD, reason=Reason.HOLD_NO_CHANGE,
-                       note=_join(note_head,
-                                  f"「{label}」档：已经停在 {fmt(my_pct, 1)}%"
-                                  f"（锚点 {fmt(anchor, 1)}%），不动"))
+        return _done(_hold(
+            base, Reason.HOLD_AT_TARGET, note_head,
+            f"「{label}」档：已经停在 {fmt(my_pct, 1)}%"
+            f"（锚点 {fmt(anchor, 1)}%，主力价 {fmt(ref_pct, 1)}%），不动",
+            text=f"「{label}」档已对齐：{fmt(my_pct, 1)}% 就是锚点（主力 {fmt(ref_pct, 1)}%）"), done)
 
-    cut = drift > 0                    # 锚点比我现在更便宜 -> 让价
+    cut = drift > 0                        # 锚点比现在更便宜 -> 让价
     if cut and est is not None and est.banned():
-        return replace(base, action=HOLD, reason=Reason.HOLD_LEARNING,
-                       note=_join(note_head,
-                                  f"上次往下试没换来量，这个额度周期内不再往下让"
-                                  f"（锚点在 {fmt(anchor, 1)}%）"))
+        left = max(1, int(math.ceil((float(est.ban_until) - time.time()) / 60.0)))
+        return _done(_hold(base, Reason.HOLD_LEARNING, note_head,
+                           f"上一轮往下让价没换来成交：{left} 分钟内不再往下让"
+                           f"（「{label}」档的锚点在 {fmt(anchor, 1)}%）",
+                           text=f"上次让价没换来成交，{left} 分钟后再试"), done)
     if (not cut) and est is not None and est.raise_banned():
-        return replace(base, action=HOLD, reason=Reason.HOLD_LEARNING,
-                       note=_join(note_head,
-                                  f"上次抬价后成交掉了，这一档先不抬（锚点在 {fmt(anchor, 1)}%）"))
+        left = max(1, int(math.ceil((float(est.raise_ban_until) - time.time()) / 60.0)))
+        return _done(_hold(base, Reason.HOLD_LEARNING, note_head,
+                           f"上一轮抬价后成交掉了：{left} 分钟内不再往上抬"
+                           f"（「{label}」档的锚点在 {fmt(anchor, 1)}%）",
+                           text=f"上次抬价后成交掉了，{left} 分钟后再试"), done)
 
     # 真正落点（可能被最高折扣 / 绝对底价 / 平台最贵价夹住）。
     # **方向按落点判，不按锚点判** —— 夹回来之后实际是在抬价，就不能还说自己在让价。
@@ -449,11 +568,46 @@ def decide(facts, est, p: dict) -> Decision:
     clamped = abs(want - anchor) > 1e-9
     tail = (f"（锚点 {fmt(anchor, 1)}%，被护栏夹到 {fmt(want, 1)}%）" if clamped
             else f"（锚点 {fmt(anchor, 1)}%）")
-    return _emit(base, want, bounds, reason,
-                 _join(note_head,
-                       f"「{label}」档：主力价 {fmt(ref_pct, 1)}%，"
-                       f"从 {fmt(my_pct, 1)}% {verb}到 {fmt(want, 1)}%{tail}"),
-                 up=actual_cut, capped=clamped)
+    return _done(_emit(base, want, bounds, reason,
+                       _join(note_head,
+                             f"「{label}」档：主力价 {fmt(ref_pct, 1)}%，"
+                             f"从 {fmt(my_pct, 1)}% {verb}到 {fmt(want, 1)}%{tail}"),
+                       up=actual_cut, capped=clamped), done)
+
+
+# ---------------------------------------------------------------------------
+# 输出：三种结论各走一个口，保证 reasonText 一定有话说
+# ---------------------------------------------------------------------------
+def _hold(base: Decision, reason: Reason, *note, text: str = "") -> Decision:
+    """这一轮不动，并说清是哪种"不动"（原因文案默认按原因码取）。"""
+    return replace(base, action=HOLD, reason=reason,
+                   reason_text=text or text_for(reason), note=_join(*note))
+
+
+def _skip(base: Decision, reason: Reason, *note) -> Decision:
+    """不参与（没上架 / 缺官方价）。"""
+    return replace(base, action=SKIP, reason=reason,
+                   reason_text=text_for(reason), note=_join(*note))
+
+
+def _done(decision: Decision, names: List[str]) -> Decision:
+    """把"已经做到的一次性待办"挂到结论上（引擎据此销账）。"""
+    if not names:
+        return decision
+    return replace(decision, consumed=tuple(names))
+
+
+def _one_shot(base: Decision, name: str, target: float, bounds: Bounds,
+              done: List[str], reason: Reason, note: str,
+              text: str = "", up: bool = True) -> Decision:
+    """执行一条一次性待办：能下发就 applied，已经到位 / 被夹住就 consumed。
+
+    两种都要销账，否则待办会一轮一轮压住档位。
+    """
+    d = _emit(base, target, bounds, reason, note, up=up, text=text)
+    if d.action == SET:
+        return replace(d, consumed=tuple(done), applied=(name,))
+    return replace(d, consumed=tuple(done) + (name,))
 
 
 # ---------------------------------------------------------------------------
@@ -469,7 +623,7 @@ def _bounds(facts, p: dict) -> Bounds:
 
 def _emit(base: Decision, target_pct: float, bounds: Bounds,
           reason: Reason, note: str, up: bool = True,
-          capped: Optional[bool] = None) -> Decision:
+          capped: Optional[bool] = None, text: str = "") -> Decision:
     """把"想去哪"变成合法、落 0.1 网格、且在边界内的目标价。
 
     up=True 时吸附到"更便宜"那一格（让价），False 时吸附到"更贵"那一格（抬价）——
@@ -481,35 +635,25 @@ def _emit(base: Decision, target_pct: float, bounds: Bounds,
     if capped is None:
         capped = abs(want - round(float(target_pct), 1)) > 1e-9
     if my_pct is not None and abs(want - float(my_pct)) < 1e-9:
-        return replace(base, action=HOLD,
-                       reason=Reason.HOLD_AT_THRESHOLD if capped else Reason.HOLD_NO_CHANGE,
-                       capped=capped,
-                       note=_join(note, f"（已在 {fmt(my_pct, 1)}%，动不了"
-                                        f"：最高折扣 {fmt(bounds.hi, 1)}%）") if capped else note)
+        # 想去的落点就是现在这个价：这是"已经到了"，不是"价格合适"那句糊话。
+        # 被最高折扣/底价夹成这样 -> 那是"封顶"（用户该去放宽上限），不是"已对齐"。
+        return replace(_hold(base, Reason.HOLD_AT_THRESHOLD if capped else Reason.HOLD_AT_TARGET, note,
+                             f"（已经在 {fmt(my_pct, 1)}%，这一档没有可动的空间"
+                             f"：最高折扣 {fmt(bounds.hi, 1)}%）" if capped else "",
+                             text=(f"已经到最高折扣 {fmt(bounds.hi, 1)}%，再让就得先放宽它" if capped
+                                   else f"已经在这个价上了（{fmt(my_pct, 1)}%），不用动")),
+                       capped=capped)
     price = price_of(official, want)
     # delta = 我的折扣 − 目标折扣：抬价（折扣变小）是正数，让价是负数。界面按这个上色。
     delta = None if my_pct is None else round(my_pct - want, 2)
     return replace(base, action=SET, reason=reason, target_pct_off=want,
-                   target_price=price, delta_pp=delta, capped=capped, note=note)
+                   target_price=price, delta_pp=delta, capped=capped,
+                   reason_text=text or text_for(reason), note=note)
 
 
 # ---------------------------------------------------------------------------
 # 判定辅助
 # ---------------------------------------------------------------------------
-def _starving(facts) -> bool:
-    """真的卖不动吗？= 市场这一窗口有成交，而我一笔都没有。
-
-    两个数都是平台给的（`avgPriceRequests` / 我的成交流水），不需要新参数：
-      · 我自己有成交     -> 不算卖不动（卖得动就别降价）
-      · 市场本来也没成交 -> 不算卖不动（是没人买，不是没轮到我）
-    """
-    if (facts.my_sales or 0) > 0:
-        return False
-    if facts.market_volume is None or int(facts.market_volume) <= 0:
-        return False
-    return True
-
-
 def _suspicion(facts, p: dict, floor: float) -> str:
     """最低价是不是砸价/离群？是就返回人话说明，否返回空串。
 
@@ -562,6 +706,25 @@ def _median(values: List[float]) -> float:
 
 def _pct_of_price(official: float, price: float) -> Optional[float]:
     return pct_of(official, price)
+
+
+def _no_supply_note(facts, parked: bool) -> str:
+    """我这个模型一个号都接不了单 —— 说清是哪种没货，别一律怪"额度"。
+
+    实测有两种完全不同的情况，界面上却写着同一句"额度一恢复就自动回到比价"：
+      · 号池 routable=0      -> 真的是号池没额度了（那条在第 3 步就拦了）
+      · routable 还有 5~8 个 -> 号池有号，但没有一个落到这个模型上（这个模型的额度用完 /
+                                平台没挂我的单）。这时候说"额度问题"是在骗人。
+    """
+    if facts.routable:
+        why = (f"号池里还有 {int(facts.routable)} 个能接单的账号，但没有一个落到这个模型上"
+               f"（这个模型的额度用完了，或者平台没挂我的单）")
+    elif facts.routable == 0:
+        why = "号池里一个能接单的账号都没有"
+    else:
+        why = "读不到号池的账号情况"
+    head = "我已经停在最低价下方，但撮合簿里仍然没有我的卖单" if parked else ""
+    return _join(head, f"{why}：这是供给问题，不是价格问题 —— 有货了下一轮就自动回到档位比价")
 
 
 def _supply_note(facts, est) -> str:

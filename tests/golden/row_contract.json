@@ -50,6 +50,7 @@
     "follow",
     "salesRate",
     "trial",
+    "trialUntil",
     "capacityFull",
     "maxPctOff",
     "maxPctOffSource",
@@ -65,6 +66,8 @@
     "halted",
     "dumping",
     "actionLabel",
+    "stateLabel",
+    "manualUntil",
     "modelEnabled",
     "pauseUntil",
     "pauseRefPct",
@@ -321,6 +324,11 @@
       "round": null,
       "note": "试价：刚改过一次价，正在观察窗内（pending = 还在观察）"
     },
+    "trialUntil": {
+      "from": "trial_until",
+      "round": 3,
+      "note": "试价观察窗到点时间（epoch 秒）：到点按成交判断这次改价有没有用；空 = 没在观察"
+    },
     "capacityFull": {
       "from": "capacity_full",
       "round": null,
@@ -394,7 +402,17 @@
     "actionLabel": {
       "from": "action_label",
       "round": null,
-      "note": "「动作」列那一格短词：改价 / 熔断 / 防砸价 / 额度用完 / 价格异常 / 数据过期 / 封顶 / 停售 / 不动"
+      "note": "「动作」列那一格短词：改价 / 熔断 / 防砸价 / 额度用完 / 价格异常 / 数据过期 / 封顶 / 停售 / 已对齐 / 手动锁 / 试价中 / 观察中 / 不动"
+    },
+    "stateLabel": {
+      "from": "派生",
+      "round": null,
+      "note": "这一行现在处于什么状态（持续的）：已对齐 / 试价中 / 手动锁 / 观察中 / 没货 / 冷却 / 熔断 / 停售 / 防砸价 / 额度用完 / 未上架 / 改价 —— 由原因码派生，别在前端再写一份"
+    },
+    "manualUntil": {
+      "from": "manual_until",
+      "round": 3,
+      "note": "手动价的锁定期到点时间（epoch 秒）：这段时间引擎不覆盖你亲手定的价；空 = 没锁"
     },
     "modelEnabled": {
       "from": "model_enabled",

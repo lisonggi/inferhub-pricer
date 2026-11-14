@@ -104,6 +104,8 @@ FIELDS: List[Field] = [
     F("follow", "follow", 3, "对手跟降倾向（0~1），高就说明价格战打不得"),
     F("salesRate", "sales_rate", 3, "我这个模型的成交速率（笔/分钟）"),
     F("trial", "trial", None, "试价：刚改过一次价，正在观察窗内（pending = 还在观察）"),
+    F("trialUntil", "trial_until", 3,
+      "试价观察窗到点时间（epoch 秒）：到点按成交判断这次改价有没有用；空 = 没在观察"),
     F("capacityFull", "capacity_full", None, "产能是否吃满（有号抽干 / 额度见底）"),
     # -- 最高折扣 ----------------------------------------------------------
     F("maxPctOff", "max_pct_off", None, "这个模型当前生效的最高折扣"),
@@ -130,7 +132,12 @@ FIELDS: List[Field] = [
       "只有它为真时「解除熔断」才有东西可解"),
     F("dumping", "dumping", None, "有人砸价、我不跟 —— 不是熔断，下一轮会重新判，没有需要解除的东西"),
     F("actionLabel", "action_label", None,
-      "「动作」列那一格短词：改价 / 熔断 / 防砸价 / 额度用完 / 价格异常 / 数据过期 / 封顶 / 停售 / 不动"),
+      "「动作」列那一格短词：改价 / 熔断 / 防砸价 / 额度用完 / 价格异常 / 数据过期 / 封顶 / 停售 / 已对齐 / 手动锁 / 试价中 / 观察中 / 不动"),
+    F("stateLabel", lambda row: control.state_label(row.reason), None,
+      "这一行现在处于什么状态（持续的）：已对齐 / 试价中 / 手动锁 / 观察中 / 没货 / 冷却 / "
+      "熔断 / 停售 / 防砸价 / 额度用完 / 未上架 / 改价 —— 由原因码派生，别在前端再写一份"),
+    F("manualUntil", "manual_until", 3,
+      "手动价的锁定期到点时间（epoch 秒）：这段时间引擎不覆盖你亲手定的价；空 = 没锁"),
     # -- 停售 --------------------------------------------------------------
     F("modelEnabled", "model_enabled", None, "这个模型我现在有没有在卖（停售 = false）"),
     F("pauseUntil", "pause_until", None, "停售到点时间；空 = 一直停（等手动恢复）"),

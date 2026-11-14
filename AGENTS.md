@@ -65,28 +65,34 @@ deepseek-v4-flash 旧档 12 → 0     新档 9~12   ⇒ 平台把我记成 ~12 �
 
 ```
 sensing   平台数据 -> ModelFacts      只读、只算事实（含双向差分实测的"我几家"）
-estimate  事实 -> 在线统计量          分桶 EWMA / UCB / Page-Hinkley / 降价试次
-control   事实+估计 -> 结论           纯函数，七段式，先护栏后赚钱
+estimate  事实 -> 在线统计量          分桶 EWMA / UCB / Page-Hinkley / 试价结算
+control   事实+估计 -> 结论           纯函数，十道门，先护栏后赚钱
 safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己的 bug 的最后一道闸）
 ```
 
-决策规则只有下面七段（**顺序不能改**）：
+决策规则是一条**十道门**的链（**顺序不能改**，完整版 + 状态表见 `docs/core-logic.md`）：
 
 ```
-0  硬边界     0.1 格 / 50–99.9 / 绝对底价 / 单模型最高出价   -> 夹住或不动
-1  没上架     ask=0（我没定价）                              -> 跳过，永不主动上架
-2  砸价/离群  最低价 < 官方价×砸价线，或比次低便宜 4 倍      -> 不跟（MAD 再复核一次）
-3  没货       k=0（一个号都接不了单）                        -> 停到最低价下方一格
-4  回撤       上次降价没换来成交                              -> 涨回一格 + 本周期不再降
-5  产能吃满   有号被抽干 / 额度见底                           -> 涨价（供不应求）
-6  我比市场贵 我 > 最低价                                     -> 对手多就压一格，否则跟到最低价
-7  我在/低于最低价
-     已在最低价 + 我号 ≥ 同价对手  -> 同价不动（不发起价格战）
-     已在最低价 + 我号 < 同价对手  -> 压一格
-     我 < 最低价                  -> 涨到"仍然最便宜"的最高价（哪怕 0.1pp）
+1  缺官方价   算不出折扣                                  -> skip
+2  没上架     ask=0（我没定价）                            -> skip，永不主动上架
+3  没对手     簿里剔掉我之后是空的                          -> 不动
+4  号池没货   routable<=0（动价也没人接单）                 -> 不动（额度问题，不是价格问题）
+5  防砸价     最低价 < 砸价线 / 比次低便宜 4 倍 / MAD 离群  -> 不跟
+6  手动锁     用户 15 分钟内手动定过价                      -> 不动（你的价优先）
+7  我没货     k<=0（这个模型一个号都接不了单）              -> 停到最低价下方一格
+8  一次性待办 回撤 / 恢复合理价 / 撤回抬价                   -> 执行完就销账（只生效一次）
+9  试价窗     刚让过价、观察窗还没结束                      -> 不再往下追（抬价放行）
+10 档位锚点   对齐到「市场主力价 ± 档位偏移」               -> 改价 or 已对齐不动
 ```
 
-**为什么"降价"要穿五道门、涨价却默认放行**：边际成本≈0，降价只有在产能闲置时才有
+卖法五档（惜售 / 稳价 / 抢单 / 压价 / 清仓）是**唯一的定价意图来源**；
+其余全是护栏（最高折扣 / 绝对底价 / 让价额度 / 熔断 / 试价窗）。
+
+**一次性待办必须销账。** 做到销账，没做到（价已经在目标上）也销账 ——
+不销账的后果是它一轮一轮压住档位（线上真的卡死过 8 行：档位是抢单，界面永远"先不再抬"）。
+**换档位 = 一条新指令**：旧档位的试价窗 / 待办 / 冷却 / 手动锁一律作废。
+
+**为什么"降价"要穿过整条链、涨价却默认放行**：边际成本≈0，降价只有在产能闲置时才有
 意义；而体量不对称（用户实测：我 71 家 vs 对手 4 家）时，每让 0.1pp 我损失 71 份利润率、
 对手只损失 4 份 —— 价格战对我是**不对称亏损**。主导厂商模型说得很清楚：大供给方是
 价格制定者。跟着小体量对手降价，是把利润白送。
@@ -165,15 +171,16 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 
 | 文件 | 职责 | 注意 |
 |---|---|---|
+| `docs/core-logic.md` | **决策链 + 状态机的唯一权威**：十道门、状态表、动作×状态矩阵、不变量、踩过的坑 | 改决策顺序/状态语义先改这里，再改代码 |
 | `inferhub_pricer/params.py` | **参数单一真源** `SPECS`、`prune()`、`fill_defaults()`、`schema()`、`validate_patch()` | 加/删参数只在这里改；前端参数面板由 `/api/schema` 驱动 |
-| ~~`inferhub_pricer/decide.py`~~（v3.0 已删，逻辑拆进 sensing/estimate/control） | 纯决策函数 `decide()`、`Context`、`Decision`、`Reason` | **不许有 IO**；所有原因码都在 `Reason` 里 |
-| `inferhub_pricer/engine.py` | 一轮流程：采集 → 决策 → 下发 → 回读；供给槽位/流水校准 | 状态只放 `state`，引擎本身无状态 |
+| `inferhub_pricer/control.py` | **决策链** `decide()`（十道门）、`Reason`（原因码＝状态词）、`Decision.consumed/applied`（一次性待办销账）、卖法五档 + `anchor_pct()` | **不许有 IO**；加分支必须排在正确的门上；待办必须销账 |
+| `inferhub_pricer/engine.py` | 一轮流程：采集 → 决策 → 下发 → 回读；换档位作废旧待办；手动锁；试价窗 | 状态只放 `state`，引擎本身无状态 |
 | `inferhub_pricer/api.py` | 管理 API 封装（限速/重试/传输回退） | 端点语义写在 docstring，别凭字段名猜 |
 | `inferhub_pricer/transport.py` | urllib/curl 双通道 + `RateLimiter` | `wait()` 自己阻塞等额度；**不许**用 `remaining()` 去砍本轮改价数量 |
 | `inferhub_pricer/ladder.py` | 撮合簿 `[(价位, 卖家数)]`、剔自己 | **不能去重**：最低价那档的家数才是"货多不多" |
 | `inferhub_pricer/price.py` | pctOff ↔ 价格、0.1 格取整、`finalize_pct`（夹进区间 + 吸附） | 所有价格必须落回 0.1 网格 |
 | `inferhub_pricer/pause.py` | 停售：`PauseRecord`/`PauseStore`/`should_resume`/`status_text`/`row_fields` | **「回升一格就恢复」只此一份**；引擎与控制台都只调它 |
-| `inferhub_pricer/store.py` | **跨轮记忆的记录**：`SlotRecord`/`SwapRecord`/`NobookRecord`/`ModelRecord`/`RecheckRecord`/`Ledger` + `Store(state)` + `prune()` | 记录形状与过期规则只在这里；引擎里不许再 `setdefault(...)` 摸 state |
+| `inferhub_pricer/store.py` | **跨轮记忆的记录**：`SlotRecord`/`SwapRecord`/`NobookRecord`/`ModelRecord`/`ManualRecord`/`RecheckRecord`/`Ledger` + `Store(state)` + `prune()` + 档位版本号 | 记录形状与过期规则只在这里；引擎里不许再 `setdefault(...)` 摸 state |
 | `inferhub_pricer/bounds.py` | **价格护栏唯一真源**：`bounds()` → `Bounds.lo/.hi` + `clamp`/`fits`/`explain` | 决策与手动改价共用；前端网格读 `/api/schema` 的 `grid` |
 | `inferhub_pricer/rowview.py` | **行契约单一真源**：`FIELDS` 字段表、`project()`、`patch()`、契约文件 | 加一列只改这张表；`tests/golden/row_contract.json` 与 `types.ts` 都被测试对账 |
 | `inferhub_pricer/market.py` | **市场价唯一算法**：`tick_of`/`collapse`/`view`，同价容差、零星档、主力价、砸价判定 | 撮合簿与公开挂单两条管线都走它；**不许**再各写一份 |

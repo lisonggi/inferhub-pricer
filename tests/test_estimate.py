@@ -157,7 +157,7 @@ class TestTrial(unittest.TestCase):
         """抢单无效 -> 恢复到"战前能卖动的价格"，不是只回撤一格。"""
         facts0 = make_facts(my_pct=94.0, book=((0.6, 500),))     # 战前：我在 94%
         est = start_trial(self.pre(my_pct=94.0), facts0, 96.0, now=T0 + 600)  # 往下试两格
-        self.assertAlmostEqual(est.anchor_pct or 0, 94.0, places=6)
+        self.assertAlmostEqual(est.sellable_pct or 0, 94.0, places=6)
         later = T0 + 600 + TRIAL_WINDOW + 60
         est = update(est, make_facts(my_pct=96.0, book=((0.6, 500),)),
                      new_sales=0, now=later)
@@ -165,7 +165,7 @@ class TestTrial(unittest.TestCase):
         self.assertAlmostEqual(est.recover_to or 0, 94.0, places=6)
         self.assertGreater(est.ban_until, later)
 
-    def test_effective_cut_moves_the_anchor_down(self):
+    def test_effective_cut_moves_the_sellable_price_down(self):
         """这一格真换来了量 -> 它成为新的合理价格。"""
         facts0 = make_facts(my_pct=94.0, book=((0.6, 500),), market_volume=100)
         est = start_trial(self.pre(my_pct=94.0), facts0, 94.5, now=T0 + 600)
@@ -173,7 +173,7 @@ class TestTrial(unittest.TestCase):
         est = update(est, make_facts(my_pct=94.5, book=((0.6, 500),)),
                      new_sales=200, now=later)
         self.assertFalse(est.rollback)
-        self.assertAlmostEqual(est.anchor_pct or 0, 94.5, places=6)
+        self.assertAlmostEqual(est.sellable_pct or 0, 94.5, places=6)
         self.assertIsNone(est.recover_to)
 
     def test_no_extra_sales_means_rollback(self):
@@ -267,7 +267,7 @@ class TestPersistence(unittest.TestCase):
             buckets={"943": {"n": 3, "rate": 1.5, "at": 100.0}},
             rate=1.25, rate_prev=1.0, share=0.375, util=0.5, follow=0.25,
             cum=42.0, trial={"ts": 100.0, "pct": 94.3, "kind": "cut"}, rollback=True,
-            anchor_pct=94.0, recover_to=94.1, revert_to=94.2,
+            sellable_pct=94.0, recover_to=94.1, revert_to=94.2,
             raise_ban_until=200.0, ban_until=300.0,
             ph_mean=0.5, ph_var=0.25, ph_sum=1.5, ph_min=-1.0, ph_max=2.0, ph_n=7,
             shift_ts=150.0, updated=160.0, notes={"why": "test"},

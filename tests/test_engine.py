@@ -210,7 +210,9 @@ class TestCycle(unittest.TestCase):
         self.assertEqual(r.my_units, 12)                       # 实测：我在这一档 12 家
         self.assertEqual(r.rival_units, 8)                     # 20 - 12 = 8 个真对手
         self.assertAlmostEqual(r.floor, 2.0, places=6)         # 最低价仍是我这一档
-        self.assertNotEqual(r.reason, ih.Reason.RAISE.value)
+        # 不许涨到同价对手头上：我这一档就是主力价，稳价档应该原地不动
+        self.assertEqual(r.reason, ih.Reason.HOLD_AT_TARGET.value)
+        self.assertEqual(r.anchor_pct_off, 80.0)
 
     def test_no_routable_account_means_zero_units(self):
         """平台说一个账号都不能路由 -> 任何模型的有效挂出都是 0（精确结论）。"""
@@ -236,7 +238,8 @@ class TestCycle(unittest.TestCase):
         self.assertEqual(r.my_units, 12)
         self.assertEqual(r.rival_units, 8)                    # 20 - 我 12 = 8 个真对手
         self.assertAlmostEqual(r.floor, 2.0, places=6)        # 最低价还是 2.0，没被剔光
-        self.assertNotEqual(r.reason, ih.Reason.RAISE.value)
+        self.assertEqual(r.reason, ih.Reason.HOLD_AT_TARGET.value)
+        self.assertEqual(r.anchor_pct_off, 80.0)
 
     def test_calibrates_slot_after_unique_write(self):
         """上一轮自己挪过价（只有我能占的价）-> 这轮簿里出现它 -> 用差分把家数量出来。"""
@@ -335,7 +338,7 @@ class TestCycle(unittest.TestCase):
         report = ih.Engine(hub, cfg(), state, LOG).run(live=False)
         r = report.rows[0]
         self.assertIsNone(r.floor)
-        self.assertIsNone(r.rival_units)          # 一个对手都不剩 -> 没有可比对象
+        self.assertFalse(r.rival_units)           # 一个对手都不剩 -> 没有可比对象
         self.assertEqual(r.my_units, 7)                        # 实测槽位
         self.assertEqual(r.my_model_enabled, 7)
         self.assertEqual(r.action, "hold")
@@ -350,6 +353,8 @@ class TestCycle(unittest.TestCase):
         ih.Engine(hub, c, state, LOG).run(live=True)
         first = len(hub.writes)
         self.assertEqual(first, 1)
+        # 观察窗先过去：否则决策会停在"试价观察中"（那也是对的），测不到冷却本身
+        state["estimate"]["cc/m1"]["trial"] = None
         report = ih.Engine(hub, c, state, LOG).run(live=True)
         self.assertEqual(len(hub.writes), first)
         r = report.rows[0]

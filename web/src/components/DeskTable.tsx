@@ -62,16 +62,43 @@ function KindTag({ kind, deltaPp, label }: {
   </span>
 }
 
-function Num({ children, strong, tone }: { children: React.ReactNode; strong?: boolean; tone?: string }) {
+/** 「这一行现在是什么状态」—— 和"这一轮做了什么"分开。字都是后端给的（stateLabel）。 */
+function StateBadge({ r }: { r: Row }) {
+  const now = useNow()
+  const label = r.stateLabel || ""
+  if (!label || label === "改价" || label === "不动") return null
+  // 只有"手动锁 / 试价中"有到点时间，其余是持续状态（停售 / 熔断 …）
+  const until = label === "手动锁" ? r.manualUntil : label === "试价中" ? r.trialUntil : null
+  let left = ""
+  if (until) {
+    const s = Math.max(0, Math.round(until - now / 1000))
+    left = ` ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`
+  }
+  const cls =
+    r.reasonKind === "safety" || r.reasonKind === "paused"
+      ? "border-destructive/50 bg-destructive/[0.12] text-destructive"
+      : r.reasonKind === "capped" || label === "手动锁" || label === "观察中" || label === "冷却"
+        ? "border-warning/50 bg-warning/[0.12] text-warning"
+        : "border-border bg-muted text-muted-foreground"
   return (
+    <span
+      className={cn("num shrink-0 rounded-sm border px-1 text-[9px]", cls)}
+      title={r.reasonText}
+    >
+      {label}
+      {left}
+    </span>
+  )
+}
+
+function Num({ children, strong, tone }: { children: React.ReactNode; strong?: boolean; tone?: string }) {  return (
     <span className={cn("num block text-right leading-tight", strong ? "text-[13px] font-semibold" : "text-[12px]", tone)}>
       {children}
     </span>
   )
 }
 
-function PauseCell({ r, onResume, busy }: { r: Row; onResume: () => void; busy: boolean }) {
-  const now = useNow()
+function PauseCell({ r, onResume, busy }: { r: Row; onResume: () => void; busy: boolean }) {  const now = useNow()
   const left = r.pauseUntil ? Math.max(0, Math.round(r.pauseUntil - now / 1000)) : null
   const gained = r.pauseGainedPp
   const ready = r.pauseReady === true
@@ -447,22 +474,13 @@ export function DeskTable(props: Props) {
                       >
                         {r.model}
                       </button>
-                      {isOff && (
-                        <span className="rounded-sm border border-destructive/50 bg-destructive/[0.12] px-1 text-[9px] text-destructive">停售</span>
-                      )}
+                      {/* 停售 / 已对齐 / 试价中 / 手动锁 … 都由 StateBadge 显示（字是后端给的） */}
                       {upper !== undefined && (
                         <span className="num text-[9px] text-muted-foreground" title="这个模型单独设了最高折扣">
                           ≤{upper}%
                         </span>
                       )}
-                      {r.trial && (
-                        <span
-                          className="num text-[9px] text-warning"
-                          title="试价：刚改过一次价，正在观察窗内看成交有没有变（没量会自动退回/跟平）"
-                        >
-                          试价中
-                        </span>
-                      )}
+                      <StateBadge r={r} />
                       {probing?.has(r.model) && (
                         <span
                           className="flex items-center gap-1 rounded-sm border border-primary/60 bg-primary/10 px-1 text-[9px] brass"

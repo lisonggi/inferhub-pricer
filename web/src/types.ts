@@ -132,6 +132,8 @@ export interface Row {
   salesRate: number | null
   /** 试价：刚改过一次价，正在观察窗内（"pending" = 还在观察） */
   trial: string
+  /** 试价观察窗到点时间（epoch 秒）：到点按成交判断这次改价有没有用；空 = 没在观察 */
+  trialUntil: number | null
   /** 产能是否吃满（有号被抽干 / 额度见底） */
   capacityFull: boolean | null
   action: "set" | "hold" | "skip"
@@ -146,8 +148,12 @@ export interface Row {
   halted: boolean
   /** 有人砸价、我不跟（不是熔断，解除也没用） */
   dumping: boolean
-  /** 「动作」列那一格短词：改价 / 熔断 / 防砸价 / 额度用完 / 价格异常 / 数据过期 / 封顶 / 停售 / 不动 */
+  /** 「动作」列那一格短词：改价 / 熔断 / 防砸价 / 额度用完 / 价格异常 / 数据过期 / 封顶 / 停售 / 已对齐 / 手动锁 / 试价中 / 观察中 / 不动 */
   actionLabel: string
+  /** 这一行现在处于什么状态（持续的）：已对齐 / 试价中 / 手动锁 / 观察中 / 没货 / 冷却 / 熔断 / 停售 / 防砸价 / 额度用完 / 未上架 / 改价（由后端原因码派生） */
+  stateLabel: string
+  /** 手动价的锁定期到点时间（epoch 秒）：这段时间引擎不覆盖你亲手定的价；空 = 没锁 */
+  manualUntil: number | null
   /** 这一行用的档位：惜售 / 稳价 / 抢单 / 压价 / 清仓 */
   strategyLabel: string | null
   /** 这个档位该落在哪一格（折扣 %）：决策就是往它对齐 */

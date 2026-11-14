@@ -40,7 +40,7 @@ def selftest() -> int:
 
     def facts(my_pct=80.0, book=((2.0, 30),), slot=None, routable=None,
               not_priced=False, drained=None, remaining=None, official=OFF,
-              market_volume=None, sales=None):
+              market_volume=None, sales=None, manual_minutes=None):
         """造一个 ModelFacts：book = [(价位, 该档卖家数)]，slot = 实测我几家。"""
         ask = None if not_priced else (price_of(official, my_pct) if my_pct is not None else None)
         row = {"officialInputPerMtok": str(official),
@@ -50,9 +50,13 @@ def selftest() -> int:
                "enabled": True, "enabledProviderCount": 10, "planBlockedProviderCount": 0}
         card = {"pricePointsIn": [[p, c] for p, c in book]}
         slot_rec = None if slot is None else {"k": slot, "ts": time.time(), "method": "probe"}
-        return sensing.build(row, card, {}, "cc/demo", routable=routable,
-                             drained_ratio=drained, remaining_pct=remaining,
-                             sales=sales, slot_rec=slot_rec)
+        f = sensing.build(row, card, {}, "cc/demo", routable=routable,
+                          drained_ratio=drained, remaining_pct=remaining,
+                          sales=sales, slot_rec=slot_rec)
+        if f is not None and manual_minutes:
+            f.manual_pct = my_pct
+            f.manual_until = time.time() + 60 * float(manual_minutes)
+        return f
 
     def p(**kw) -> dict:
         return resolve(kw, "cc/demo")
@@ -72,8 +76,8 @@ def selftest() -> int:
         # ---- 卖法（档位）：同一份市场，只换档位，目标价单调往便宜里走 --------
         ("稳价·比主力贵->跟平", facts(my_pct=75.0, book=((2.0, 30),), slot=25),
          P0, SET, Reason.MATCH, 80.0),
-        ("稳价·已同价->不动", facts(my_pct=80.0, book=((2.0, 30),), slot=5),
-         P0, HOLD, Reason.HOLD_NO_CHANGE, None),
+        ("稳价·已同价->已对齐不动", facts(my_pct=80.0, book=((2.0, 30),), slot=5),
+         P0, HOLD, Reason.HOLD_AT_TARGET, None),
         ("稳价·我更便宜->抬回主力价", facts(my_pct=85.0, book=((2.0, 30),), slot=5),
          P0, SET, Reason.RAISE_MARKET, 80.0),
         ("抢单·比主力低一格", facts(my_pct=80.0, book=((2.0, 30),), slot=5),
@@ -84,9 +88,13 @@ def selftest() -> int:
          p(strategy="shy"), SET, Reason.RAISE_MARKET, 79.7),
         ("清仓·压过全场最低", facts(my_pct=80.0, book=((2.0, 30), (2.2, 5)), slot=5),
          p(strategy="clear"), SET, Reason.UNDERCUT, 80.1),
+        # ---- 状态互斥：手动锁 > 试价窗 > 档位锚点 --------------------------
+        ("手动定过价->锁定不覆盖", facts(my_pct=80.0, book=((2.0, 30),), slot=5,
+                                  manual_minutes=10),
+         p(strategy="push"), HOLD, Reason.HOLD_MANUAL, None),
         # ---- 保护：不再"产能吃满就自动涨价"，号池没货就根本不动价 ----------
         ("产能吃满->不再自动涨价", facts(my_pct=80.0, book=((2.0, 30),), slot=5, drained=1.0),
-         P0, HOLD, Reason.HOLD_NO_CHANGE, None),
+         P0, HOLD, Reason.HOLD_AT_TARGET, None),
         ("号池没货->不动价", facts(my_pct=75.0, book=((2.0, 30),), slot=5, routable=0),
          P0, HOLD, Reason.HOLD_NO_QUOTA, None),
         # ---- 保护：恶意砸价 / 僵尸挂单 ------------------------------------

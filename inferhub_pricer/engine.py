@@ -17,8 +17,8 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 from .api import Hub
 from . import bounds as bounds_mod
 from . import control, estimate, market as market_mod, pause as pause_mod, rowview, safety, sensing
-from .store import (ModelRecord, NobookRecord, RecheckRecord, SlotRecord,
-                    Store, SwapRecord)
+from .store import (ManualRecord, ModelRecord, NobookRecord,
+                    RecheckRecord, SlotRecord, Store, SwapRecord)
 from .control import Decision, Reason
 from .ladder import build_ladder, parse_price_points
 from .log import Log
@@ -166,6 +166,8 @@ class ModelResult:
     action_label: str = "不动"              # 「动作」列那一格短词（后端给，前端别自己映射）
     anchor_pct_off: Optional[float] = None  # 这一档该落在哪一格（折扣 %）—— 决策就是往它对齐
     strategy_label: str = ""                # 这一行用的档位（惜售 / 稳价 / 抢单 / 压价 / 清仓）
+    trial_until: Optional[float] = None      # 试价观察窗到点时间（epoch 秒；空 = 没在观察）
+    manual_until: Optional[float] = None     # 手动价锁到什么时候（epoch 秒；空 = 没锁）
 
     @property
     def rival_over(self) -> Optional[float]:
@@ -403,6 +405,38 @@ class Engine:
         stale.sort(reverse=True)
         return [m for _, m in (zero + stale)[:AUTO_PROBE_PER_ROUND]]
 
+    # -- 换档位：旧的学习待办作废 -------------------------------------------
+    def _adopt_strategy(self, store: Store) -> None:
+        """换档位 = 一条新指令：把上一个档位留下的待办全部作废。
+
+        不清会发生什么（线上真的发生过）：你把卖法切到「抢单」，可模型上还压着上一档
+        留下的"抬上去卖不动 -> 先不再抬"和 1 小时的抬价冷却 —— 于是它一动不动，
+        界面还写着"价格合适"。档位换了，基于旧档位的结论就不再成立。
+
+        用版本号而不是比字符串：把档位切走再切回来、或者在同一档上再点一次，
+        都是"重新开始"的意思，比字符串会被当成"没有变化"。
+        """
+        mode = control.strategy_of(self.cfg)
+        rev = store.strategy_rev()
+        seen = store.strategy_seen()
+        label = control.STRATEGY_LABEL.get(mode, mode)
+        if seen is None:
+            store.put_strategy_seen(rev, mode)      # 老状态第一次看到：不作废任何东西
+            return
+        if int(seen.get("rev") or 0) == rev and str(seen.get("value") or "") == mode:
+            return
+        cleared = 0
+        for model, raw in store.estimates().items():
+            est = estimate.ModelEstimate.from_state(model, raw)
+            if _clear_learning(est):
+                store.put_estimate(model, est.to_state())
+                cleared += 1
+        locks = store.drop_all_manual()
+        store.put_strategy_seen(rev, mode)
+        self.log.info(f"卖法切到「{label}」：作废 {cleared} 个模型的旧待办"
+                      f"（试价 / 回撤 / 恢复 / 冷却）"
+                      f"{f'，解锁 {locks} 个手动价' if locks else ''}，这一轮按新档位重新对齐")
+
     # -- 有哪些 upstream 是我真正有账号的 -----------------------------------
     def upstreams(self, cards: List[dict], pool: dict) -> Dict[str, dict]:
         prefixes = {c["slug"]: c.get("prefix") for c in cards or []
@@ -444,6 +478,7 @@ class Engine:
         store = Store(self.state)          # 跨轮记忆的类型化视图（一次 run 复用一个）
         calls0 = self.hub.calls
         cfg = self.cfg
+        self._adopt_strategy(store)        # 换档位 = 一条新指令：旧的学习待办全部作废
 
         # /market 只用于"目录是否滞后"的交叉校验和展示，不参与定价核心 ->
         # 每 3 轮取一次就够（省 2/3 的调用），拿不到也不影响决策。
@@ -635,6 +670,12 @@ class Engine:
                               prev_nobook=prev_on, streak=prev_streak)
         if facts is None:
             return None
+        # 手动锁：你在界面上亲手定的价。锁定期间档位不动它（第 5 道门），
+        # 到期自动回到档位；换档位 = 新指令，立刻解锁。
+        lock = store.manual(model_key, now)
+        if lock is not None:
+            facts.manual_pct = lock.pct_off
+            facts.manual_until = lock.until
         store.put_nobook(NobookRecord(model_key, on=facts.unlisted,
                                       streak=facts.unlisted_rounds, since=now))
 
@@ -669,14 +710,9 @@ class Engine:
 
         # ---- 控制层 ------------------------------------------------------
         d = control.decide(facts, est, p)
-        if d.reason is Reason.ROLLBACK_INEFFECTIVE:
-            est.rollback = False          # 已经回撤，别每轮都重复回撤
-        if d.reason is Reason.REVERT_RAISE:
-            est.revert_to = None          # 已经同步到市场价，别每轮都重复
-        if d.reason is Reason.RECOVER_PRICE:
-            est.recover_to = None         # 已经恢复合理价格，别每轮都重复
-
-        d.reason_text = control.text_for(d.reason)
+        # 一次性待办：**已经做到的当场销账**（不需要动作）；要执行的那些等写成功再销账。
+        _clear_intents(est, d.consumed)
+        d.reason_text = d.reason_text or control.text_for(d.reason)
 
         # ---- 安全层（动作屏蔽 + 熔断）-------------------------------------
         # 试算（dry-run）用一份状态副本：只读地告诉你"会不会被拦"，绝不记账、
@@ -712,7 +748,10 @@ class Engine:
         result.util = est.util
         result.follow = est.follow
         result.sales_rate = est.rate
-        result.trial = "pending" if est.trial_pending(now) else ("" if not est.trial else "")
+        pending = est.trial_pending(now)
+        result.trial = "pending" if pending else ""
+        result.trial_until = (round(now + est.trial_left(now), 3) if pending else None)
+        result.manual_until = facts.manual_until or None
         result.capacity_full = facts.capacity_full
         result.ref_price = facts.ref_price
         result.ref_units = int(facts.ref_units or 0)
@@ -752,8 +791,12 @@ class Engine:
         left = prev.cooldown_left(now, cooldown) if prev is not None else 0
         if left:
             self.log.info(f"  {model_key}: 冷却中（{left}s），目标 pctOff {fmt(target, 1)} 顺延")
+            # 改了原因，就要连原因文案 / 短词一起改 —— 否则界面会出现
+            # "冷却"码配着"从 94.0 让到 94.1"的说明，自相矛盾。
             result.action = "hold"
             result.reason = Reason.HOLD_COOLDOWN.value
+            result.reason_text = control.text_for(Reason.HOLD_COOLDOWN)
+            result.action_label = control.short_label(Reason.HOLD_COOLDOWN)
             result.note = _join(result.note, f"冷却中（{left}s），到点后下发 {fmt(target, 1)}%")
             return result
 
@@ -776,6 +819,10 @@ class Engine:
             result.target_price = None
             return result
         if not live:
+            # 演练：这一轮当作"已经下发"（state 是副本，不落盘），否则一条待办会在
+            # 每次刷新里重复出现，看起来像卡住了。
+            _clear_intents(est, d.applied)
+            store.put_estimate(model_key, est.to_state())
             self.log.info(line + "   [dry-run]", sse=False)
             return result
         try:
@@ -785,6 +832,8 @@ class Engine:
             result.write_error = str(e)
             return result
         result.written = True
+        # 一次性待办执行完了才销账（写失败就留着，下一轮重试）
+        _clear_intents(est, d.applied)
         # 下发成功后，"我的出价"就是新价 —— 快照必须立刻反映，否则界面要等下一轮才更新
         result.prev_pct_off = result.my_pct_off
         result.my_pct_off = target
@@ -798,8 +847,11 @@ class Engine:
                 model_key, p0=float(facts.my_price), p1=float(d.target_price or 0.0),
                 c00=sensing.count_at(facts.book_raw, facts.my_price),
                 c10=sensing.count_at(facts.book_raw, d.target_price), since=now))
-        # 改价后要开一个"试价"：观察窗（约 20 分钟）结束后用成交笔数判断这次改价到底有没有用
-        est = estimate.start_trial(est, facts, target, now)
+        # 改价后要开一个"试价"：观察窗（约 20 分钟）结束后用成交笔数判断这次改价到底有没有用。
+        # 例外：没货停车（PARK）不是价格实验 —— 给它开试价会在 20 分钟后得出"降价无效"，
+        # 反过来让价格往上跳，和"没货"这个状态打架。
+        if d.reason is not Reason.PARK_NO_SUPPLY:
+            est = estimate.start_trial(est, facts, target, now)
         store.put_estimate(model_key, est.to_state())
 
         store.put_model(ModelRecord(model_key, pct_off=target, price=d.target_price,
@@ -808,6 +860,18 @@ class Engine:
         return result
 
     # -- 回读校验 -----------------------------------------------------------
+    @staticmethod
+    def _drop_trial(store: Store, model_key: str, target: float) -> None:
+        """这次改价平台没认 -> 把为它开的试价观察窗作废（价格根本没变过）。"""
+        raw = store.estimate_raw(model_key)
+        if not raw:
+            return
+        est = estimate.ModelEstimate.from_state(model_key, raw)
+        p1 = _f((est.trial or {}).get("p1"))
+        if est.trial and (p1 is None or abs(float(p1) - round(float(target), 1)) < 0.05):
+            est.trial = None
+            store.put_estimate(model_key, est.to_state())
+
     def _verify(self, written: dict, live: bool) -> dict:
         store = Store(self.state)
         out = {"checked": 0, "ok": 0, "mismatch": [], "skipped": True}
@@ -837,6 +901,9 @@ class Engine:
                     store.verify_failed(model_key, time.time())
                     # 这次改价没生效 -> 改前/改后那对簿不能用来校准（会把 0 当成真值）
                     store.drop_swap(model_key)
+                    # ...而且"试价观察窗"的前提也不成立：价格根本没变过。
+                    # 不清掉它，下一轮会被观察窗挡住、永远重试不了（回读不一致 = 死循环）。
+                    self._drop_trial(store, model_key, target)
         if out["checked"] and out["ok"] == out["checked"]:
             self.log.info(f"回读校验通过：{out['ok']}/{out['checked']} 个模型的价格已生效")
         elif out["mismatch"]:
@@ -1165,6 +1232,36 @@ class Engine:
                 self.log.warn(f"webhook 发送失败: {err or status}")
         except Exception as e:  # noqa: BLE001
             self.log.warn(f"webhook 发送失败: {e}")
+
+
+def _clear_learning(est) -> bool:
+    """清掉"上一个档位留下的待办"（试价窗 / 回撤 / 恢复 / 冷却）。返回有没有真清掉东西。
+
+    `sellable_pct`（战前卖得动的价）是**知识**不是待办，保留 —— 它不影响这一轮怎么定价。
+    """
+    had = bool(est.trial or est.rollback or est.recover_to is not None
+               or est.revert_to is not None or est.ban_until or est.raise_ban_until)
+    est.trial = None
+    est.rollback = False
+    est.recover_to = None
+    est.revert_to = None
+    est.ban_until = 0.0
+    est.raise_ban_until = 0.0
+    return had
+
+
+def _clear_intents(est, names) -> None:
+    """销账：决策说"这条一次性待办已经做到 / 已经执行"了，就把学习层那条指令清掉。
+
+    漏掉这一步的后果：待办每轮重复压住档位（线上 8 行卡在"先不再抬"，档位是抢单）。
+    """
+    for name in names or ():
+        if name == "rollback":
+            est.rollback = False
+        elif name == "recover_to":
+            est.recover_to = None
+        elif name == "revert_to":
+            est.revert_to = None
 
 
 def _to_result(d: Decision, market_row: Optional[dict], asks_row: Optional[dict], slug: str,

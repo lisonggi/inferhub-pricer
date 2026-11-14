@@ -35,8 +35,8 @@ from typing import Optional
 from .__about__ import __version__ as VERSION
 from .api import PUBLIC_CATALOG_URL, ApiError, Hub, get_public_json
 from . import bounds as bounds_mod
-from . import ladder, market as market_mod, rowview, sensing
-from .store import ModelRecord, Store
+from . import control, ladder, market as market_mod, rowview, sensing
+from .store import MANUAL_LOCK_SECONDS, ManualRecord, ModelRecord, Store
 from . import pause as pause_mod
 from .engine import Engine
 from .fsutil import atomic_write_json, read_json
@@ -418,7 +418,17 @@ class Console:
     def update_cfg(self, patch: dict) -> dict:
         result = validate_patch(patch, base=self.cfg)
         result.raise_if_invalid()
+        before_strategy = self.cfg.get("strategy")
         self.cfg.update(result.applied)
+        # 换档位 = 一条新指令：版本号 +1，引擎下一轮据此作废旧档位留下的待办
+        # （试价窗 / 回撤 / 恢复 / 冷却 / 手动锁）。
+        # 两种都算"换"：值变了（参数页改的），或者这一笔请求就只带了档位这一个键
+        # （状态条上点了一下 —— 点同一档也是"重新开始"的意思）。
+        # 参数页"保存整份配置"时带的 strategy 是没变的旧值，不该重置任何东西。
+        if "strategy" in result.applied and (
+                result.applied["strategy"] != before_strategy
+                or set(patch or {}) == {"strategy"}):
+            Store(self.state).bump_strategy_rev()
         if result.applied.get("api_key"):
             self.demo = False                 # 一旦填入真实 key 就退出 DEMO
             self.persist = True               # 真实账号的配置该落盘了
@@ -715,6 +725,8 @@ class Console:
                 store.drop(name)
                 r.update(rowview.patch(r, {
                     "modelEnabled": True, "reason": "hold_no_change", "action": "hold",
+                    "reasonKind": control.kind_for("hold_no_change"),
+                    "stateLabel": control.state_label("hold_no_change"),
                     "reasonText": "刚恢复竞价：正在按当前市场重新定价",
                     **pause_mod.cleared_fields(),
                 }))
@@ -727,6 +739,8 @@ class Console:
                 r.update({"modelEnabled": False, "reason": "hold_paused", "action": "hold"})
                 r.update(pause_mod.row_fields(rec, r.get("refPctOff")))
                 r["reasonText"] = pause_mod.status_text(rec, r.get("refPctOff"), now)
+                r["reasonKind"] = control.kind_for("hold_paused")
+                r["stateLabel"] = control.state_label("hold_paused")
         verb = ("恢复竞价" if enabled
                 else ("停售（一直停，等你手动恢复）" if not pause_min else "停售"))
         if done:
@@ -743,6 +757,8 @@ class Console:
         out = safety.clear(self.state, models)
         self._patch_rows(out["models"],
                          reason="hold_no_change", action="hold",
+                         reasonKind=control.kind_for("hold_no_change"),
+                         stateLabel=control.state_label("hold_no_change"),
                          reasonText="已解除熔断：下一轮就会恢复改价",
                          halted=False, actionLabel="不动")
         if not out["freed"]:
@@ -945,16 +961,28 @@ class Console:
         dry = bool(self.cfg.get("dry_run", True)) and not forced
         if not dry:
             self.get_hub().set_ask(slug, uuid, pct)
+            # 模型键必须跟引擎一样是 prefix/upstreamModelId —— 以前这里写的是 slug/uuid，
+            # 于是这条"手动改价"记录永远命不中真正的模型（冷却和锁定都不生效，用户看不见）。
+            model_key = row.get("model") or f"{slug}/{uuid}"
             with self.lock:
-                Store(self.state).put_model(ModelRecord(
-                    f"{slug}/{uuid}", pct_off=pct, price=None, since=time.time(),
-                    reason="manual", slug=slug, uuid=uuid))
+                store = Store(self.state)
+                store.put_model(ModelRecord(model_key, pct_off=pct, price=None,
+                                            since=time.time(), reason="manual",
+                                            slug=slug, uuid=uuid))
+                # 手动锁：锁定期内引擎不覆盖你亲手定的价（换档位会立刻解锁）
+                store.put_manual(ManualRecord(model_key, pct_off=pct, since=time.time(),
+                                              until=time.time() + MANUAL_LOCK_SECONDS))
                 self.save_state()
-        self.log.info(f"手动改价 {slug}/{uuid} -> pctOff {pct}" + ("（dry-run 未下发）" if dry else " 已下发"))
+            self.log.info(f"手动改价 {model_key} -> pctOff {pct}："
+                          f"锁定 {MANUAL_LOCK_SECONDS // 60} 分钟内不覆盖"
+                          f"（换档位会立刻解锁）")
+        else:
+            self.log.info(f"手动改价 {slug}/{uuid} -> pctOff {pct}（dry-run 未下发）")
         if not dry:
-            self._patch_snapshot(uuid, pct)
+            self._patch_snapshot(uuid, pct, manual_until=time.time() + MANUAL_LOCK_SECONDS)
         self.bump()
-        return {"ok": True, "applied": not dry, "pctOff": pct, "dry_run": dry}
+        return {"ok": True, "applied": not dry, "pctOff": pct, "dry_run": dry,
+                "locked_seconds": 0 if dry else MANUAL_LOCK_SECONDS}
 
     def _patch_slot(self, model: str, k, agree: bool) -> None:
         """校准完，直接把最近快照里这一行的"我挂出了几家"改掉 —— 界面不用等下一轮。"""
@@ -971,7 +999,7 @@ class Console:
                 self.last = {**self.last, "rows": rows, "ts": time.time()}
             return
 
-    def _patch_snapshot(self, uuid: str, pct: float) -> None:
+    def _patch_snapshot(self, uuid: str, pct: float, manual_until: Optional[float] = None) -> None:
         """手动改价后，直接把最近那次快照里这一行改掉 —— 界面不用等下一轮刷新。"""
         rows = list((self.last or {}).get("rows") or [])
         for i, row in enumerate(rows):
@@ -979,11 +1007,23 @@ class Console:
                 continue
             official = row.get("official") or 0.0
             price = round(official * (1 - pct / 100.0), 8) if official else None
-            rows[i] = rowview.patch(row, {
+            changes = {
                 "prevPctOff": row.get("myPctOff"), "myPctOff": pct, "myPrice": price,
                 "targetPctOff": pct, "targetPrice": price, "written": True,
                 "deltaPp": round(pct - (row.get("myPctOff") or pct), 1),
-            })
+            }
+            if manual_until is not None:
+                # 状态也要跟着变：手动锁是一段持续状态，界面靠 reason 派生 stateLabel
+                changes.update({
+                    "reason": control.Reason.HOLD_MANUAL.value,
+                    "reasonKind": control.kind_for(control.Reason.HOLD_MANUAL),
+                    "stateLabel": control.state_label(control.Reason.HOLD_MANUAL),
+                    "actionLabel": control.short_label(control.Reason.HOLD_MANUAL),
+                    "action": "hold",
+                    "reasonText": f"手动价 {pct}%，锁定中不覆盖",
+                    "manualUntil": manual_until,
+                })
+            rows[i] = rowview.patch(row, changes)
             if self.last is not None:
                 self.last = {**self.last, "rows": rows, "ts": time.time()}
             return
@@ -1069,8 +1109,12 @@ class Console:
         rows = []
         for r in self.last.get("rows") or []:
             if r.get("model") in names:
+                code = "hold_no_change" if enabled else "hold_paused"
                 changes = {"modelEnabled": bool(enabled), "action": "hold",
-                           "reason": "hold_no_change" if enabled else "hold_paused",
+                           "reason": code,
+                           "reasonKind": control.kind_for(code),
+                           "stateLabel": control.state_label(code),
+                           "actionLabel": control.short_label(code),
                            "reasonText": ("刚恢复竞价：正在按当前市场重新定价" if enabled
                                           else "已停售")}
                 if enabled:

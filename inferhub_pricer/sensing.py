@@ -161,6 +161,9 @@ class ModelFacts:
     routable: Optional[int] = None
     drained_ratio: Optional[float] = None  # 被抽干的账号占比（1.0 = 全卖光）
     remaining_pct: Optional[float] = None  # 额度平均剩余 %
+    # 手动锁（用户在界面上亲手定的价；引擎从 store 读出来塞进来，sensing 不管）
+    manual_pct: Optional[float] = None
+    manual_until: float = 0.0
     # 跨轮记忆
     unlisted: bool = False
     unlisted_rounds: int = 0
