@@ -86,8 +86,9 @@ def selftest() -> int:
         ("只差一格也要涨", facts(my_pct=80.2, book=((2.0, 10),), slot=5),
          P0, SET, Reason.RAISE_MARKET, 80.1),
         # ---- 产能吃满：涨价（供不应求，涨价不会少卖）---------------------
+        # 涨价 = 折扣变小 = 79.9（价格 2.01 > 2.00）。以前写成 80.1，越"涨"越便宜。
         ("产能吃满->涨价", facts(my_pct=80.0, book=((2.0, 30),), slot=5, drained=1.0),
-         P0, SET, Reason.RAISE_SUPPLY_TIGHT, 80.1),
+         P0, SET, Reason.RAISE_SUPPLY_TIGHT, 79.9),
         # ---- 保护：恶意砸价 / 僵尸挂单 ------------------------------------
         ("恶意砸价->不跟", facts(my_pct=60.0, book=((0.2, 3),), slot=1),
          p(suspicious_price_pct_of_official=3.0), HOLD, Reason.HOLD_SUSPICIOUS_FLOOR, None),

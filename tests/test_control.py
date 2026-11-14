@@ -108,16 +108,34 @@ class TestPositioning(unittest.TestCase):
         self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_NO_CHANGE))
 
     def test_capacity_full_raises_even_at_the_floor(self):
-        """产能吃满（有号被抽干）-> 涨价：供不应求，涨了也不会少卖。"""
+        """产能吃满（有号被抽干）-> **涨价**：供不应求，涨了也不会少卖。
+
+        官方价 10、簿里最低 2.0（= 折扣 80%），我在 80.0（正好等于最低价）。
+        涨价 = 折扣变小 = 79.9（价格 2.01）。以前这里写成 +0.1（越"涨"越便宜）。
+        """
         d = run(make_facts(my_pct=80.0, book=((2.0, 30),), slot=5, drained=1.0))
         self.assertEqual((d.action, d.reason), (SET, Reason.RAISE_SUPPLY_TIGHT))
+        self.assertAlmostEqual(d.target_pct_off, 79.9, places=6)
+        self.assertLess(d.target_pct_off, 80.0, "涨价必须让折扣变小（价格变贵）")
+        self.assertGreater(d.target_price, 2.0, "涨价之后价格必须更高")
+
+    def test_capacity_full_raises_up_to_the_still_cheapest_cap_first(self):
+        """我在更便宜的位置（82）时：一次涨到"仍然最便宜"的顶（80.1），别一格一格磨。"""
+        d = run(make_facts(my_pct=82.0, book=((2.0, 30),), slot=5, drained=1.0))
+        self.assertEqual(d.reason, Reason.RAISE_SUPPLY_TIGHT)
         self.assertAlmostEqual(d.target_pct_off, 80.1, places=6)
+        self.assertLess(d.target_pct_off, 82.0)
 
     def test_capacity_full_can_go_above_the_floor(self):
         """产能吃满且已经贴着"仍最便宜"的顶 -> 允许再涨一格（接受不再是唯一最低）。"""
         d = run(make_facts(my_pct=80.1, book=((2.0, 30),), slot=5, drained=1.0))
         self.assertEqual((d.action, d.reason), (SET, Reason.RAISE_SUPPLY_TIGHT))
-        self.assertAlmostEqual(d.target_pct_off, 80.2, places=6)
+        self.assertAlmostEqual(d.target_pct_off, 80.0, places=6)
+
+    def test_raise_delta_is_positive(self):
+        """deltaPp 的口径：我的折扣 − 目标折扣。抬价 -> 正数（界面靠它上绿色）。"""
+        d = run(make_facts(my_pct=82.0, book=((2.0, 30),), slot=5, drained=1.0))
+        self.assertGreater(d.delta_pp, 0, "抬价的 deltaPp 必须是正数")
 
     def test_quota_nearly_empty_also_counts_as_full(self):
         d = run(make_facts(my_pct=80.0, book=((2.0, 30),), slot=5, remaining=2.0))

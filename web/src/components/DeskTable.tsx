@@ -51,9 +51,10 @@ function KindTag({ kind, deltaPp, label }: {
       : kind === "capped"
         ? "border-warning/50 bg-warning/[0.12] text-warning"
         : kind === "action"
-          ? (deltaPp ?? 0) > 0
-            ? "border-destructive/40 bg-destructive/10 text-down"
-            : "border-success/40 bg-success/10 text-up"
+          ? // deltaPp = 我的折扣 − 目标折扣：> 0 是折扣变小 = 抬价（绿），< 0 是让价（红）
+            (deltaPp ?? 0) > 0
+            ? "border-success/40 bg-success/10 text-up"
+            : "border-destructive/40 bg-destructive/10 text-down"
           : "border-border bg-muted text-muted-foreground"
   // 短词由后端给（actionLabel）—— 前端不再自己把 reasonKind 映射成"熔断"
   return <span className={cn("shrink-0 rounded-sm border px-1 py-px text-[10px]", cls)}>
@@ -542,7 +543,7 @@ export function DeskTable(props: Props) {
                   <td className="px-2 py-[6px]" onClick={(e) => e.stopPropagation()}>
                     <div className="flex items-center justify-end gap-1">
                       {r.deltaPp !== null && r.deltaPp !== 0 && (
-                        <span className={cn("num text-[10px]", r.deltaPp > 0 ? "text-down" : "text-up")}>
+                        <span className={cn("num text-[10px]", r.deltaPp > 0 ? "text-up" : "text-down")}>
                           {r.deltaPp > 0 ? "−" : "+"}
                           {Math.abs(r.deltaPp).toFixed(1)}pp
                         </span>

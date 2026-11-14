@@ -176,8 +176,9 @@ export function reasonTone(
   if (kind === "safety" || kind === "paused") return "destructive"
   if (kind === "capped" || capped) return "warning"
   if (kind === "action") {
-    // deltaPp > 0 = 折扣变大 = 卖得更便宜（让价，有风险）；< 0 = 抬价
-    return (deltaPp ?? 0) > 0 ? "warning" : "success"
+    // deltaPp = 我的折扣 − 目标折扣：> 0 = 折扣变小 = 抬价（安全，绿）；
+    // < 0 = 折扣变大 = 让价（有风险，黄）
+    return (deltaPp ?? 0) > 0 ? "success" : "warning"
   }
   return "secondary"
 }

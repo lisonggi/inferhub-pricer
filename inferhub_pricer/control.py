@@ -341,10 +341,13 @@ def decide(facts, est, p: dict) -> Decision:
         base = replace(base, note=_join(note_head, "本额度周期内不再主动降价（上次降价无效）"))
 
     # ---- 7) 产能吃满 -> 涨价（供不应求，涨价是纯利润）-------------------
+    # 方向：**折扣变小 = 价格变贵**（pct 越小越贵）。所以"涨一格"是 my_pct - TICK。
+    # 以前这里写成了 +TICK，理由说"往贵里调"、实际每轮悄悄降一格价；
+    # 深折扣下每格就是几个百分点的价格，滑到自己撞上护栏才停（线上真的发生过）。
     if facts.capacity_full:
-        target = cheapest_pct
-        if my_pct is not None and my_pct >= cheapest_pct - 1e-9:
-            target = my_pct + TICK                     # 已经在"仍最便宜"的顶，还能再涨一格
+        target = cheapest_pct                          # 最多涨到"仍然最便宜"的顶（比主力价便宜一格）
+        if my_pct is not None and my_pct <= cheapest_pct + 1e-9:
+            target = my_pct - TICK                     # 已经贴在那个顶上了：再涨一格，接受不再唯一最低
         return _emit(base, target, bounds, Reason.RAISE_SUPPLY_TIGHT,
                      _join(note_head, "产能吃满（有账号被抽干 / 额度见底）："
                                       "供不应求，涨价不会少卖"))

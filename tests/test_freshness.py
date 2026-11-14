@@ -167,6 +167,28 @@ class TestCalibrationRespectsPause(unittest.TestCase):
         self.assertEqual(state, {}, "演练校准不该落地任何东西")
 
 
+class TestCapacityFullRaisesTheRightWay(unittest.TestCase):
+    """线上实证：产能吃满的那一轮，94.4 被"涨"到了 94.5（更便宜）—— 方向反了。
+
+    复现：官方价 10、簿里最低 0.57（= 折扣 94.3）、我在 94.4、号池额度见底（产能吃满）。
+    正确动作：涨价一格 -> 94.3。以前写成了 94.5（更便宜）。
+    """
+
+    def test_capacity_full_moves_the_price_up_not_down(self):
+        hub = FakeHub(
+            market={}, cards=[card([(0.57, 400)])],
+            pool={"upstreams": [{"upstreamSlug": "cc", "upstreamPrefix": "cc",
+                                 "total": 3, "routable": 3, "avgRemainingPct": 2.0}]},
+            asks=asks([row(pct=94.4)]),
+        )
+        rep = ih.Engine(hub, cfg(), {}, LOG).run(live=False)
+        r = rep.rows[0]
+        self.assertEqual(r.reason, "raise_supply_tight")
+        self.assertLess(r.target_pct_off, 94.4,
+                        f"产能吃满要涨价（折扣变小），却被改成 {r.target_pct_off}")
+        self.assertGreater(r.target_price or 0, r.my_price or 0, "涨价之后价格必须更高")
+
+
 class TestDecisionUsesThisRoundsData(unittest.TestCase):
     def test_price_follows_the_book_that_was_just_read(self):
         """同一份 state，市场变了 -> 决策立刻跟着变（决策读的是当轮现读的簿，不是上一轮快照）。"""
