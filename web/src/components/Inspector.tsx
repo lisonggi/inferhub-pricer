@@ -230,7 +230,7 @@ export function Inspector(props: Props) {
             </Button>
           </div>
         )}
-        {row.reasonKind === "safety" && (
+        {row.halted && (
           <Button
             size="sm"
             variant="ghost"

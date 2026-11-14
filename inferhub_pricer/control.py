@@ -167,6 +167,35 @@ REASON_KIND = {
     Reason.HOLD_STALE_DATA: "info",
 }
 
+# 「动作」列那一格短词：一个状态一个词。前端只显示这个，不再自己按原因码映射
+# （以前前端拿 reasonKind === "safety" 一律显示"熔断"，把防砸价/额度用完/价格异常
+#   全叫成熔断 —— 于是「解除熔断 14」点了没用，因为一个都不是熔断）。
+SHORT_LABEL = {
+    Reason.HOLD_HALTED: "熔断",              # 持续状态：可以解除
+    Reason.HOLD_SUSPICIOUS_FLOOR: "防砸价",   # 当轮判断：下一轮重判
+    Reason.HOLD_BUDGET: "额度用完",           # 当轮判断：明天恢复
+    Reason.HOLD_ABSURD: "价格异常",           # 当轮判断：算错了，拒绝执行
+    Reason.HOLD_STALE_DATA: "数据过期",       # 当轮判断：这一轮不动
+    Reason.HOLD_PAUSED: "停售",
+    Reason.HOLD_AT_THRESHOLD: "封顶",
+}
+
+
+def short_label(reason, capped: bool = False) -> str:
+    """这一行「动作」列显示什么：改了价就说改价，其余按状态说清是什么。"""
+    if capped:
+        return "封顶"
+    if isinstance(reason, str):
+        try:
+            reason = Reason(reason)
+        except ValueError:
+            return "不动"
+    label = SHORT_LABEL.get(reason)
+    if label:
+        return label
+    return "改价" if getattr(reason, "kind", "") == "action" else "不动"
+
+
 REASON_KINDS = ("action", "safety", "paused", "capped", "info")
 
 

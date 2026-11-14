@@ -40,7 +40,11 @@ function useNow(): number {
 }
 
 /** 决策理由：颜色只从 reasonKind 推导，不看原因码（前端不抄后端枚举）。 */
-function KindTag({ kind, deltaPp }: { kind: Row["reasonKind"]; deltaPp: number | null }) {
+function KindTag({ kind, deltaPp, label }: {
+  kind: Row["reasonKind"]
+  deltaPp: number | null
+  label: string
+}) {
   const cls =
     kind === "safety" || kind === "paused"
       ? "border-destructive/50 bg-destructive/[0.12] text-destructive"
@@ -51,8 +55,9 @@ function KindTag({ kind, deltaPp }: { kind: Row["reasonKind"]; deltaPp: number |
             ? "border-destructive/40 bg-destructive/10 text-down"
             : "border-success/40 bg-success/10 text-up"
           : "border-border bg-muted text-muted-foreground"
+  // 短词由后端给（actionLabel）—— 前端不再自己把 reasonKind 映射成"熔断"
   return <span className={cn("shrink-0 rounded-sm border px-1 py-px text-[10px]", cls)}>
-    {kind === "action" ? "改价" : kind === "safety" ? "熔断" : kind === "paused" ? "停售" : kind === "capped" ? "封顶" : "不动"}
+    {label}
   </span>
 }
 
@@ -132,7 +137,10 @@ export function DeskTable(props: Props) {
   )
 
   const pausedCount = rows.filter((r) => r.modelEnabled === false).length
-  const haltCount = rows.filter((r) => r.reasonKind === "safety").length
+  // 「熔断」= 真的在熔断期里（可解除）。防砸价 / 额度用完 / 价格异常 只是"这一轮被拒绝"，
+  // 拿 reasonKind === "safety" 当熔断计数，就会得到一个点了没用的按钮。
+  const haltCount = rows.filter((r) => r.halted).length
+  const dumpingCount = rows.filter((r) => r.dumping).length
   const cappedRows = rows.filter((r) => r.capped)
   const sum = snap?.summary
   // 所有行都在同一条 upstream 上：从任意一行取"可接单账号 / 账号总数"就够
@@ -341,10 +349,18 @@ export function DeskTable(props: Props) {
             className="h-6 px-1.5 text-[11px] text-destructive"
             disabled={working}
             onClick={() => void run(() => props.onClearHalt([]))}
-            title="把所有模型的熔断都解掉，下一轮立刻恢复改价"
+            title="把所有模型的熔断都解掉，下一轮立刻恢复改价（熔断 = 连续同向改价触发，默认 30 分钟）"
           >
             解除熔断 {haltCount}
           </Button>
+        )}
+        {dumpingCount > 0 && (
+          <span
+            className="text-[11px] text-destructive"
+            title="有人挂出离谱低价（低于恶意砸价线），这些模型我不跟。不是熔断，下一轮会自己重判，没有需要解除的"
+          >
+            防砸价 {dumpingCount} 个（不跟）
+          </span>
         )}
 
         <span className="ml-auto flex items-center gap-2 text-muted-foreground">
@@ -515,7 +531,7 @@ export function DeskTable(props: Props) {
                   {/* 决策 */}
                   <td className="max-w-[340px] px-2 py-[6px]">
                     <div className="flex items-center gap-1.5">
-                      <KindTag kind={r.reasonKind} deltaPp={r.deltaPp} />
+                      <KindTag kind={r.reasonKind} deltaPp={r.deltaPp} label={r.actionLabel || "不动"} />
                       <span className="truncate text-[11px] text-muted-foreground" title={`${r.reasonText}\n${r.note || ""}`}>
                         {r.reasonText}
                       </span>

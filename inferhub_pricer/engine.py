@@ -160,6 +160,10 @@ class ModelResult:
     prev_pct_off: Optional[float] = None    # 改价前的折扣（写了才有；前端显示 "97.7 → 97.1"）
     write_error: str = ""
     data_at: Optional[float] = None         # 这一行的决策是拿什么时刻读到的数据算的（epoch 秒）
+    # ---- 熔断 / 这一轮被拒绝（两件不同的事，界面的按钮和计数都靠它们）----------
+    halted: bool = False                    # 现在在不在熔断期里（只有这个能"解除熔断"）
+    dumping: bool = False                   # 有人砸价、我不跟（不是熔断，解除也没用）
+    action_label: str = "不动"              # 「动作」列那一格短词（后端给，前端别自己映射）
 
     @property
     def rival_over(self) -> Optional[float]:
@@ -601,7 +605,8 @@ class Engine:
                     pause_gained_pp=fields.get("pauseGainedPp"),
                     pause_need_pp=fields.get("pauseNeedPp"),
                     pause_ready=fields.get("pauseReady"),
-                    data_at=now)
+                    data_at=now, action_label="停售",
+                    halted=safety.halted_until(self.state, model_key, now) is not None)
             row = dict(row)
             row["enabled"] = True            # 本轮就当它已经恢复，继续正常比价 + 写价
 
@@ -677,10 +682,17 @@ class Engine:
         safety_state = self.state if live else copy.deepcopy(self.state)
         d, blocked = safety.screen(d, safety_state, now)
         if blocked:
-            self.log.warn(f"  {model_key}: 系统自己熔断了 —— {d.reason_text or blocked}")
+            # 只有"连续同向改价"那个持续状态才叫熔断；其余是这一轮被拒绝，不是熔断。
+            what = ("系统自己熔断了" if d.reason is Reason.HOLD_HALTED
+                    else "这一轮被安全层拦下")
+            self.log.warn(f"  {model_key}: {what} —— {d.reason_text or blocked}")
 
         result = _to_result(d, market.get(model_key), row, slug, uuid, upid, routable)
         result.data_at = now                 # 这一行的决策是拿这一刻读到的数据算的
+        # 熔断是**持续状态**（可解除）；防砸价/额度用完/价格异常只是"这一轮被拒绝"。
+        result.halted = safety.halted_until(self.state, model_key, now) is not None
+        result.dumping = d.reason is Reason.HOLD_SUSPICIOUS_FLOOR
+        result.action_label = control.short_label(d.reason, d.capped)
         result.my_units_source = facts.my_units_source
         result.last_sale_ago = facts.last_sale_ago
         # 这一行是"这个模型我最近窗口内成交几笔"；所有模型的合计放在 report.sales_window
@@ -754,6 +766,7 @@ class Engine:
             result.action = "hold"
             result.reason = Reason.HOLD_STALE_DATA.value
             result.reason_text = control.text_for(Reason.HOLD_STALE_DATA)
+            result.action_label = control.short_label(Reason.HOLD_STALE_DATA)
             result.note = _join(result.note, f"数据已 {int(data_age)}s 旧：宁可不动，下一轮重读")
             result.target_pct_off = None
             result.target_price = None

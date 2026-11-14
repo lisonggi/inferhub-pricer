@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from inferhub_pricer.control import HOLD, SET, Reason, decide   # noqa: E402
 from inferhub_pricer.params import resolve                      # noqa: E402
-from inferhub_pricer.price import pct_of                        # noqa: E402
+from inferhub_pricer.price import pct_of, price_of              # noqa: E402
 from inferhub_pricer.safety import (HALT_SECONDS,               # noqa: E402
                                     MAX_CUT_TICKS_PER_MODEL_DAY,
                                     MAX_DIRECTION_STREAK, screen)
@@ -55,13 +55,41 @@ class TestShielding(unittest.TestCase):
         self.assertEqual(out.action, SET)
         self.assertEqual(why, "")
 
-    def test_target_far_below_floor_is_rejected(self):
-        """目标价比市场最低价还便宜 10% 以上 -> 只有算错了才会这样，直接拒。"""
+    def test_target_far_below_floor_in_pp_is_rejected(self):
+        """目标折扣比市场最低价那一档还便宜 3pp 以上 -> 只有算错了才会这样，直接拒。"""
         d = cut()
-        d.target_price = float(d.floor) * 0.5
+        d.target_pct_off = round(pct_of(d.official, d.floor) + 5.0, 1)
+        d.target_price = price_of(d.official, d.target_pct_off)
         out, why = screen(d, {}, now=NOW)
         self.assertEqual((out.action, why), (HOLD, "below_floor"))
         self.assertIsInstance(out.note, str)
+        self.assertIn("便宜太多", out.reason_text)
+
+    def test_wrong_price_magnitude_is_rejected(self):
+        """价格量级错（不到最低价的一半）也要拦 —— 那是字段/单位混了，不是让价。"""
+        d = cut()
+        d.target_price = float(d.floor) * 0.4
+        out, why = screen(d, {}, now=NOW)
+        self.assertEqual((out.action, why), (HOLD, "below_floor"))
+
+    def test_两格让价在深折扣下不算算错(self):
+        """线上真事故：官方价 1.5、最低价 $0.0276（折扣 98.16%），目标 $0.0247（98.37%）。
+
+        只差 0.21pp —— 正常的让两格。可它在**价格**上便宜了 11%，于是旧护栏（按价格 10% 判）
+        把它判成"算错了，已拒绝"，14/19 个模型每轮都这样，一动不动。
+        """
+        official = 1.5
+        floor_pct = round(pct_of(official, 0.0276), 2)          # 98.16
+        target_pct = round(floor_pct + 0.2, 1)                  # 98.4（两格）
+        from inferhub_pricer.control import Decision
+        d = Decision(model="cc/m1", action=SET, reason=Reason.UNDERCUT,
+                     official=official, my_pct_off=98.2,
+                     my_price=price_of(official, 98.2),
+                     floor=0.0276, target_pct_off=target_pct,
+                     target_price=price_of(official, target_pct))
+        self.assertLess(d.target_price, float(d.floor) * 0.9)   # 价格上确实便宜了 10% 以上
+        out, why = screen(d, {}, now=NOW)
+        self.assertEqual((out.action, why), (SET, ""), "这是正常让价，不该被当成算错了")
 
     def test_blocked_reason_is_not_at_threshold(self):
         """安全层拦下的原因码不能是 hold_at_threshold（那是"已经到最高折扣"）。
@@ -70,11 +98,11 @@ class TestShielding(unittest.TestCase):
         会把停手的模型也算进去，用户点了也没用（它们不是被上限挡的）。
         """
         d = cut()
-        d.target_price = float(d.floor) * 0.5
+        d.target_price = float(d.floor) * 0.4
         out, _ = screen(d, {}, now=NOW)
         self.assertEqual(out.reason, Reason.HOLD_ABSURD)
         self.assertFalse(out.capped)                     # 不是"上限挡住"
-        self.assertTrue(out.reason_text.startswith("算出来的价"))
+        self.assertTrue(out.reason_text.startswith("目标价"))
 
     def test_every_reason_has_plain_chinese_text(self):
         """每个原因码都要有一句中文明白话，而且不能是代码名（界面只显示这句）。"""
@@ -89,17 +117,22 @@ class TestShielding(unittest.TestCase):
 class TestBudget(unittest.TestCase):
     """让价预算：低于市场最低价的部分才记账（跟平价不算让价）。"""
 
-    def test_deep_cut_burns_budget(self):
+    def _deep_cut(self):
+        """比市场最低价再深 1pp（10 格）= 真让价，花预算；但没有离谱到"算错了"。"""
         d = cut()
-        d.target_pct_off = 99.9                          # 比最低价深很多 = 真让价
+        d.target_pct_off = round(pct_of(d.official, d.floor) + 1.0, 1)
+        d.target_price = price_of(d.official, d.target_pct_off)
+        return d
+
+    def test_deep_cut_burns_budget(self):
+        d = self._deep_cut()
         state = {}
         out, why = screen(d, state, now=NOW)
         self.assertEqual(out.action, SET)
         self.assertGreater(state["safety"]["cut_ticks"], 0)
 
     def test_budget_exhausted_blocks(self):
-        d = cut()
-        d.target_pct_off = 99.9
+        d = self._deep_cut()
         state = {"safety": {"day": None, "cut_ticks": 0, "models": {}}}
         screen(d, state, now=NOW)
         # 把该模型今天的预算直接烧到上限

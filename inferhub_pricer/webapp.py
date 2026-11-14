@@ -743,7 +743,11 @@ class Console:
         out = safety.clear(self.state, models)
         self._patch_rows(out["models"],
                          reason="hold_no_change", action="hold",
-                         reasonText="已解除熔断：下一轮就会恢复改价")
+                         reasonText="已解除熔断：下一轮就会恢复改价",
+                         halted=False, actionLabel="不动")
+        if not out["freed"]:
+            self.log.info("解除熔断：当前没有处于熔断的模型"
+                          "（防砸价 / 让价额度用完 / 价格异常 不是熔断，下一轮会自己重判）")
         if out["freed"]:
             self.log.info(f"手动解除熔断：{out['freed']} 个模型"
                           f"（{'全部' if not models else '、'.join(out['models'][:5])}）")

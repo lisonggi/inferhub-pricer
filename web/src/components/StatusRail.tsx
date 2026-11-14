@@ -97,7 +97,8 @@ export function StatusRail(props: Props) {
   const sum = snap?.summary ?? status?.lastSummary ?? null
   const rows = snap?.rows ?? []
   const paused = rows.filter((r) => r.modelEnabled === false).length
-  const safety = rows.filter((r) => r.reasonKind === "safety").length
+  const halted = rows.filter((r) => r.halted).length
+  const dumping = rows.filter((r) => r.dumping).length
   const capped = rows.filter((r) => r.capped).length
   const darkNow = resolveTheme(theme) === "dark"
 
@@ -171,7 +172,22 @@ export function StatusRail(props: Props) {
             tone={(sum?.mismatch ?? 0) > 0 ? "down" : "up"}
             title={`回读校验通过 ${sum?.verified ?? 0} 个${sum?.mismatch ? `，不一致 ${sum.mismatch} 个` : ""}`}
           />
-          {safety > 0 && <Counter label="熔断" value={safety} tone="down" title="系统自己熔断了（连续让价 / 让价额度用完 / 价格异常），可手动解除" />}
+          {halted > 0 && (
+            <Counter
+              label="熔断"
+              value={halted}
+              tone="down"
+              title="系统自己熔断了（连续同向改价触发，默认 30 分钟）：可以手动解除，或等它自己到点"
+            />
+          )}
+          {dumping > 0 && (
+            <Counter
+              label="防砸价"
+              value={dumping}
+              tone="down"
+              title="有人挂出离谱低价（低于恶意砸价线），这些模型我不跟 —— 不是熔断，下一轮会自己重判"
+            />
+          )}
           {capped > 0 && <Counter label="封顶" value={capped} tone="plain" title="折扣已经到自己的最高折扣，不能再更便宜" />}
           {paused > 0 && <Counter label="停售" value={paused} tone="plain" />}
           {!!status?.failStreak && (

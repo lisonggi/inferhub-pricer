@@ -60,6 +60,9 @@
     "note",
     "capped",
     "dataAt",
+    "halted",
+    "dumping",
+    "actionLabel",
     "modelEnabled",
     "pauseUntil",
     "pauseRefPct",
@@ -365,6 +368,21 @@
       "from": "data_at",
       "round": 3,
       "note": "这一行的决策是拿什么时刻从平台读到的数据算的（epoch 秒）。决策永远用当轮现读的价与撮合簿；这个数只是让你知道它有多新"
+    },
+    "halted": {
+      "from": "halted",
+      "round": null,
+      "note": "现在在不在熔断期里（连续同向改价触发，默认 30 分钟，可手动解除）。只有它为真时「解除熔断」才有东西可解"
+    },
+    "dumping": {
+      "from": "dumping",
+      "round": null,
+      "note": "有人砸价、我不跟 —— 不是熔断，下一轮会重新判，没有需要解除的东西"
+    },
+    "actionLabel": {
+      "from": "action_label",
+      "round": null,
+      "note": "「动作」列那一格短词：改价 / 熔断 / 防砸价 / 额度用完 / 价格异常 / 数据过期 / 封顶 / 停售 / 不动"
     },
     "modelEnabled": {
       "from": "model_enabled",

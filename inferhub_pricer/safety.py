@@ -30,7 +30,11 @@ MAX_CUT_TICKS_PER_MODEL_DAY = 30     # 单个模型一天累计最多让 30 格�
 MAX_CUT_TICKS_TOTAL_DAY = 200        # 全部模型一天累计最多让 200 格（= 20pp）
 MAX_DIRECTION_STREAK = 12            # 连续同向变动这么多轮 -> 熔断等人工确认
 HALT_SECONDS = 30 * 60               # 熔断持续多久
-MAX_BELOW_FLOOR = 0.10               # 永远不许比市场最低价再便宜超过 10%（真砸价的形态）
+# 「目标价离谱」的判据（真砸价 / 算错了）。**必须用 pp 比，不能按"价格便宜百分之几"算**：
+# 折扣 98% 时价格只剩官方价的 2%，这时便宜 0.2pp 就已经是"价格便宜 10%"了 ——
+# 拿百分比当阈值会把每一次合法的一格让价都判成"算错了"（线上曾因此卡死 14/19 个模型）。
+MAX_BELOW_FLOOR_PP = 3.0             # 比市场最低价那一档再便宜超过这么多 pp -> 一定是算错了
+MAX_BELOW_FLOOR_RATIO = 0.5          # 目标价不到最低价的一半 -> 价格量级/字段混了
 
 
 def screen(decision, state: dict, now: Optional[float] = None):
@@ -44,10 +48,20 @@ def screen(decision, state: dict, now: Optional[float] = None):
     # 而不是合法的"从很贵跟到市场最低价"（那可能一次跨 20pp，但它是对的）。
     floor = decision.floor
     target_price = decision.target_price
-    if floor and target_price and float(target_price) < float(floor) * (1 - MAX_BELOW_FLOOR):
-        return _hold(decision, Reason.HOLD_ABSURD,
-                     f"算出来的价 ${target_price:.4f} 比市场最低价 ${floor:.4f} 还低 "
-                     f"{MAX_BELOW_FLOOR * 100:.0f}% 以上，判断是算错了，已拒绝"), "below_floor"
+    if floor and target_price:
+        floor_pct = pct_of(decision.official, float(floor)) if decision.official else None
+        target_pct = decision.target_pct_off
+        too_deep = (floor_pct is not None and target_pct is not None
+                    and float(target_pct) - float(floor_pct) > MAX_BELOW_FLOOR_PP)
+        too_cheap = float(target_price) < float(floor) * MAX_BELOW_FLOOR_RATIO
+        if too_deep or too_cheap:
+            tp = "—" if target_pct is None else f"{float(target_pct):.1f}"
+            fp = "—" if floor_pct is None else f"{float(floor_pct):.1f}"
+            return _hold(decision, Reason.HOLD_ABSURD,
+                         f"目标价 ${float(target_price):.4f}（折扣 {tp}%）比市场最低价 "
+                         f"${float(floor):.4f}（折扣 {fp}%）便宜太多：比最低价还低 "
+                         f"{MAX_BELOW_FLOOR_PP:.1f}pp 以上、或者不到它的一半 —— "
+                         f"只有算错了才会这样，已拒绝"), "below_floor"
 
     store = state.setdefault("safety", {})
     day = _today(now)
@@ -119,6 +133,19 @@ def screen(decision, state: dict, now: Optional[float] = None):
                      f"这个模型连着 {MAX_DIRECTION_STREAK} 轮往便宜里调，系统自己熔断 "
                      f"{HALT_SECONDS // 60} 分钟（可以一键解除）"), "streak"
     return decision, ""
+
+
+def halted_until(state: dict, model: str, now: Optional[float] = None) -> Optional[float]:
+    """这个模型现在在熔断期里吗（返回解除时刻；不在就是 None）。
+
+    「熔断」是一个**持续状态**：连续同向改价太多轮触发，按模型记，默认 30 分钟，可以手动解除。
+    它和「这一轮被拒绝」不是一回事 —— 防砸价 / 让价额度用完 / 价格异常都是当轮重新判的，
+    没有需要"解除"的东西（所以界面上那个「解除熔断」按钮只对这个状态有效）。
+    """
+    store = (state or {}).get("safety") or {}
+    until = float(((store.get("halted") or {}).get(model)) or 0.0)
+    now = now if now is not None else time.time()
+    return until if until > now else None
 
 
 def clear(state: dict, models=None, now: Optional[float] = None) -> dict:

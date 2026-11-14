@@ -501,8 +501,12 @@ export default function App() {
       try {
         const out = await api.clearHalt(models)
         toast.success(
-          out.freed ? `已解除 ${out.freed} 个模型的熔断` : "没有需要解除的熔断",
-          { description: out.freed ? "下一轮就会自动恢复改价" : undefined }
+          out.freed ? `已解除 ${out.freed} 个模型的熔断` : "当前没有处于熔断的模型",
+          {
+            description: out.freed
+              ? "下一轮就会自动恢复改价"
+              : "防砸价 / 让价额度用完 / 价格异常 都不是熔断：它们是这一轮被拒绝，下一轮会自己重判",
+          }
         )
       } catch (e) {
         toast.error("解除失败", { description: (e as Error).message })

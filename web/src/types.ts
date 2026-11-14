@@ -142,6 +142,12 @@ export interface Row {
   reasonText: string
   /** 这一行的决策是拿什么时刻读到的数据算的（epoch 秒）—— 决策永远用当轮现读的数据 */
   dataAt: number | null
+  /** 现在在不在熔断期里（只有它为真，「解除熔断」才有东西可解） */
+  halted: boolean
+  /** 有人砸价、我不跟（不是熔断，解除也没用） */
+  dumping: boolean
+  /** 「动作」列那一格短词：改价 / 熔断 / 防砸价 / 额度用完 / 价格异常 / 数据过期 / 封顶 / 停售 / 不动 */
+  actionLabel: string
   capped: boolean
   /** 这个模型我现在有没有在卖（停售 = false） */
   modelEnabled: boolean
