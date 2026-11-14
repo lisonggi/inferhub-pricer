@@ -420,11 +420,13 @@ class Engine:
         rev = store.strategy_rev()
         seen = store.strategy_seen()
         label = control.STRATEGY_LABEL.get(mode, mode)
-        if seen is None:
-            store.put_strategy_seen(rev, mode)      # 老状态第一次看到：不作废任何东西
+        if seen is not None and int(seen.get("rev") or 0) == rev \
+                and str(seen.get("value") or "") == mode:
             return
-        if int(seen.get("rev") or 0) == rev and str(seen.get("value") or "") == mode:
-            return
+        # seen is None = 老状态（第一次跑这个版本）或者全新的 state。
+        # 老版本留下的待办正是最该作废的东西：4.6.0 之前那条不销账的 revert_to
+        # 会一路压住档位（档位是抢单、界面永远"先不再抬"）。第一次看到就当刚换过档位
+        # 处理一遍；真没有待办时这一遍什么都不会发生。
         cleared = 0
         for model, raw in store.estimates().items():
             est = estimate.ModelEstimate.from_state(model, raw)
@@ -433,7 +435,11 @@ class Engine:
                 cleared += 1
         locks = store.drop_all_manual()
         store.put_strategy_seen(rev, mode)
-        self.log.info(f"卖法切到「{label}」：作废 {cleared} 个模型的旧待办"
+        if seen is None and not cleared and not locks:
+            self.log.info(f"卖法「{label}」：第一次识别，没有需要作废的旧待办")
+            return
+        verb = "卖法切到" if seen is not None else "首次识别卖法"
+        self.log.info(f"{verb}「{label}」：作废 {cleared} 个模型的旧待办"
                       f"（试价 / 回撤 / 恢复 / 冷却）"
                       f"{f'，解锁 {locks} 个手动价' if locks else ''}，这一轮按新档位重新对齐")
 

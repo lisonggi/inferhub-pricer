@@ -72,6 +72,11 @@ def run(hub, state, **kw):
     return ih.Engine(hub, cfg(**kw), state, LOG).run(live=True)
 
 
+def mark_steady(state) -> None:
+    """告诉引擎"上一轮就是稳价"：否则第一轮会被当成升级上来的那一次，先把旧待办清掉。"""
+    Store(state).put_strategy_seen(0, "steady")
+
+
 class TestTodosAreConsumed(unittest.TestCase):
     """一次性待办（回撤 / 恢复 / 撤回抬价）做到就销账 —— 不许压住档位。"""
 
@@ -85,6 +90,7 @@ class TestTodosAreConsumed(unittest.TestCase):
         结果：抢单档永远不生效，界面写着"价格合适，不用动"。
         """
         state = {"estimate": {"cc/m1": {"revert_to": 80.0, "raise_ban_until": 1e12}}}
+        mark_steady(state)                  # 上一轮就是稳价：这一轮才算"待办已经做到了"
         hub = hub_for(rows=[row(pct=80.0)])
         r = run(hub, state, strategy="fast").rows[0]
         self.assertEqual(r.reason, "undercut", "待办已经做到了，就该继续按档位走")
@@ -93,6 +99,7 @@ class TestTodosAreConsumed(unittest.TestCase):
 
     def test_revert_is_cleared_only_after_the_write(self):
         state = {"estimate": {"cc/m1": {"revert_to": 83.0}}}
+        mark_steady(state)
         hub = hub_for(rows=[row(pct=80.0)])
         r = run(hub, state).rows[0]
         self.assertEqual(r.reason, "revert_raise")
@@ -102,6 +109,7 @@ class TestTodosAreConsumed(unittest.TestCase):
     def test_failed_write_keeps_the_todo(self):
         """写失败 / 平台不认 -> 待办留着，下一轮重试（不能悄悄吃掉）。"""
         state = {"estimate": {"cc/m1": {"revert_to": 83.0}}}
+        mark_steady(state)
 
         def boom(slug, uuid, pct):
             raise RuntimeError("平台 500")
@@ -142,13 +150,16 @@ class TestGearSwitchResetsLearning(unittest.TestCase):
         Store(state).bump_strategy_rev()          # 再点一次「抢单」
         self.assertEqual(run(hub, state, strategy="fast").rows[0].reason, "undercut")
 
-    def test_old_state_without_a_mark_is_adopted_silently(self):
-        """升级后的第一轮：没有档位标记就不作废任何东西（别把学习状态一次清空）。"""
-        state = {"estimate": {"cc/m1": {"ban_until": 1e12}}}
+    def test_old_state_is_cleaned_once_on_upgrade(self):
+        """升级上来的第一轮：把旧版本留下的待办作废一次（这正是压住档位的那批东西）。"""
+        state = {"estimate": {"cc/m1": {"ban_until": 1e12, "revert_to": 80.0}}}
         hub = hub_for(rows=[row(pct=80.0)])
         r = run(hub, state, strategy="fast").rows[0]
-        self.assertEqual(r.action, "hold")
+        self.assertEqual(r.reason, "undercut")     # 旧冷却/待办不再挡路
         self.assertEqual(Store(state).strategy_seen()["value"], "fast")
+        est = state["estimate"]["cc/m1"]
+        self.assertEqual(est["ban_until"], 0.0)
+        self.assertIsNone(est["revert_to"])
 
 
 class TestManualLock(unittest.TestCase):
@@ -156,6 +167,7 @@ class TestManualLock(unittest.TestCase):
 
     def test_manual_price_is_not_overwritten(self):
         state = {}
+        mark_steady(state)
         Store(state).put_manual(ManualRecord("cc/m1", pct_off=90.0, since=time.time(),
                                              until=time.time() + MANUAL_LOCK_SECONDS))
         hub = hub_for(rows=[row(pct=90.0)], points=((1.0, 50),))
@@ -167,6 +179,7 @@ class TestManualLock(unittest.TestCase):
 
     def test_expired_lock_hands_control_back(self):
         state = {}
+        mark_steady(state)
         Store(state).put_manual(ManualRecord("cc/m1", pct_off=90.0, since=time.time() - 900,
                                              until=time.time() - 1))
         hub = hub_for(rows=[row(pct=90.0)], points=((2.0, 50),))
