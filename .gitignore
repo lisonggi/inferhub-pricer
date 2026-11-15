@@ -21,6 +21,10 @@ _*.txt
 _*.json
 pricer.tgz
 
+# 例外：deploy/ 是线上部署文件的备份，里面的文件名要和服务器一致（含下划线开头）
+!deploy/_*.sh
+!deploy/_*.py
+
 # ===== Python =====
 __pycache__/
 *.py[cod]

@@ -1,7 +1,54 @@
-# AGENTS.md —— 给「改这个仓库的人 / AI」的约定
+# AGENTS.md —— 给「改这个仓库的人 / AI」的约定 + 交接手册
 
-> 这份文件是**硬约定**。改代码前先读完，尤其是「铁律」和「提交流程」两节。
+> 这份文件是**硬约定**，也是**交接文档**（换机 / 重装系统 / 新会话都从这里开始）。
+> 改代码前先读完，尤其是「铁律」和「提交流程」。
 > 与其相信直觉，不如相信这里记录的**实测结论**：这个平台的很多字段名是骗人的。
+
+---
+
+## 0. 交接：重装系统 / 换机之后怎么恢复（先读这一节）
+
+这个项目只有**三样东西**不能丢：
+
+| 东西 | 内容 | 丢了会怎样 |
+|---|---|---|
+| **GitHub 仓库**（private） | `git@github.com:lisonggi/inferhub-pricer.git`，`main`，最新 tag 见 `CHANGELOG.md` 顶部 | 代码全丢（本机唯一副本） |
+| **服务器** | `root@<服务器 IP>`（本机 ssh 别名 `srv`），`/opt/inferhub-pricer` | 线上停摆（但容器 `restart=unless-stopped`，服务器自己重启会回来） |
+| **两把钥匙** | ① SSH 私钥 `~/.ssh/id_rsa` ② 平台 API key（在服务器 `/data/config.json`） | 进不去服务器 / 引擎改不了价 |
+
+**线上不需要重装**：配置与状态都在服务器的 `/opt/inferhub-pricer/data`（见 §10）。
+重装本机只是恢复「改代码 + 发版」的能力。
+
+### 恢复步骤（约 15 分钟）
+
+```powershell
+# 1) 装：Python >=3.10、Node >=20、Git、OpenCode
+python --version; node --version; git --version
+
+# 2) 造 SSH key，公钥加两处：GitHub → Settings → SSH and GPG keys；服务器的 /root/.ssh/authorized_keys
+ssh-keygen -t ed25519 -C "song"
+ssh srv         # 进不去就看下面的"进不去服务器"兜底
+
+# 3) 在 ~/.ssh/config 里加 §10.1 那段（Host srv），否则 ssh srv 不认
+
+# 4) 克隆 + 构建 + 自检
+git clone git@github.com:lisonggi/inferhub-pricer.git
+cd inferhub-pricer/web; npm ci; npm run build; cd ..
+python -m unittest discover -s tests -t .     # 必须全绿（479 条）
+python -m inferhub_pricer.cli --selftest      # 必须"全部通过"
+```
+
+**本机还要重建的东西（脚本已经备份在 `deploy/local/`，见那里的 README）**：
+
+- `~/.config/opencode/bin/cmdwrap.ps1` —— 本机铁律「**所有命令一律走 cmdwrap**」用的包装器。
+  仓库里有一份拷贝：`deploy/local/cmdwrap.ps1`，拷回那个路径即可。
+  **不恢复它，长命令会把 AI 会话卡死**（输出完但管道不 EOF）；全局规则那段文字也照 README 抄回去。
+- 想在本机跑一份自己的控制台：`cp config.example.json config.json`，填 API key，
+  `python -m inferhub_pricer.webapp --port 8787`（**默认演练模式**，不会动真价）。
+
+**进不去服务器时的兜底**：用 VPS 服务商的网页控制台 / VNC 登进去，
+把新公钥追加到 `/root/.ssh/authorized_keys`；旧机器上的私钥随重装一起没了，这是唯一入口。
+控制台密码和 API key 都是**可重置**的，不用找回（见 §10.4）。
 
 ---
 
@@ -17,6 +64,9 @@ InferHub（inferhub.dev）的**自动比价 / 调价系统**：
 挂单价 = 官方价 × (1 − pctOff / 100)          # pctOff 越大 = 越便宜
 pctOff ∈ [50.0, 99.9]，步进 0.1（平台最小格）
 ```
+
+当前线上（2026-11-15）：**v4.6.1**，19 个模型，卖法=抢单，实盘，自动跑（5 分钟一轮）。
+细节见 §11。
 
 ---
 
@@ -90,7 +140,8 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 
 **一次性待办必须销账。** 做到销账，没做到（价已经在目标上）也销账 ——
 不销账的后果是它一轮一轮压住档位（线上真的卡死过 8 行：档位是抢单，界面永远"先不再抬"）。
-**换档位 = 一条新指令**：旧档位的试价窗 / 待办 / 冷却 / 手动锁一律作废。
+**换档位 = 一条新指令**：旧档位的试价窗 / 待办 / 冷却 / 手动锁一律作废
+（升级上来的第一轮也作废一次）。
 
 **为什么"降价"要穿过整条链、涨价却默认放行**：边际成本≈0，降价只有在产能闲置时才有
 意义；而体量不对称（用户实测：我 71 家 vs 对手 4 家）时，每让 0.1pp 我损失 71 份利润率、
@@ -99,16 +150,14 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 
 **绝不领跌（这条最贵）。** 实测：我一压价，同价档里上千个对手（很多是跟价机器人）
 一分钟内就同步跟下来 —— 订单没多一笔，毛利永久少 0.1pp，而且每轮往下滑，最后触发停手。
-所以定价只有三种合法动作：①比主力价贵 -> 跟到主力价就停（跟，不破）；
-②和主力价同价 -> 守价不动；③比主力价便宜 -> 抬到主力价下面。
-唯一例外：**市场这一窗口有成交、而我一笔都没有**（真的卖不动）时，允许往下一格试一次，
-并且必须带观察窗。别再加"同价也压一格"这种规则。
+所以便宜多少**只由档位决定**（稳价跟到主力价就停，抢单/压价/清仓才真的比主力便宜），
+而且每次让价都带观察窗。别再加"同价也压一格""卖不动就自动试一格"这种规则。
 
 试完要有闭环，两步缺一不可：
 
 1. **抢单无效 + 对手还在跟 -> 恢复到合理价格**（`est.recover_to` / `RECOVER_PRICE`）。
-   合理价格 = 价格战之前我们真能卖动的那个折扣（`est.anchor_pct`，只在试成功时更新）。
-   只回撤一格等于永远卡在被对手打下来的价位上，所以是"恢复到 anchor"，不是"退一格"。
+   合理价格 = 价格战之前我们真能卖动的那个折扣（`est.sellable_pct`，只在试成功时更新）。
+   只回撤一格等于永远卡在被对手打下来的价位上，所以是"恢复到合理价"，不是"退一格"。
 2. **恢复无效（对手没跟着涨上来、他们比我便宜）-> 同步到对手价格**
    （`est.revert_to` = 市场主力价的折扣 / `REVERT_RAISE`）。
    抬上去卖不动就别赖在上面，跟到市场价；同时 `raise_ban_until` 冷却，避免来回抬。
@@ -156,9 +205,10 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 ### 2.4 凭据与数据
 
 - `config.json`（含真实 API key）、`state.json`、`*.log.jsonl` **绝不入库**（见 `.gitignore`）
-- 一次性的探测/调试脚本**用完就删**，不要 `git add`
+- 一次性的探测/调试脚本**用完就删**，不要 `git add`（`.gitignore` 已挡 `_*.py` / `_*.sh` / `_*.txt`）
 - 日志/接口返回里**不要**打印 key、email、cookie
 - 控制台默认只绑 `127.0.0.1`；绑非本机地址时强制 token
+- 这个仓库是 **private**。要转 public 之前先换掉控制台密码、废掉 API key（见 §10.4）
 
 ### 2.5 不写死判断
 
@@ -187,6 +237,7 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 | `inferhub_pricer/webapp.py` | 控制台后端（`Console`、SSE、`/api/*`） | `--demo` 必须 `persist=False`，绝不碰真实 config/state |
 | `inferhub_pricer/log.py` | 结构化日志 + 轮转 + SSE sink | 接收器抛异常不能影响调价 |
 | `web/src/**` | 前端「出价台」（Vite + React + 少量 shadcn 原语） | 折扣为主、价格为辅；**颜色/字号/间距只用 `index.css` 里的 token**；`types.ts` 的 `Row` 由 `tests/test_rowview.py` 与字段表逐键对账；不许出现原因码字面量（`tests/test_reason_kind.py` 会扫） |
+| `deploy/**` | **服务器上那套部署文件的备份**（`Dockerfile.deploy` / `_deploy.sh` / `docker-compose.yml` / 网关 nginx conf），以及本机 `cmdwrap.ps1`（`deploy/local/`） | 只读备份，线上/本机那份才是权威；见 §10.5 |
 | `tests/**` | 单元 + 契约测试（`FakeHub` / `SimPlatform`） | 新增行为必须带测试 |
 
 ---
@@ -198,24 +249,25 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 python -m unittest discover -s tests -t .        # 必须全绿
 python -m inferhub_pricer.cli --selftest         # 必须"全部通过"
 
-# 2) 动了前端就重新构建（wheel 会把 web/dist 打进去）
+# 2) 动了前端就重新构建（部署时容器里也会 build，但本地要能跑）
 cd web; npm run build; cd ..
 
-# 3) 起服务实盘/演练验证一轮，确认真实数据下的行为
-python -m inferhub_pricer.webapp --port 8787     # 打开 http://127.0.0.1:8787
-
-# 4) 升版本（两处都要）
+# 3) 升版本（两处都要）
 #    inferhub_pricer/__about__.py  +  CHANGELOG.md 顶部加一节（写清"为什么"）
-# 5) 提交 + 打 tag（tag 会触发 GitHub Actions 自动发布 wheel/zip/镜像）
+
+# 4) 提交（消息用文件，不要把消息文件 add 进仓库）
+#    把提交信息写进 %TEMP%\ih_msg.txt（UTF-8），然后：
 git add -A
-git -c core.safecrlf=false commit -q -F "$env:TEMP\ih_msg.txt"
-git tag -a v2.4.0 -m "v2.4.0 - 一句话"
+git -c core.safecrlf=false commit -F "$env:TEMP\ih_msg.txt"
+
+# 5) 打 tag + 推送（tag 会触发 GitHub Actions 发布 wheel/zip/镜像）
+git tag -a v4.6.1 -m "一句话"
 $env:GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
-git push origin main; git push origin v2.4.0
+git push origin main; git push origin v4.6.1
 ```
 
-> 提交信息用 `git commit -F 文件`（消息放 `%TEMP%`），**不要把消息文件 `git add` 进仓库**。
 > 推送走 SSH（443 被拦，22 可用）：`git@github.com:lisonggi/inferhub-pricer.git`。
+> 发到线上见 §10.2（`git archive` → `scp` → `ssh srv "sh _deploy.sh"`）。
 
 ### 提交信息格式
 
@@ -238,6 +290,9 @@ git push origin main; git push origin v2.4.0
 3. 删参数：从 `SPECS` 删掉即可，老 `config.json` 里的键由 `prune()` 自动丢弃并记日志
 4. 老配置缺新键由 `fill_defaults()` 补默认值（CLI 与 Console 都会走）
 5. 参数是用户的钱包：**默认值必须保守**（默认 `dry_run=true`）
+6. 核心参数只该跟"钱"有关，`tests/test_params.py` 钉着上限（现在 7 个：dry_run /
+   auto_run / interval_seconds / strategy / max_pct_off / min_price_pct_of_official /
+   suspicious_price_pct_of_official）
 
 ---
 
@@ -246,8 +301,14 @@ git push origin main; git push origin v2.4.0
 - 全部离线：`tests/fake_platform.py` 的 `FakeHub`（静态/可注入失败）与 `SimPlatform`（会响应改价）
 - `FakeHub` 必须实现：`market / catalog / pool / upstream_asks / set_ask / ledger / providers / provider_asks`
 - 涉及"改价后行为"的测试，`set_ask` 要**真的把新价写回去**（模拟平台），否则回读校验会判不一致
-- 关键不变量：`0.1` 网格、不越 `max_pct_off` / 绝对底价、单轮限幅、冷却、**决策不漏发**
-- 改定价判定必看 `tests/test_control.py` / `tests/test_sensing.py` / `tests/test_estimate.py`；改流程必看 `tests/test_engine.py`；改接口必看 `tests/test_server.py`
+  （回读不一致会作废试价窗并清冷却 —— 那是另一条路径，别混着测）
+- 关键不变量：`0.1` 网格、不越 `max_pct_off` / 绝对底价、冷却、**决策不漏发**、
+  **待办必须销账**、**换档位作废旧待办**
+- 改定价判定必看 `tests/test_control.py` / `tests/test_sensing.py` / `tests/test_estimate.py`；
+  改状态交互必看 `tests/test_state_machine.py`；改流程必看 `tests/test_engine.py`；
+  改接口必看 `tests/test_server.py`
+- 契约类：`tests/test_rowview.py`（字段表 ↔ `types.ts` ↔ golden）、`tests/test_terms.py`（一个词一个意思）、
+  `tests/test_reason_kind.py`（原因码必须分类 + 前端不许写原因码字面量）
 
 ---
 
@@ -255,7 +316,13 @@ git push origin main; git push origin v2.4.0
 
 - `curl` 是 `Invoke-WebRequest` 的别名 → 用 `curl.exe`
 - `Set-Content -Encoding UTF8` 会带 BOM → 用 `python -c` 或 `[IO.File]::WriteAllText`
-- 多行 `python -c` + 中文引号极易被扫描器破坏 → 写成临时 `.py` 文件执行后删除
+- **所有命令走 cmdwrap**（本机铁律，见 §0）。cmdwrap 的 `-Command` 用**外层双引号**，
+  里面不要出现 `$` 和双引号：
+  - 需要字面 `$` → 写 `\$`；需要双引号 → 改用单引号或重构命令
+  - 多行 `python -c` + 中文引号**必炸**（扫描器会拆词）→ 用 `write` 工具写临时 `.py`，跑完删掉
+  - `git commit -m "docs: 中文"` 会被当成路径 → **消息一律用 `git commit -F 文件`**
+  - `chcp 65001` / `$env:PYTHONIOENCODING` 在 `-Command` 里会被 PowerShell 展开 → 别用；
+    要读中文报告就让脚本自己写 UTF-8 文件，再用读文件工具看
 - `SO_REUSEADDR` 会让多个实例同时绑 8787 → 排查"读到旧代码"先查
   `Get-CimInstance Win32_Process -Filter "name='python.exe'" | ? { $_.CommandLine -like "*inferhub*" }`
 - 关停：`Get-NetTCPConnection -LocalPort 8787 -State Listen | % { Stop-Process -Id $_.OwningProcess -Force }`
@@ -271,6 +338,7 @@ git push origin main; git push origin v2.4.0
 - 账号被抽干时 `routable=0`、`drained=175`：此时**不下发**改价，但行要照常显示（否则界面空表像坏了）
 - `pricePointsIn` 是 `[[价位, 卖家数], …]`，**不能去重**；`asksIn` 老字段按每元素 1 家兼容
 - 平台抽成 20%；`defaultDiscountPct` 实测 100（= 白送），**绝不能**拿它当目标价
+- 停售/恢复用的 `uuid` 必须是 `upstreamCatalogModelId`（传 `upstreamModelId` → 422）
 
 ---
 
@@ -282,9 +350,161 @@ git push origin main; git push origin v2.4.0
 | 词 | 含义 |
 |---|---|
 | **pctOff** | 折扣百分比，唯一旋钮，0.1 步进 |
+| **档位 / 卖法** | 惜售 / 稳价 / 抢单 / 压价 / 清仓：决定挂价落在主力价的哪一格 |
+| **锚点** | 这个档位算出来的落点（折扣 %）；决策就是往它对不齐就抬/让 |
 | **撮合簿** | `/catalog` 的 `pricePointsIn`：价位 → 卖家数 |
 | **槽位（slot）** | 我在某模型某一档被平台记成几家 = 该模型的有效供给 |
 | **no-book** | 我比公开最低价还便宜、簿里却没有我这一档 = 平台没挂我的单 = 我有货 0 |
 | **park** | 没货时把价格停在"最低价下方一格"（保证只有我能占），让判定每轮都还有效 |
-| **probe_slot** | 还没校准槽位时主动下探一格量一次（代价 0.1pp / 一轮） |
+| **手动锁** | 手动改价后 15 分钟引擎不覆盖；换档位立刻解锁 |
+| **一次性待办 / 销账** | 学习层留下的"该回撤/该恢复/该撤回"，只生效一次，做到就销账 |
+| **状态词** | 已对齐 / 试价中 / 手动锁 / 观察中 / 没货 / 冷却 / 熔断 / 停售 …（`control.STATE_LABEL`） |
 | **名义值 / upstream 口径** | 不能用来自证的数（`enabledProviderCount` 之类），只在展示时标注 |
+
+---
+
+## 10. 线上：拓扑、部署、回滚、凭据
+
+### 10.1 拓扑与路径
+
+```
+https://ihub.iioooo.cn     ← 公网，HTTP Basic Auth
+  └─ gateway-nginx 容器（443；conf: /etc/nginx/conf.d/30-ihub.conf；
+     证书 /etc/nginx/certs/；密码文件 /etc/nginx/conf.d/htpasswd）
+      └─ proxy_pass 127.0.0.1:8787
+          └─ inferhub-pricer 容器（network_mode: host）
+```
+
+| 东西 | 位置 |
+|---|---|
+| 编排 | `/opt/inferhub-pricer/docker-compose.yml`（`restart: unless-stopped`、`network_mode: host`、卷 `./data:/data`） |
+| 部署脚本 | `/opt/inferhub-pricer/_deploy.sh` |
+| 部署用 Dockerfile | `/opt/inferhub-pricer/Dockerfile.deploy`（**不在仓库里**，见 §10.5） |
+| 配置 / 状态 / 日志 | `/opt/inferhub-pricer/data/` → 容器内 `/data/`（`config.json` / `state.json` / `pricing.log.jsonl`） |
+| 数据备份 | `/opt/inferhub-pricer/data.bak.<时间戳>`（每次部署自动一份，**已经有 40+ 份，定期清最老的**） |
+| 镜像 | `inferhub-pricer:latest`（上一版留 `inferhub-pricer:prev`） |
+| 容器环境 | `TZ=Asia/Shanghai`、`INFERHUB_DATA_DIR=/data`、`INFERHUB_WEB_DIST=/app/web/dist` |
+| 健康检查 | 容器自带 `GET /api/health`（30s 一次，`docker ps` 里看 `(healthy)`） |
+
+**本机 `~/.ssh/config`**（重装后要重建，否则 `ssh srv` 不认）：
+
+```
+Host srv
+    HostName <服务器 IP>
+    Port 22
+    User root
+    IdentityFile ~/.ssh/id_rsa
+    IdentitiesOnly yes
+    ServerAliveInterval 30
+    ServerAliveCountMax 3
+    StrictHostKeyChecking accept-new
+```
+
+同机还有几个**与本项目无关**的容器（newapi-proxy / wbrc-console / workbuddy2api / nimbus），
+别动它们。
+
+### 10.2 发到线上（三步）
+
+```powershell
+git archive --format=tar.gz --prefix=pricer/ -o pricer.tgz HEAD
+scp -o ConnectTimeout=20 pricer.tgz srv:/tmp/pricer.tgz
+ssh srv "sh /opt/inferhub-pricer/_deploy.sh"
+```
+
+`_deploy.sh` 做的四件事：备份 `data` → `docker tag` 上一版为 `prev` → 解包
+（`--exclude=data --exclude=Dockerfile.deploy`，不覆盖线上数据和线上 Dockerfile）→
+`docker compose build && up -d` → 等 10 秒打一次 `/api/status`。
+最后那行 `{"ok": true, "version": ...}` 就是验收依据。
+
+### 10.3 回滚
+
+```powershell
+# 只回滚代码（镜像）
+ssh srv "docker tag inferhub-pricer:prev inferhub-pricer:latest && cd /opt/inferhub-pricer && docker compose up -d"
+
+# 连数据一起回滚（谨慎：会丢掉这期间的学习状态与手动锁）
+ssh srv "ls -d /opt/inferhub-pricer/data.bak.* | tail -1"
+ssh srv "cp -a /opt/inferhub-pricer/data.bak.<时间戳>/. /opt/inferhub-pricer/data/ && docker restart inferhub-pricer"
+```
+
+### 10.4 凭据（**故意不写在这里**）
+
+| 凭据 | 在哪 | 丢了怎么办 |
+|---|---|---|
+| 平台 API key | 服务器 `/opt/inferhub-pricer/data/config.json`（本机 `config.json` 也有一份） | 去 inferhub.dev 后台**重新生成**一把，粘到控制台参数页（`api_key`），保存即生效（会 `verify_key`） |
+| 控制台 Basic Auth | 服务器 `gateway-nginx` 容器内 `/etc/nginx/conf.d/htpasswd`（用户名 `<用户名>`） | **直接重置**（不需要找回旧密码）：`docker exec gateway-nginx htpasswd -b /etc/nginx/conf.d/htpasswd <用户名> '新密码'` 然后 `docker exec gateway-nginx nginx -s reload` |
+| SSH 私钥 | 本机 `~/.ssh/id_rsa` | 重新 `ssh-keygen`，公钥追加到服务器 `/root/.ssh/authorized_keys`（进不去就用服务商 VNC） |
+
+**为什么这里没有密码明文**：这个仓库虽然在 GitHub 上是 private，但凭据进了 Git 历史
+就等于永久泄露（转 public、加协作者、备份泄露都算）。上面三样**全是可重置的**，
+写清"怎么重置"比写"值是什么"更安全，也不会被重装弄丢。
+
+### 10.5 `deploy/` 是线上那套文件 + 本机 cmdwrap 的备份
+
+服务器上有四个文件**不在仓库的构建流程里**（历史原因：解包时会排除 `Dockerfile.deploy`）：
+`Dockerfile.deploy`、`_deploy.sh`、`docker-compose.yml`、网关的 `30-ihub.conf`。
+它们都拷了一份到 `deploy/`（只读备份，**线上那份才是权威**）；用法与重建步骤见 `deploy/README.md`。
+
+另外 `deploy/local/` 放着本机用的 `cmdwrap.ps1`（见 §0）—— 它不是项目代码，但重装后没有它
+AI 会话会被长命令卡死，所以一起备份。
+
+改了线上部署文件，记得同步回 `deploy/`，否则哪天服务器挂了要重搭会缺东西。
+
+### 10.6 排障速查
+
+```powershell
+ssh srv "docker ps"                                        # 看 (healthy)
+ssh srv "docker logs --tail 80 inferhub-pricer"            # 容器日志（= pricing.log.jsonl 的实时版）
+ssh srv "curl -s http://127.0.0.1:8787/api/status"         # 容器内部自检（绕过 nginx）
+ssh srv "curl -sI https://ihub.iioooo.cn"                  # 网关与证书
+ssh srv "df -h /"                                          # 磁盘（data.bak.* 攒多了会满）
+```
+
+- 容器 `unhealthy` → 先 `docker logs`；常见是配置写坏（`config.json` 不是合法 JSON）或端口被占
+- 网页打不开但容器健康 → 看 `gateway-nginx`（证书过期 / htpasswd 改坏）
+- 引擎"不动"先看界面上的**状态词**：`观察中`/`试价中`/`熔断`/`没货`/`停售` 各自都有明确原因
+  （对照 `docs/core-logic.md` 的状态表），不要先怀疑代码
+
+---
+
+## 11. 当前线上状态快照（2026-11-15，v4.6.1）
+
+> 权威值永远在服务器的 `data/config.json`；这里只是让你一眼知道"现在是什么姿势"。
+
+```
+strategy = fast                 # 卖法=抢单（比主力便宜一格）
+dry_run = false                 # 实盘
+auto_run = true                 # 自动跑
+interval_seconds = 300          # 5 分钟一轮
+max_pct_off = 99.0              # 最高折扣
+min_price_pct_of_official = 0.1 # 绝对底价（官方价的 0.1%）
+suspicious_price_pct_of_official = 0.05   # 恶意砸价线（很低 = 只挡真正的僵尸挂单）
+model_max_pct_off = {}          # 没有单模型覆盖
+cooldown_seconds_per_model = 0  # 不额外冷却（防抖靠"试价观察窗"）
+max_requests_per_minute = 25
+recheck_minutes = 30            # 每 30 分钟让平台重新探测账号
+verify_writes = true
+base_url = "https://inferhub.dev/api"
+transport = "auto"
+```
+
+19 行模型（14 个在比价 + 5 个手动停售的"一直停"）。典型状态分布：
+`改价 / 已对齐 / 试价中 / 观察中 / 防砸价 / 没货 / 停售`。
+
+---
+
+## 12. 常见任务速查
+
+| 想干什么 | 在哪做 |
+|---|---|
+| 换卖法（惜售/稳价/抢单/压价/清仓） | 状态条中间那排五键；**同一档再点一次 = 重新开始**（作废旧待办与冷却） |
+| 停售某个模型 / 一直停 | 行工具条「停售选中」或决策台「停售」（时长可选 1/3/5 分钟或一直停） |
+| 恢复竞价 | 行内「立即恢复」/「恢复选中」/「全部恢复」 |
+| 手动改某个模型的价 | 行右侧「手动改价」→ 15 分钟**手动锁**，到期自动回档位 |
+| 解除熔断 | 工具条「解除熔断 N」（**只对熔断有效**；防砸价/额度用完/价格异常当轮重判） |
+| 放宽某个模型的最高折扣 | 工具条「最高折扣」→ 设为选中；或「封顶的 N 个 → 放到 99.9%」 |
+| 重新量「我挂出了几家」 | 决策台「校准这一格」（临时抬 2pp，量完自动还原；期间接不到单但不亏钱） |
+| 只读看一遍（不改价、不写状态） | 状态条「刷新」 |
+| 真的跑一轮 | 状态条「跑一轮」（只在实盘模式出现） |
+| 命令行跑一轮 | `python -m inferhub_pricer.cli --once`（加 `--live` 才真下发） |
+| 命令行自检 | `python -m inferhub_pricer.cli --selftest` |
