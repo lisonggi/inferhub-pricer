@@ -385,7 +385,7 @@ class Store:
             if rec is None or rec.expired(now):
                 manual.pop(model, None)
                 removed += 1
-        # 老版本留下的供给实测记录：功能已经删掉，数据一并清掉（成交流水保留）
+        # 老版本留下的无关键：功能已经删掉，数据一并清掉（成交流水保留）
         supply = self.state.get(LEDGER_STATE_KEY)
         if isinstance(supply, dict):
             for name in DEAD_SUPPLY_KEYS:

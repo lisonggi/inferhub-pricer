@@ -65,42 +65,49 @@ InferHub（inferhub.dev）的**自动比价 / 调价系统**：
 pctOff ∈ [50.0, 99.9]，步进 0.1（平台最小格）
 ```
 
-当前线上（2026-11-22）：**v4.7.1**，19 个模型，卖法=抢单，实盘，自动跑（5 分钟一轮）。
+当前线上（2026-11-22）：**v5.0.0**，19 个模型，卖法=抢单，实盘，自动跑（5 分钟一轮）。
 细节见 §11。
 
 ---
 
 ## 2. 铁律（违反会亏钱或泄露凭据）
 
-### 2.1 供给侧：不测「我有几家」，只认实测的字段口径
+### 2.1 撮合簿里"我"的处理：只做一个减法，绝不参与定价
 
-**v4.7.0 起「我的有效挂出（k / 槽位）」整层删除了**（`measure_supply` / `slots` / `swap` /
-`calibrate` / `POST /api/calibrate` / 自动校准）。原因：定价意图已经由用户选的档位决定，
-"我几家"只影响"算市场主力价时要把自己从簿里剔掉多少"，而这件事有个不需要测量的上界。
+**"我有几个账号"不决定挂多少钱。** 决定挂多少钱的只有两样：用户选的档位 + 对手簿。
+但平台把**我的每个在架账号都算一个卖家**，所以算主力价之前必须把我从簿里扣掉 ——
+否则主力价就是我自己（→ 永远"已对齐"，或抢单档追着自己的影子一路下滑）。
 
 | 字段 / 接口 | 真相（实测） | 能不能用 |
 |---|---|---|
-| `enabledProviderCount` | **upstream 级**：21 个模型全返回同一个数，连图像模型都一样 | ❌ 不能当"这个模型有几个账号"，**也不能用来往阶梯里剔自己**（会剔光整档） |
-| `totalProviderCount` | 同上，upstream 级 | 仅展示 |
+| `enabledProviderCount` | **upstream 级**：25 个模型全返回同一个数，连图像模型都一样 | ❌ 不能当"这个模型有几个账号" |
+| `totalProviderCount` | 同上，upstream 级 | ❌ 同上 |
 | `/publisher/providers/{id}/asks` 的 `totalTokenRequests` | 账号**生命周期累计**值，卖过 ≠ 现在有额度 | ❌ 不能当有效供给 |
-| `usage-windows` 的 `windowKind` | `bonus1..bonus23 / monthly`，与模型无关 | ❌ 与模型无关 |
-| **`/publisher/pool` 的 `routable`** | 这个 upstream 现在**能接单**的账号数（upstream 级，但是实时的） | ✅ 当"我在某一档最多有几家"**上界** |
+| **`/publisher/pool` 的 `routable`** | 此刻能接单的我的账号数（实时） | ✅ **只用于一个减法**：把我从簿里扣掉 |
 | `/catalog` 的 `pricePointsIn` | `[[价位, 卖家数]]`，平台把**我的每个账号**也算一家 | ✅ 市场阶梯（不能去重） |
-| `/publisher/earnings/ledger` | 我自己的真实成交（带 `model` + `created_at`） | ✅ "我还卖得动"的证据（只用于展示） |
+| `/market` 的 `minAskIn` / `asks` 行的 `cheapestActivePct` | 全市场最便宜的挂单 —— 实测**就是我自己** | ❌ 自指，不能当参照 |
+| `asks` 行的 `avgPriceIn` | 跨 upstream 的成交均价（折算 pctOff 73~97） | ❌ 与同 upstream 的挂单簇差 5~20pp |
 
-**剔自己的规则（唯一实现：`sensing._remove_self`）**：
+**扣自己的规则（唯一实现：`market.minus_me`）**：
 
 ```
-removed = min(这一档家数, routable)     # 读得到 routable
-removed = min(这一档家数, 1)            # 读不到：最小假设，由「不领跌」兜底
+对手簿 = 簿 − k 家，k = pool.routable           # 本轮在架账号数
+        同时覆盖"上一次写入的价"（簿 40~60 秒才刷新，旧价那档里也全是我）
+        总额度跨价位共用（不然会多扣对手）
+读不到 k -> 只扣 1 家，由「不领跌」兜底
 ```
 
-有意选"多剔"：多剔最多把主力价往上移（→ 抬价，不亏钱）；少剔会把自己当成市场主力价
-（→ 永远已对齐，或抢单档追着自己的影子一路下滑）。
+实测校验（2026-11-22 03:50 UTC，`codebuddy-cn`）：`routable = 44`，而 20 多个模型里
+"我这一档"的家数正好是 44（`glm-5.3` 只有 1 个号在架所以是 1）→ 两个数是同一个东西，
+`min(这一档家数, routable)` 就是**精确的 k**，不是估计。
 
-实测校验（2026-11-21，`codebuddy-cn` routable=54，24 个模型全量）：
-新规则与旧的"实测 k"规则在 **21 个模型上参照价与锚点完全一致**；
-3 个差异全部是"我自己的低价被判成砸价"的修复（旧逻辑把我自己那一档当成了市场）。
+**三种扣法都试过，只有一种能用**（`tests/test_book.py` 钉着）：
+
+| 做法 | 结果 |
+|---|---|
+| 扣 `k` 家 | ✅ 五档一轮收敛 |
+| 扣 1 家（"我在簿里算一个卖家"） | ❌ 我当最便宜时主力价 = 我的价 → 永远不动 |
+| 整档删掉 | ❌ 与别人同价时整档消失 → 每轮 0.1pp 来回（85.3 ↔ 85.2） |
 
 `state["supply"]` 这个键名**保留**（成交流水住在这里，改名字会让水位归零重复计数），
 `Store.prune()` 会把老版本留下的 `slots/swap/zero/nobook` 一并清掉。
@@ -115,23 +122,25 @@ removed = min(这一档家数, 1)            # 读不到：最小假设，由「
 分层（v3 起，依赖只能向下，禁止跨层反向调用）：
 
 ```
-sensing   平台数据 -> ModelFacts      只读、只算事实（撮合簿已剔除我自己）
+sensing   平台数据 -> ModelFacts      只读、只算事实（扣掉我 + 剔恶意竞价后的对手簿）
 estimate  事实 -> 在线统计量          分桶 EWMA / Page-Hinkley（只解释行情，不决定价格）
-control   事实+估计 -> 结论           纯函数，七道门，先护栏后赚钱
+control   事实+估计 -> 结论           纯函数，六道门，先护栏后赚钱
 safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己的 bug 的最后一道闸）
 ```
 
-决策规则是一条**七道门**的链（**顺序不能改**，完整版 + 状态表见 `docs/core-logic.md`）：
+决策规则是一条**六道门**的链（**顺序不能改**，完整版 + 状态表见 `docs/core-logic.md`）：
 
 ```
 1  缺官方价   算不出折扣                                  -> skip
 2  没上架     ask=0（我没定价）                            -> skip，永不主动上架
-3  没对手     簿里剔掉我之后是空的                          -> 不动
-4  号池没货   routable<=0（动价也没人接单）                 -> 不动（额度问题，不是价格问题）
-5  防砸价     主力价 < 砸价线（只看有分量的那一档）        -> 不跟
-6  手动锁     用户 15 分钟内手动定过价                      -> 不动（你的价优先）
-7  档位锚点   对齐到「市场主力价 ± 档位偏移」               -> 改价 / 已对齐 / 不领跌
+3  整本簿砸价 对手簿空、且整本低于砸价线                    -> 不跟
+4  没对手     对手簿是空的                                 -> 不动
+5  手动锁     用户 15 分钟内手动定过价                      -> 不动（你的价优先）
+6  档位锚点   对齐到「市场主力价 ± 档位偏移」               -> 改价 / 已对齐 / 不领跌
 ```
+
+> v5 删掉了原来的第 4 道「我没额度（routable<=0）-> 不动」：账号有没有额度是平台侧的事，
+> 与"该挂多少钱"无关；额度回来时价格已经是对的。
 
 卖法五档（惜售 / 稳价 / 抢单 / 压价 / 清仓）是**唯一的定价意图来源**；
 其余全是护栏（最高折扣 / 绝对底价 / 防砸价 / 不领跌 / 熔断 / 冷却 / 数据新鲜度）。
@@ -215,19 +224,19 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 
 | 文件 | 职责 | 注意 |
 |---|---|---|
-| `docs/core-logic.md` | **决策链 + 状态机的唯一权威**：七道门、状态表、动作×状态矩阵、不变量、踩过的坑 | 改决策顺序/状态语义先改这里，再改代码 |
+| `docs/core-logic.md` | **决策链 + 状态机的唯一权威**：六道门、市场算法（扣自己/剔恶意）、状态表、矩阵、不变量、踩过的坑 | 改决策顺序/状态语义先改这里，再改代码 |
 | `inferhub_pricer/params.py` | **参数单一真源** `SPECS`、`prune()`、`fill_defaults()`、`schema()`、`validate_patch()` | 加/删参数只在这里改；前端参数面板由 `/api/schema` 驱动 |
-| `inferhub_pricer/control.py` | **决策链** `decide()`（七道门，含不领跌）、`Reason`（原因码＝状态词）、卖法五档 + `anchor_pct()`、`_suspicion()` | **不许有 IO**；加分支必须排在正确的门上；价格意图只能来自档位 |
+| `inferhub_pricer/control.py` | **决策链** `decide()`（六道门，含不领跌）、`Reason`（原因码＝状态词）、卖法五档 + `anchor_pct()` | **不许有 IO**；加分支必须排在正确的门上；价格意图只能来自档位 |
 | `inferhub_pricer/engine.py` | 一轮流程：采集 → 决策 → 下发 → 回读；换档位解锁手动价；数据新鲜度闸 | 状态只放 `state`，引擎本身无状态 |
 | `inferhub_pricer/api.py` | 管理 API 封装（限速/重试/传输回退） | 端点语义写在 docstring，别凭字段名猜 |
 | `inferhub_pricer/transport.py` | urllib/curl 双通道 + `RateLimiter` | `wait()` 自己阻塞等额度；**不许**用 `remaining()` 去砍本轮改价数量 |
-| `inferhub_pricer/ladder.py` | 撮合簿 `[(价位, 卖家数)]`、剔自己 | **不能去重**：最低价那档的家数才是"货多不多" |
+| `inferhub_pricer/ladder.py` | 撮合簿解析 `[(价位, 卖家数)]`（`build_ladder` 只是 `market.minus_me` 的包装） | **不能去重**：最低价那档的家数才是"货多不多" |
 | `inferhub_pricer/price.py` | pctOff ↔ 价格、0.1 格取整、`finalize_pct`（夹进区间 + 吸附） | 所有价格必须落回 0.1 网格 |
 | `inferhub_pricer/pause.py` | 停售：`PauseRecord`/`PauseStore`/`should_resume`/`status_text`/`row_fields` | **「回升一格就恢复」只此一份**；引擎与控制台都只调它 |
-| `inferhub_pricer/store.py` | **跨轮记忆的记录**：`ModelRecord`/`ManualRecord`/`RecheckRecord`/`Ledger` + `Store(state)` + `prune()`（顺手清老版本供给残留）+ 档位版本号 | 记录形状与过期规则只在这里；引擎里不许再 `setdefault(...)` 摸 state |
+| `inferhub_pricer/store.py` | **跨轮记忆的记录**：`ModelRecord`/`ManualRecord`/`RecheckRecord`/`Ledger` + `Store(state)` + `prune()`（顺手清老版本残留）+ 档位版本号 | 记录形状与过期规则只在这里；引擎里不许再 `setdefault(...)` 摸 state |
 | `inferhub_pricer/bounds.py` | **价格护栏唯一真源**：`bounds()` → `Bounds.lo/.hi` + `clamp`/`fits`/`explain` | 决策与手动改价共用；前端网格读 `/api/schema` 的 `grid` |
 | `inferhub_pricer/rowview.py` | **行契约单一真源**：`FIELDS` 字段表、`project()`、`patch()`、契约文件 | 加一列只改这张表；`tests/golden/row_contract.json` 与 `types.ts` 都被测试对账 |
-| `inferhub_pricer/market.py` | **市场价唯一算法**：`tick_of`/`collapse`/`view`，同价容差、零星档、主力价、砸价判定 | 撮合簿与公开挂单两条管线都走它；**不许**再各写一份 |
+| `inferhub_pricer/market.py` | **市场唯一算法**：`collapse`/`minus_me`（扣自己）/`legit`（剔恶意竞价）/`view`（最低价/主力价） | 撮合簿与公开挂单两条管线都走它；**不许**再各写一份 |
 | `inferhub_pricer/webapp.py` | 控制台后端（`Console`、SSE、`/api/*`） | `--demo` 必须 `persist=False`，绝不碰真实 config/state |
 | `inferhub_pricer/log.py` | 结构化日志 + 轮转 + SSE sink | 接收器抛异常不能影响调价 |
 | `web/src/**` | 前端「出价台」（Vite + React + 少量 shadcn 原语） | 折扣为主、价格为辅；**颜色/字号/间距只用 `index.css` 里的 token**；`types.ts` 的 `Row` 由 `tests/test_rowview.py` 与字段表逐键对账；不许出现原因码字面量（`tests/test_reason_kind.py` 会扫） |
@@ -328,9 +337,10 @@ git push origin main; git push origin v4.6.1
 
 - 公开撮合簿**每 40~60 秒**才刷新一次：改完价后 `/catalog` 可能还是旧价
   → 决策只认当轮读数；数据超过 60 秒宁可不动（`DECISION_FRESH_SECONDS`）
-- 平台把**我的每一个账号**都算成一个卖家：我得先把自己从簿里剔掉（`sensing._remove_self`），
-  否则市场主力价就是我自己
-- 账号被抽干时 `routable=0`、`drained` 很大：此时**不下发**改价，但行要照常显示（否则界面空表像坏了）
+- 平台把**我的每一个账号**都算成一个卖家：决策前先把自己从簿里扣掉（`market.minus_me`，
+  按 `pool.routable` 扣，含上次写入的价），否则市场主力价就是我自己
+- 账号被抽干时 `routable=0`：**照常定价、照常下发**（额度问题 ≠ 价格问题，v5 起不再阻断）；
+  它只影响「把我从撮合簿里扣掉几家」，行照常显示
 - `pricePointsIn` 是 `[[价位, 卖家数], …]`，**不能去重**；`asksIn` 老字段按每元素 1 家兼容
 - 平台抽成 20%；`defaultDiscountPct` 实测 100（= 白送），**绝不能**拿它当目标价
 - 停售/恢复用的 `uuid` 必须是 `upstreamCatalogModelId`（传 `upstreamModelId` → 422）
@@ -348,10 +358,10 @@ git push origin main; git push origin v4.6.1
 | **档位 / 卖法** | 惜售 / 稳价 / 抢单 / 压价 / 清仓：决定挂价落在主力价的哪一格 |
 | **锚点** | 这个档位算出来的落点（折扣 %）；决策就是往它对不齐就抬/让 |
 | **撮合簿** | `/catalog` 的 `pricePointsIn`：价位 → 卖家数（含我自己） |
-| **剔除自己** | 算主力价前把我自己从簿里扣掉：`min(这一档家数, routable)` |
+| **剔除自己** | 算主力价前把我从簿里扣掉：按**在架账号数**（`pool.routable`）扣，含上次写入的价 |
 | **不领跌** | 市场最低价就在我这个价上时不再往下让（`hold_leading`） |
 | **手动锁** | 手动改价后 15 分钟引擎不覆盖；换档位立刻解锁 |
-| **状态词** | 已对齐 / 手动锁 / 不领跌 / 冷却 / 熔断 / 停售 / 防砸价 / 号池没货 / 额度用完 / 未上架（`control.STATE_LABEL`） |
+| **状态词** | 已对齐 / 手动锁 / 不领跌 / 冷却 / 熔断 / 停售 / 防砸价 / 额度用完 / 未上架（`control.STATE_LABEL`） |
 | **名义值 / upstream 口径** | 不能用来自证的数（`enabledProviderCount` 之类），只在展示时标注 |
 
 ---
@@ -455,12 +465,12 @@ ssh srv "df -h /"                                          # 磁盘（data.bak.*
 
 - 容器 `unhealthy` → 先 `docker logs`；常见是配置写坏（`config.json` 不是合法 JSON）或端口被占
 - 网页打不开但容器健康 → 看 `gateway-nginx`（证书过期 / htpasswd 改坏）
-- 引擎"不动"先看界面上的**状态词**：`不领跌`/`手动锁`/`熔断`/`号池没货`/`防砸价`/`停售`
+- 引擎"不动"先看界面上的**状态词**：`不领跌`/`手动锁`/`熔断`/`防砸价`/`停售`/`封顶`
   各自都有明确原因（对照 `docs/core-logic.md` 的状态表），不要先怀疑代码
 
 ---
 
-## 11. 当前线上状态快照（2026-11-22，v4.7.1）
+## 11. 当前线上状态快照（2026-11-22，v5.0.0）
 
 > 权威值永远在服务器的 `data/config.json`；这里只是让你一眼知道"现在是什么姿势"。
 
@@ -482,7 +492,7 @@ transport = "auto"
 ```
 
 19 行模型（14 个在比价 + 5 个手动停售的"一直停"）。典型状态分布：
-`改价 / 已对齐 / 不领跌 / 防砸价 / 号池没货 / 停售`。
+`改价 / 已对齐 / 不领跌 / 防砸价 / 封顶 / 停售`。
 
 ---
 

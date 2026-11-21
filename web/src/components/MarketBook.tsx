@@ -17,7 +17,7 @@ interface Props {
   onRefresh: (force?: boolean) => void
 }
 
-type SortKey = "pct" | "model" | "supply" | "spread" | "rate" | "units"
+type SortKey = "pct" | "model" | "sellers" | "spread" | "rate" | "units"
 
 export function MarketBook({ market, loading, onRefresh }: Props) {
   const [q, setQ] = useState("")
@@ -34,7 +34,7 @@ export function MarketBook({ market, loading, onRefresh }: Props) {
     const key = {
       pct: (r: (typeof list)[number]) => -(r.floorPctOff ?? 0), // 折扣大的（便宜的）在前
       model: (r: (typeof list)[number]) => r.model,
-      supply: (r: (typeof list)[number]) => -r.supply,
+      sellers: (r: (typeof list)[number]) => -r.sellers,
       spread: (r: (typeof list)[number]) => -(r.spreadX ?? 0),
       rate: (r: (typeof list)[number]) => -(r.lastRate ?? 0),
       units: (r: (typeof list)[number]) => -r.floorUnits,
@@ -129,7 +129,7 @@ export function MarketBook({ market, loading, onRefresh }: Props) {
               {th("units", "家数")}
               <th scope="col" className="px-2 py-1.5 text-right font-normal text-muted-foreground">最低价</th>
               <th scope="col" className="px-2 py-1.5 text-right font-normal text-muted-foreground">次低</th>
-              {th("supply", "总供给")}
+              {th("sellers", "卖家数")}
               {th("spread", "价差")}
               {th("rate", "最近成交")}
               <th scope="col" className="px-2 py-1.5 text-right font-normal text-muted-foreground">标记</th>
@@ -148,7 +148,7 @@ export function MarketBook({ market, loading, onRefresh }: Props) {
                 <td className="num px-2 py-[6px] text-right text-muted-foreground">
                   {r.secondPctOff === null ? "—" : `${r.secondPctOff.toFixed(1)}%`}
                 </td>
-                <td className="num px-2 py-[6px] text-right">{r.supply}</td>
+                <td className="num px-2 py-[6px] text-right">{r.sellers}</td>
                 <td className="num px-2 py-[6px] text-right text-muted-foreground">
                   {r.spreadX === null ? "—" : `${r.spreadX}×`}
                 </td>

@@ -90,7 +90,11 @@ class TestHaltedIsARealState(unittest.TestCase):
 
 class TestDumpingIsNotAHalt(unittest.TestCase):
     def test_dumping_row_is_flagged_but_not_halted(self):
-        """有人挂出离谱低价（低于恶意砸价线）：这单不跟，但那不是熔断，解除也没用。"""
+        """有人挂出离谱低价（低于恶意砸价线）：这一档不跟，但那不是熔断，解除也没用。
+
+        底下还有正经市场（5.0 x 50 家）时，照常用它定价 —— 只把那档砸价挂单忽略掉，
+        并把这一行标成「有人砸价」（界面上的计数靠它）。
+        """
         rows = [row(pct=84.0)]                             # 我 1.6
         # 最低价 0.02 = 官方价的 0.2%，低于默认砸价线 0.5% -> 绝对线判砸价
         hub = hub_for(rows, points=((0.02, 10), (5.0, 50)))
@@ -99,8 +103,20 @@ class TestDumpingIsNotAHalt(unittest.TestCase):
         r = report.rows[0]
         self.assertTrue(r.dumping, "砸价没被标出来")
         self.assertFalse(r.halted, "砸价不是熔断")
-        self.assertEqual(r.row()["actionLabel"], "防砸价")
+        self.assertIn("砸价", r.note)
         self.assertEqual(safety.clear(state)["freed"], 0)
+
+    def test_dumping_only_book_is_not_followed(self):
+        """整本簿都低于砸价线 -> 不跟（这时才真的不动）。"""
+        rows = [row(pct=84.0)]
+        hub = hub_for(rows, points=((0.02, 10), (0.03, 5)))
+        state = {}
+        report = ih.Engine(hub, cfg(), state, LOG).run(live=True)
+        r = report.rows[0]
+        self.assertEqual(r.action, "hold")
+        self.assertEqual(r.action_label, "防砸价")
+        self.assertTrue(r.dumping)
+        self.assertFalse(r.halted)
 
 
 class TestShortLabels(unittest.TestCase):

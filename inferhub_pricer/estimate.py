@@ -4,7 +4,7 @@
 这一层只回答"我现在卖得怎么样"，**不决定价格**：
 
     1) 每个价位上我大概能卖多快？        -> buckets[pct].rate   （分桶 EWMA）
-    2) 我这个模型最近卖多快？            -> rate / share        （窗口均值 + 份额）
+    2) 我这个模型最近卖多快？            -> rate                （窗口均值）
     3) 市场是不是变了（旧数据还能信吗）  -> ph + shift_ts       （Page-Hinkley 变化点检测）
 
 为什么不做"降价有没有用 -> 该不该回撤"那套了：价格意图现在由用户选的档位决定
@@ -61,8 +61,6 @@ class ModelEstimate:
     buckets: Dict[str, dict] = field(default_factory=dict)
     rate: Optional[float] = None              # 我这个模型的整体成交速率（笔/分钟）
     rate_prev: Optional[float] = None         # 上一轮的速率（用于变化检测的指针）
-    share: Optional[float] = None             # 我的成交 / 市场成交（0~1）
-    util: Optional[float] = None              # 产能利用率（0~1，1 = 全卖光）
     cum: float = 0.0                          # 我累计成交笔数（单调递增）
     # Page-Hinkley 状态
     ph_mean: float = 0.0
@@ -141,7 +139,7 @@ def update(prev: Optional[ModelEstimate], facts, new_sales: int = 0,
         prev          上一轮这个模型的估计（None = 第一次见）
         facts         sensing.ModelFacts
         new_sales     距上一轮新增的成交笔数（由 engine 从我自己的成交流水算）
-        window_sales  最近窗口内我的成交笔数（算份额 + 算速率都用它）
+        window_sales  最近窗口内我的成交笔数（算速率用它）
         now           当前时间戳
         window        那个窗口有多长（秒）
 
@@ -175,16 +173,6 @@ def update(prev: Optional[ModelEstimate], facts, new_sales: int = 0,
     # ---- 2) 变化点检测：机制变了就把旧数据丢掉（不然后面全是错的）---------
     if est.rate is not None:
         _page_hinkley(est, est.rate, now)
-
-    # ---- 3) 份额与产能利用率 ---------------------------------------------
-    if facts.market_volume and facts.market_volume > 0:
-        mine = window_sales if window_sales is not None else facts.my_sales
-        est.share = _clamp(float(mine or 0) / float(facts.market_volume), 0.0, 1.0)
-    util_drained = facts.drained_ratio
-    util_quota = (None if facts.remaining_pct is None else 1.0 - facts.remaining_pct / 100.0)
-    est.util = max([x for x in (util_drained, util_quota) if x is not None], default=est.util)
-    if est.util is not None:
-        est.util = _clamp(est.util, 0.0, 1.0)
 
     return est
 

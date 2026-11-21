@@ -68,8 +68,8 @@ FIELDS: List[Field] = [
     F("floorPctOff", P("floor"), 2, "市场最低价对应的折扣 %"),
     F("second", "second", None, "次低档价格"),
     F("secondPctOff", P("second"), 2, "次低档对应的折扣 %"),
-    F("depth", "depth", None, "比我更便宜的档位数（已剔除我）"),
-    F("supply", "supply", None, "对手供给总数（全部档位）"),
+    F("depth", "depth", None, "比我更便宜的档位数（已扣掉我）"),
+    F("sellers", "sellers", None, "对手簿的卖家总数（已扣掉我、已剔恶意竞价）"),
     F("refPrice", "ref_price", None, "市场主力价（跳过零星小档）"),
     F("refPctOff", P("ref_price"), 2, "市场主力价的折扣 %——定价相对它来定"),
     F("refUnits", "ref_units", None, "主力价那一档有几家"),
@@ -78,22 +78,14 @@ FIELDS: List[Field] = [
     F("marketMinPctOff", P("market_min"), 2, "全市场最低成交价的折扣 %"),
     F("lastRate", "last_rate", None, "最近一笔成交价"),
     F("lastRatePctOff", P("last_rate"), 2, "最近一笔成交价的折扣 %"),
-    F("avgPriceIn", "avg_price_in", None, "市场平均成交价"),
     # -- 对手 --------------------------------------------------------------
-    F("tierUnits", "tier_units", None, "撮合簿里我这一档一共几家（含我）"),
-    F("rivalUnits", "rival_units", None, "最低价那一档的对手家数（已剔除我）"),
-    F("myModelEnabled", "my_model_enabled", None, "该模型上我启用的账号数（upstream 口径，仅供参考）"),
-    F("myUnitsTotal", "my_units_total", None, "该 upstream 下我的账号总数"),
-    F("routable", "routable", None, "该 upstream 当前能接单的账号数"),
+    F("floorUnits", "floor_units", None, "最低合法价那一档的家数（已扣掉我）"),
     F("lastSaleAgo", "last_sale_ago", None, "我这个模型上一次成交是多少秒前"),
     F("farmSales", "farm_sales", None, "这个模型最近窗口内我成交多少笔（不是所有模型合计）"),
     F("incomeTotal", "income_total", 6,
       "这个模型累计给我赚了多少 USD（自本机开始记录成交流水起；平台没有按模型的收入接口）"),
     # -- 在线估计 ----------------------------------------------------------
-    F("share", "share", 4, "我的成交占市场成交的比例"),
-    F("util", "util", 4, "产能利用率（1 = 全卖光）"),
     F("salesRate", "sales_rate", 3, "我这个模型的成交速率（笔/分钟）"),
-    F("capacityFull", "capacity_full", None, "产能是否吃满（有号抽干 / 额度见底）"),
     # -- 最高折扣 ----------------------------------------------------------
     F("maxPctOff", "max_pct_off", None, "这个模型当前生效的最高折扣"),
     F("maxPctOffSource", "max_pct_off_source", None, "最高折扣哪来的：model = 单模型 / global = 全局"),
@@ -122,7 +114,7 @@ FIELDS: List[Field] = [
       "「动作」列那一格短词：改价 / 熔断 / 防砸价 / 额度用完 / 价格异常 / 数据过期 / 封顶 / 停售 / 已对齐 / 手动锁 / 不领跌 / 不动"),
     F("stateLabel", lambda row: control.state_label(row.reason), None,
       "这一行现在处于什么状态（持续的）：已对齐 / 手动锁 / 不领跌 / 冷却 / "
-      "熔断 / 停售 / 防砸价 / 号池没货 / 额度用完 / 未上架 / 改价 —— 由原因码派生，别在前端再写一份"),
+      "熔断 / 停售 / 防砸价 / 额度用完 / 未上架 / 改价 —— 由原因码派生，别在前端再写一份"),
     F("manualUntil", "manual_until", 3,
       "手动价的锁定期到点时间（epoch 秒）：这段时间引擎不覆盖你亲手定的价；空 = 没锁"),
     # -- 停售 --------------------------------------------------------------

@@ -3,7 +3,7 @@
 
 这一层只做**读**和**算事实**，不做任何判断、不碰钱：
 
-    ModelFacts   一个模型此刻的全部事实（对手、市场、产能、我的成交）
+    ModelFacts   一个模型此刻的全部事实（对手、市场、我的成交）
     build()      平台行 -> ModelFacts
 
 为什么单独成层：之前的 engine.build_context 把"读事实"和"做判断"揉在一起，
@@ -15,19 +15,21 @@
 `pricePointsIn` 是「价位 -> 卖家数」，而平台**没有**任何按模型的账号数字段
 （`enabledProviderCount` 是 upstream 级的，21 个模型都返回同一个数）。
 
-不需要去测「我到底挂出了几家」：定价意图已经由用户选的档位决定，我几家只影响
-"算市场主力价时要把自己从簿里剔掉多少"。剔自己的规则见 `_remove_self`：
-用平台给的 `/publisher/pool.routable`（这个 upstream 现在能接单的账号数）当上界。
+但"我在这一档有几家"是可以**精确知道**的：`/publisher/pool` 的 `routable`
+就是此刻能接单的我的账号数，而撮合簿里我这个价位上的家数正好等于它（实测 44 = 44）。
+所以只要把它交给 `market.minus_me` 扣掉，剩下的就是纯对手簿 —— 主力价不再是我。
+
+**这个数只做减法**：不参与定价意图、不进 Facts、不进 row 契约、不出现在界面上。
 """
 from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import Optional, Sequence, Tuple
 
 from . import market as market_mod
-from .ladder import build_ladder, parse_price_points
-from .price import close_price, price_of
+from .ladder import parse_price_points
+from .price import price_of
 
 
 def f(value) -> Optional[float]:
@@ -50,38 +52,13 @@ def i(value) -> Optional[int]:
 
 def count_at(book, price) -> int:
     """撮合簿里某个价位有几家卖家（簿里没有这个价位 = 0 家）。"""
+    from .price import close_price
     if not price:
         return 0
     for p, c in book or ():
         if close_price(p, price):
             return int(c or 0)
     return 0
-
-
-def _remove_self(tier: int, routable: Optional[int]) -> int:
-    """这条价位上要剔掉几家「我自己」。
-
-    平台把**每一个账号**都算成一个卖家，所以我的 k 个账号会让我这一档多出 k 家。
-    我在这条价位上的家数 ≤ 这个 upstream 能接单的账号数（routable，平台给的）。
-
-        档里家数 >  routable  -> 剔掉 routable，剩下的必定是对手（这一档有别人）
-        档里家数 <= routable  -> 可能全是我，整档剔掉，去看真实的市场主力
-
-    两个方向都不是免费的，故意选「多剔」：
-
-    * 少剔（只剔 1 家）：我这 54 个号会把"我自己"变成市场主力价 -> 永远已对齐、
-      永远不动；更糟的是"抢单"档会一直追着自己的影子往下让（每轮 0.1pp 滑到底）。
-    * 多剔：最多是把"对手和我同价"的那几家也当成我 -> 主力价上移到真实市场 ->
-      按档位抬价。抬价不亏钱，而且成交掉了会由「不领跌」这条护栏挡住下一次让价。
-
-    读不到 routable 时只剔 1 家（最少假设），这时市场主力可能仍是自己 —— 由控制层
-    的「不领跌」护栏兜底（见 docs/core-logic.md）。
-    """
-    if tier <= 0:
-        return 0
-    if routable is None or int(routable) <= 0:
-        return min(int(tier), 1)
-    return min(int(tier), int(routable))
 
 
 # ---------------------------------------------------------------------------
@@ -92,58 +69,38 @@ class ModelFacts:
     """一个模型此刻的事实。控制层只读这个对象，不再碰原始 JSON。"""
     model: str
     official: float
-    # 我的价格
+    # 我的价格（一条报价管全部账号）
     my_pct: Optional[float] = None
     my_price: Optional[float] = None
     not_priced: bool = False
-    # 撮合簿（已剔除我自己）
-    tier_units: int = 0                    # 我这个价位一共几家（含我，展示用）
-    removed: int = 0                       # 从这一档剔掉了几家（我自己）
-    depth_below: int = 0                   # 比我更便宜的档位数（已剔除我）
-    floor: Optional[float] = None          # 最便宜的**对手**挂单价
-    ref_price: Optional[float] = None      # 市场主力价（跳过零星小档）
-    ref_units: int = 0                     # 主力那一档有几家
-    thin_units: int = 0                    # 比主力价更便宜、但只有零星几家的卖家数
-    second: Optional[float] = None         # 次低（对手）价
-    rival_units: int = 0                   # 最低价那一档的对手数
-    deeper_supply: int = 0                 # 全部档位的对手总数
-    market_min: Optional[float] = None
-    max_ask_price: Optional[float] = None
-    # 市场侧（平台给的）
-    market_volume: Optional[int] = None    # 该模型近期成交笔数
-    market_avg_price: Optional[float] = None
-    market_tokens_today: Optional[int] = None
+    # 对手簿（已扣掉我，已剔恶意竞价）
+    floor: Optional[float] = None          # 最低合法价
+    floor_units: int = 0                   # 最低价那一档几家
+    ref_price: Optional[float] = None       # 市场主力价（跳过零星小档）
+    ref_units: int = 0                      # 主力那一档有几家
+    thin_units: int = 0                     # 比主力价更便宜、但只有零星几家的卖家数
+    second: Optional[float] = None          # 次低（对手）价
+    sellers: int = 0                        # 剩下的卖家总数
+    depth_below: int = 0                    # 比我更便宜的档位数（已扣我）
+    market_flag: str = ""                   # "" / dump / outlier（恶意竞价判定）
+    market_note: str = ""                   # 判定说明（人话）
+    removed: int = 0                        # 从簿里扣掉了几家（我自己；只用于日志）
+    # 市场侧（平台给的公开数据，不参与定价）
+    market_min: Optional[float] = None      # 全市场最低成交价
+    max_ask_price: Optional[float] = None   # 平台允许的最贵挂单价
     # 我的成交
-    my_sales: int = 0                      # 最近窗口我成交了多少笔
+    my_sales: int = 0                       # 最近窗口我成交了多少笔
     last_sale_ago: Optional[int] = None
-    # 产能
-    routable: Optional[int] = None
-    drained_ratio: Optional[float] = None  # 被抽干的账号占比（1.0 = 全卖光）
-    remaining_pct: Optional[float] = None  # 额度平均剩余 %
     # 手动锁（用户在界面上亲手定的价；引擎从 store 读出来塞进来，sensing 不管）
     manual_pct: Optional[float] = None
     manual_until: float = 0.0
-    # 原始簿（含我，只用于展示/排错；判定一律用剔除我之后的对手价）
+    # 原始簿（含我，只用于展示/排错）
     book_raw: Tuple[Tuple[float, int], ...] = ()
     rival_book: Tuple[Tuple[float, int], ...] = ()
 
     @property
-    def capacity_full(self) -> bool:
-        """产能吃满了吗？平台自己给的两个信号，任一成立即算。
-
-        1) 所有账号都被抽干（drained_ratio >= 1）
-        2) 额度平均剩余不足一格（remaining_pct <= 5）
-        这两个都是平台算的，不需要我定阈值。
-        """
-        if self.drained_ratio is not None and self.drained_ratio >= 0.999:
-            return True
-        if self.remaining_pct is not None and self.remaining_pct <= 5.0:
-            return True
-        return False
-
-    @property
     def rival_floor_pct(self) -> Optional[float]:
-        """最低价那一档（已剔除我）对应的折扣 %。"""
+        """最低合法价那一档对应的折扣 %。"""
         if not self.floor or not self.official:
             return None
         return 100.0 * (1.0 - float(self.floor) / float(self.official))
@@ -153,11 +110,17 @@ class ModelFacts:
 # 构造事实
 # ---------------------------------------------------------------------------
 def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
-          model_key: str, routable: Optional[int] = None,
-          drained_ratio: Optional[float] = None,
-          remaining_pct: Optional[float] = None,
+          model_key: str, my_live: Optional[int] = None,
+          also_mine: Sequence[Optional[float]] = (),
+          sus_pct: float = 0.0,
           sales: Optional[dict] = None) -> Optional[ModelFacts]:
-    """平台行 -> ModelFacts。返回 None 表示这个模型没法定价（官方价缺失）。"""
+    """平台行 -> ModelFacts。返回 None 表示这个模型没法定价（官方价缺失）。
+
+    参数
+        my_live    我在架账号数（= pool.routable）：交给 `market.minus_me` 扣掉
+        also_mine  我上一次写入的价（簿刷新滞后时，旧价那一档里也全是我）
+        sus_pct    绝对砸价线（官方价的百分之几），用于剔恶意竞价
+    """
     official = f(row.get("officialInputPerMtok"))
     if official is None or official <= 0:
         return None
@@ -171,17 +134,20 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
         my_ask = price_of(official, my_pct)
 
     book = parse_price_points(card_model, side="in")
-    tier = count_at(book, my_ask)
 
-    # 把我自己从簿里剔掉：剩下的才是真对手（规则见 _remove_self）
-    removed = _remove_self(tier, routable)
-    ladder = build_ladder(card_model, my_ask, removed, side="in")
-    view = market_mod.view(ladder.units, official)     # 「市场价」的唯一算法
+    # 把我自己从簿里扣掉（规则只有一份：market.minus_me）
+    # 把我自己从簿里扣掉（规则只有一份：market.minus_me）。
+    # **上次写入的价排在前面**：簿刷新滞后时，那一档里实打实是我的 k 家；而现价可能
+    # 还没被平台算进簿里（刚搬过去），先去扣现价会把同价的对手一起扣掉。
+    mine = (*(price_of(official, p) for p in also_mine if p is not None), my_ask)
+    rival, removed = market_mod.minus_me(book, mine, my_live)
+    view = market_mod.view(rival, official, sus_pct=sus_pct)   # 「市场价」的唯一算法
+
     depth_below = 0
     if my_ask:
-        depth_below = sum(1 for p, c in ladder.units
+        depth_below = sum(1 for p, c in rival
                           if (c or 0) > 0 and p < float(my_ask)
-                          and not close_price(p, float(my_ask)))
+                          and abs(p - float(my_ask)) > 1e-12)
 
     # 我的成交 / 额度
     window = float((sales or {}).get("window") or 1800.0)
@@ -199,24 +165,15 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
             my_ask if my_ask is not None else
             (price_of(official, my_pct) if my_pct is not None else None)),
         not_priced=not_priced,
-        tier_units=tier,
-        removed=removed,
-        depth_below=depth_below,
-        floor=ladder.floor,
+        floor=view.floor, floor_units=view.floor_units,
         ref_price=view.ref_price, ref_units=view.ref_units, thin_units=view.thin_units,
-        second=(ladder.units[1][0] if len(ladder.units) > 1 else None),
-        rival_units=ladder.floor_units,
-        deeper_supply=ladder.supply_units,
+        second=view.second, sellers=view.sellers, depth_below=depth_below,
+        market_flag=view.flag, market_note=view.note,
+        removed=removed,
         market_min=f((market_row or {}).get("minAskIn")),
         max_ask_price=f(row.get("maxAskIn")),
-        market_volume=i(row.get("avgPriceRequests")),
-        market_avg_price=f(row.get("avgPriceIn")),
-        market_tokens_today=i(row.get("marketPromptTokensToday")),
         my_sales=my_sales,
         last_sale_ago=last_ago,
-        routable=routable,
-        drained_ratio=drained_ratio,
-        remaining_pct=remaining_pct,
         book_raw=tuple(book),
-        rival_book=tuple(ladder.units),
+        rival_book=tuple(rival),
     )

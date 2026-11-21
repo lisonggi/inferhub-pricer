@@ -76,10 +76,7 @@ class TestValues(unittest.TestCase):
         self.assertIsNone(r["refPctOff"])
 
     def test_ratios_are_rounded(self):
-        r = rowview.project(result(share=0.123456, util=0.9999999,
-                                   sales_rate=1.2345678, pause_gained_pp=0.123456))
-        self.assertEqual(r["share"], 0.1235)
-        self.assertEqual(r["util"], 1.0)
+        r = rowview.project(result(sales_rate=1.2345678, pause_gained_pp=0.123456))
         self.assertEqual(r["salesRate"], 1.235)
         self.assertEqual(r["pauseGainedPp"], 0.12)
 

@@ -39,20 +39,18 @@ def selftest() -> int:
     这样自检和线上同一条路径。"""
     OFF = 10.0                     # 官方 input 价 $10/Mtok
 
-    def facts(my_pct=80.0, book=((2.0, 30),), routable=None,
-              not_priced=False, drained=None, remaining=None, official=OFF,
-              market_volume=None, sales=None, manual_minutes=None):
-        """造一个 ModelFacts：book = [(价位, 该档卖家数)]，routable = 能接单的账号数。"""
+    def facts(my_pct=80.0, book=((2.0, 30),), my_live=None,
+              not_priced=False, official=OFF, sus_pct=0.0,
+              sales=None, manual_minutes=None):
+        """造一个 ModelFacts：book = [(价位, 该档卖家数)]，my_live = 我在架账号数。"""
         ask = None if not_priced else (price_of(official, my_pct) if my_pct is not None else None)
         row = {"officialInputPerMtok": str(official),
                "pctOff": None if my_pct is None else str(my_pct),
                "askInputPerMtok": "0" if not_priced else (str(ask) if ask else "0"),
-               "avgPriceRequests": market_volume,
                "enabled": True, "enabledProviderCount": 10, "planBlockedProviderCount": 0}
         card = {"pricePointsIn": [[p, c] for p, c in book]}
-        f = sensing.build(row, card, {}, "cc/demo", routable=routable,
-                          drained_ratio=drained, remaining_pct=remaining,
-                          sales=sales)
+        f = sensing.build(row, card, {}, "cc/demo", my_live=my_live,
+                          sus_pct=sus_pct, sales=sales)
         if f is not None and manual_minutes:
             f.manual_pct = my_pct
             f.manual_until = time.time() + 60 * float(manual_minutes)
@@ -68,9 +66,9 @@ def selftest() -> int:
     cases: List[tuple] = [
         # ---- 没有别的卖家 -------------------------------------------------
         ("无竞品->不动", facts(book=()), P0, HOLD, Reason.HOLD_NO_COMPETITION, None),
-        ("整档都是我->没对手不动", facts(my_pct=80.0, book=((2.0, 54),), routable=54),
+        ("整档都是我->没对手不动", facts(my_pct=80.0, book=((2.0, 54),), my_live=54),
          P0, HOLD, Reason.HOLD_NO_COMPETITION, None),
-        ("我和对手同价->主力价就在这", facts(my_pct=80.0, book=((2.0, 100),), routable=54),
+        ("我和对手同价->主力价就在这", facts(my_pct=80.0, book=((2.0, 100),), my_live=54),
          P0, HOLD, Reason.HOLD_AT_TARGET, None),
         # ---- 卖法（档位）：同一份市场（主力 80%），只换档位 ------------------
         ("稳价·我比主力贵->跟平", facts(my_pct=78.0, book=((2.0, 30),)),
@@ -86,26 +84,24 @@ def selftest() -> int:
         ("清仓·压过全场最低", facts(my_pct=78.0, book=((1.8, 5), (2.0, 30))),
          p(strategy="clear"), SET, Reason.UNDERCUT, 82.1),
         # ---- 不领跌：市场已经在我的价上，再让就是领着全市场下滑 --------------
-        ("抢单·市场就在我这->不领跌", facts(my_pct=80.0, book=((2.0, 100),), routable=54),
+        ("抢单·市场就在我这->不领跌", facts(my_pct=80.0, book=((2.0, 100),), my_live=54),
          p(strategy="fast"), HOLD, Reason.HOLD_LEADING, None),
-        ("压价·市场就在我这->不领跌", facts(my_pct=80.0, book=((2.0, 30),), routable=5),
+        ("压价·市场就在我这->不领跌", facts(my_pct=80.0, book=((2.0, 30),), my_live=5),
          p(strategy="push"), HOLD, Reason.HOLD_LEADING, None),
         # ---- 状态互斥：手动锁 > 档位锚点 -----------------------------------
         ("手动定过价->锁定不覆盖", facts(my_pct=80.0, book=((2.0, 30),),
                                   manual_minutes=10),
          p(strategy="push"), HOLD, Reason.HOLD_MANUAL, None),
-        # ---- 保护：不再"产能吃满就自动涨价"，号池没货就根本不动价 ----------
-        ("产能吃满->不再自动涨价", facts(my_pct=80.0, book=((2.0, 30),), drained=1.0),
-         P0, HOLD, Reason.HOLD_AT_TARGET, None),
-        ("号池没货->不动价", facts(my_pct=78.0, book=((2.0, 30),), routable=0),
-         P0, HOLD, Reason.HOLD_NO_QUOTA, None),
+        # ---- 保护：账号数完全不参与定价；只剩恶意砸价 ----------
+        ("在架账号 0 个->照常定价", facts(my_pct=78.0, book=((2.0, 30),), my_live=0),
+         P0, SET, Reason.MATCH, 80.0),
         # ---- 保护：恶意砸价 / 僵尸挂单 ------------------------------------
-        ("恶意砸价->不跟", facts(my_pct=60.0, book=((0.2, 3),)),
-         p(suspicious_price_pct_of_official=3.0), HOLD, Reason.HOLD_SUSPICIOUS_FLOOR, None),
+        ("恶意砸价->不跟", facts(my_pct=60.0, book=((0.2, 3),), sus_pct=3.0),
+         P0, HOLD, Reason.HOLD_SUSPICIOUS_FLOOR, None),
         ("零星僵尸挂单->忽略它", facts(my_pct=60.0, book=((0.05, 2), (2.0, 10))),
          P0, SET, Reason.MATCH, 80.0),
-        ("有分量的崩盘->不跟", facts(my_pct=60.0, book=((0.02, 900),)),
-         p(suspicious_price_pct_of_official=3.0), HOLD, Reason.HOLD_SUSPICIOUS_FLOOR, None),
+        ("有分量的崩盘->不跟", facts(my_pct=60.0, book=((0.02, 900),), sus_pct=3.0),
+         P0, HOLD, Reason.HOLD_SUSPICIOUS_FLOOR, None),
         ("便宜档有分量->就是市场", facts(my_pct=60.0, book=((0.5, 50), (1.0, 5), (1.02, 5))),
          P0, SET, Reason.MATCH, 95.0),
         ("清仓不追僵尸单", facts(my_pct=60.0, book=((0.05, 2), (2.0, 10))),
@@ -118,7 +114,7 @@ def selftest() -> int:
         ("单模型最高折扣=99.9 就能让", facts(my_pct=98.0, book=((0.15, 300),)),
          resolve({"model_max_pct_off": {"cc/demo": 99.9}}, "cc/demo"),
          SET, Reason.MATCH, 98.5),
-        ("散户压着->抬到主力价", facts(official=0.66, my_pct=97.2, routable=73,
+        ("散户压着->抬到主力价", facts(official=0.66, my_pct=97.2, my_live=73,
                                 book=((0.01848, 76), (0.02376, 3), (0.033, 1),
                                       (0.03762, 178), (0.04092, 27), (0.0429, 1180))),
          P0, SET, Reason.RAISE_MARKET, 94.3),
@@ -137,7 +133,7 @@ def selftest() -> int:
             fails += 1
         print(f"{'PASS' if ok else 'FAIL'}  {name:<24} {d.action:<5} {d.reason.value:<22}"
               f" pctOff {fmt(d.my_pct_off, 1)} -> {fmt(d.target_pct_off, 1)}"
-              f"  对手 {fmt(f.rival_units, 0)} 家 / 主力 {fmt(f.ref_units, 0)} 家")
+              f"  最低档 {fmt(f.floor_units, 0)} 家 / 主力 {fmt(f.ref_units, 0)} 家")
     print("\n全部通过" if not fails else f"\n{fails} 个用例失败")
     return 0 if not fails else 1
 
@@ -152,7 +148,7 @@ def print_dump(report) -> None:
     print("-" * 118)
     for r in report.rows:
         print(f"{r.model:<34}{fmt(r.official):>9}{fmt(r.my_price):>9}{fmt(r.floor):>9}"
-              f"{str(r.rival_units if r.rival_units is not None else '-'):>7}"
+              f"{str(r.floor_units if r.floor_units is not None else '-'):>7}"
               f"{fmt(r.second):>9}{r.reason:>28}{fmt(r.target_pct_off, 1):>11}")
 
 

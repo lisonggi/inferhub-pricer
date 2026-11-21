@@ -57,13 +57,11 @@ export interface Row {
   myPrice: number | null
   floor: number | null
   floorPctOff: number | null
-  /** 最低价那一档的「对手」家数（撮合簿里已剔除我自己） */
-  rivalUnits: number | null
+  /** 最低合法价那一档的家数（已扣掉我自己） */
+  floorUnits: number | null
   depth: number | null
-  /** 该模型所有档位的对手总数（已剔除我） */
-  supply: number | null
-  /** 撮合簿里我这一档一共几家（含我） */
-  tierUnits: number | null
+  /** 对手簿里的卖家总数（已扣掉我、已剔恶意竞价） */
+  sellers: number | null
   /** 这个模型上一次成交是多少秒前（null = 最近没成交） */
   lastSaleAgo: number | null
   /** 这个模型最近窗口内我成交了多少笔（不是所有模型合计） */
@@ -73,18 +71,12 @@ export interface Row {
    * 口径：自本机开始记录成交流水起（平台没有"按模型的收入"接口，只能逐行累加流水）。
    */
   incomeTotal: number | null
-  /** 该模型上我挂着的账号数（upstream 级口径，仅供参考） */
-  myModelEnabled: number | null
-  myUnitsTotal: number | null
-  /** 该 upstream 当前能接单的账号数 */
-  routable: number | null
   second: number | null
   secondPctOff: number | null
   marketMin: number | null
   marketMinPctOff: number | null
   lastRate: number | null
   lastRatePctOff: number | null
-  avgPriceIn: number | null
   /** 市场主力价（跳过零星小档）：定价就是相对它来定的 */
   refPrice: number | null
   refPctOff: number | null
@@ -96,14 +88,8 @@ export interface Row {
   maxPctOff: number | null
   /** 最高折扣是哪来的：model = 这个模型单独设的 / global = 用全局值 */
   maxPctOffSource: "model" | "global" | null
-  /** 我的成交占市场成交的比例（0~1） */
-  share: number | null
-  /** 产能利用率（1 = 全卖光） */
-  util: number | null
   /** 我这个模型的成交速率（笔/分钟） */
   salesRate: number | null
-  /** 产能是否吃满（有号被抽干 / 额度见底） */
-  capacityFull: boolean | null
   action: "set" | "hold" | "skip"
   reason: string
   /** 原因分类：action / safety / paused / capped / info（界面靠它上色，别按码分支） */
@@ -118,7 +104,7 @@ export interface Row {
   dumping: boolean
   /** 「动作」列那一格短词：改价 / 熔断 / 防砸价 / 额度用完 / 价格异常 / 数据过期 / 封顶 / 停售 / 已对齐 / 手动锁 / 不领跌 / 不动 */
   actionLabel: string
-  /** 这一行现在处于什么状态（持续的）：已对齐 / 手动锁 / 不领跌 / 冷却 / 熔断 / 停售 / 防砸价 / 号池没货 / 额度用完 / 未上架 / 改价（由后端原因码派生） */
+  /** 这一行现在处于什么状态（持续的）：已对齐 / 手动锁 / 不领跌 / 冷却 / 熔断 / 停售 / 防砸价 / 额度用完 / 未上架 / 改价（由后端原因码派生） */
   stateLabel: string
   /** 手动价的锁定期到点时间（epoch 秒）：这段时间引擎不覆盖你亲手定的价；空 = 没锁 */
   manualUntil: number | null
@@ -231,7 +217,8 @@ export interface MarketRow {
   floorPctOff: number | null
   floorUnits: number
   tier: number
-  supply: number
+  /** 撮合簿里的卖家数（已扣掉我、已剔恶意竞价） */
+  sellers: number
   /** 我的 pctOff（能定位到我的报价时才有；公开行情里已经把我摘掉一家） */
   myPctOff: number | null
   second: number | null

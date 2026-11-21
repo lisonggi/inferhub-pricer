@@ -88,7 +88,7 @@ class PublicMarket:
     策略：stale-while-revalidate —— 有数据立刻返回，过期就在后台刷新，永不阻塞请求。
     """
 
-    def __init__(self, mine=None) -> None:
+    def __init__(self, mine=None, live=None) -> None:
         self.lock = threading.Lock()
         self.rows: list[dict] = []
         self.ts = 0.0
@@ -98,6 +98,7 @@ class PublicMarket:
         self._attempts = 0
         self._last_rates: dict[str, float] = {}
         self.mine = mine          # () -> {模型: 我的 pctOff}，用于把"我自己"从公开挂单里剔掉
+        self.live = live          # () -> {upstreamSlug: 在架账号数}，剔自己时要扣几家
 
     # -- 对外 --
     def snapshot(self, cfg: dict, force: bool = False, wait: float = 0.0) -> dict:
@@ -188,6 +189,10 @@ class PublicMarket:
             mine = (self.mine() or {}) if self.mine else {}
         except Exception:  # noqa: BLE001
             mine = {}
+        try:
+            live = (self.live() or {}) if self.live else {}
+        except Exception:  # noqa: BLE001
+            live = {}
 
         rows: list[dict] = []
         for item in (catalog.get("data") or []):
@@ -198,47 +203,18 @@ class PublicMarket:
             asks_out = sorted(float(a) for a in (pricing.get("asks_out") or []) if a)
             o_in = float(pricing.get("official_in") or 0) or None
             o_out = float(pricing.get("official_out") or 0) or None
-            tick = market_mod.tick_of(o_in)
 
-            # 公开目录里的挂单是「所有人的」，包含我自己。能定位到我的报价时先把我自己摘掉，
-            # 这样"对手供给"才是纯对手（否则会把自己当成对手，白让利润）。
-            # 平台按账号计数，我只摘掉 1 家：其余同价的我仍在里面，但那是"多剔"的方向
-            # （把主力价往真实市场推），不会被自己钉死。
-            my_pct = None
-            rivals = asks_in
-            if o_in and item["id"] in mine:
-                my_pct = float(mine[item["id"]])
-                my_price = o_in * (1 - my_pct / 100.0)
-                tol = max(market_mod.TICK_SHARE * tick, my_price * 0.0005)
-                for i, a in enumerate(asks_in):
-                    if abs(a - my_price) <= tol:
-                        rivals = asks_in[:i] + asks_in[i + 1:]
-                        break
-            if not rivals:
-                # 只有我自己在卖（或摘完就空了）：没有对手
-                rows.append({
-                    "model": item["id"],
-                    "family": item.get("upstream_label") or item.get("owned_by") or "",
-                    "officialIn": o_in, "officialOut": o_out,
-                    "floorIn": round(asks_in[0], 8),
-                    "floorOut": round(asks_out[0], 8) if asks_out else None,
-                    "floorPctOff": round(100 * (1 - asks_in[0] / o_in), 2) if o_in else None,
-                    "floorUnits": 0, "tier": 0, "supply": 0,
-                    "myPctOff": round(my_pct, 2) if my_pct is not None else None,
-                    "second": None, "secondPctOff": None,
-                    "maxAskIn": round(asks_in[-1], 8), "spreadX": None,
-                    "lastRate": rates.get(item["id"]),
-                    "lastRatePctOff": (round(100 * (1 - rates[item["id"]] / o_in), 2)
-                                       if (o_in and rates.get(item["id"])) else None),
-                    "supportsCache": bool(item.get("supports_cache")),
-                    "modality": item.get("modality"), "flag": "",
-                })
-                continue
+            my_pct = float(mine[item["id"]]) if (o_in and item["id"] in mine) else None
+            my_price = (o_in * (1 - my_pct / 100.0)) if (o_in and my_pct is not None) else None
 
-            # 「市场价」的唯一算法：合档 -> 最低价 / 次低 / 供给 / 砸价标记
-            tiers = market_mod.collapse(rivals, o_in)
-            v = market_mod.view(tiers, o_in, sus_pct=sus_pct)
-            floor, second, flag = v.floor, v.second, v.flag
+            # 公开目录里的挂单是「所有人的」，包含我自己。定价与行情用同一个"扣自己"：
+            # k = 我在这个 upstream 的在架账号数（公开接口拿不到时按 1 家算）。
+            tiers = market_mod.collapse(asks_in, o_in)
+            kept, _removed = market_mod.minus_me(
+                tiers, (my_price,), live.get(item.get("owned_by")))
+            v = market_mod.view(kept, o_in, sus_pct=sus_pct)
+
+            floor = v.floor if v.floor is not None else asks_in[0]
             rows.append({
                 "model": item["id"],
                 "family": item.get("upstream_label") or item.get("owned_by") or "",
@@ -249,10 +225,11 @@ class PublicMarket:
                 "floorPctOff": round(100 * (1 - floor / o_in), 2) if o_in else None,
                 "floorUnits": v.floor_units,
                 "tier": v.floor_units,
-                "supply": v.supply,
+                "sellers": v.sellers,
                 "myPctOff": round(my_pct, 2) if my_pct is not None else None,
-                "second": round(second, 8) if second else None,
-                "secondPctOff": round(100 * (1 - second / o_in), 2) if (o_in and second) else None,
+                "second": round(v.second, 8) if v.second else None,
+                "secondPctOff": (round(100 * (1 - v.second / o_in), 2)
+                                 if (o_in and v.second) else None),
                 "maxAskIn": round(v.max_price, 8) if v.max_price else None,
                 "spreadX": round(v.max_price / floor, 1) if (floor and v.max_price) else None,
                 "lastRate": rates.get(item["id"]),
@@ -260,7 +237,7 @@ class PublicMarket:
                                    if (o_in and rates.get(item["id"])) else None),
                 "supportsCache": bool(item.get("supports_cache")),
                 "modality": item.get("modality"),
-                "flag": flag,
+                "flag": v.flag,
             })
         rows.sort(key=lambda r: r["model"])
         with self.lock:
@@ -328,7 +305,9 @@ class Console:
         self.hub = None
         self._hub_sig = None
         self._verify: tuple[float, dict] | None = None
-        self.public = PublicMarket(mine=self._my_positions)
+        self._live: dict = {}
+        self._live_ts = 0.0
+        self.public = PublicMarket(mine=self._my_positions, live=self._my_live)
         self._wake = threading.Event()
         self._last_attempt = 0.0
         self._fail_streak = 0
@@ -521,7 +500,7 @@ class Console:
     def _my_positions(self) -> dict:
         """{模型: 我的 pctOff}，来自最近一轮结果。
 
-        公开行情是"所有人的挂单"，用它算对手供给时必须先把自己摘掉。
+        公开行情是"所有人的挂单"，算对手价之前要把自己扣掉（和定价同一个规则）。
         """
         out: dict = {}
         for row in ((self.last or {}).get("rows") or []):
@@ -530,6 +509,29 @@ class Console:
                 continue
             out[row["model"]] = float(pct)
         return out
+
+    def _my_live(self) -> dict:
+        """{upstream 前缀: 我在架账号数}，5 分钟内复用。
+
+        只用于"把我在公开挂单里扣掉几家"。公开目录里的 `owned_by` 就是这个前缀。
+        平台一旦报错就退回空表 —— 那边会按 1 家算。
+        """
+        now = time.time()
+        with self.lock:
+            if self._live_ts and now - self._live_ts < 300:
+                return dict(self._live)
+        out: dict = {}
+        try:
+            pool = self.get_hub().pool() or {}
+            for u in (pool.get("upstreams") or []):
+                prefix = u.get("upstreamPrefix") or u.get("upstreamSlug")
+                if prefix:
+                    out[prefix] = u.get("routable")
+        except Exception:  # noqa: BLE001
+            out = {}
+        with self.lock:
+            self._live, self._live_ts = out, now
+        return dict(out)
 
     def public_market(self, force: bool = False, wait: float = 0.0) -> dict:
         return self.public.snapshot(self.cfg, force=force, wait=wait)

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""竞品阶梯：把平台给的挂单数据整理成 [(价位, 卖家数)] 并剔除我自己。
+"""竞品阶梯：把平台给的挂单数据整理成 [(价位, 卖家数)]。
 
 平台真实字段（2026-11 实测）：
 
@@ -10,13 +10,15 @@
 
 关键点：**不能去重**。"最低价上有几个卖家"才是"他货多不多"的唯一依据；
 去重以后就只剩"有几个价位"，会把 675 家挤在一起的市场看成 1 家。
+
+"把我自己扣掉"的规则只有一份（`market.minus_me`），这里只做包装。
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Iterable, Optional, Sequence, Tuple
 
-from .price import close_price
+from .market import minus_me
 
 Unit = Tuple[float, int]
 
@@ -94,20 +96,15 @@ def _merge(units: Iterable[Unit]) -> Tuple[Unit, ...]:
 
 def build_ladder(card_model: Optional[dict], my_ask: Optional[float] = None,
                  my_providers: int = 0, side: str = "in") -> Ladder:
-    """解析阶梯并把我自己（我在这条价位上的所有账号）扣掉。"""
-    units = list(parse_price_points(card_model, side))
+    """解析阶梯并把我自己（我在这条价位上的所有账号）扣掉。
+
+    实现只在 `market.minus_me` 一份 —— 这里只是"读卡片 + 扣我"的便捷包装。
+    `my_providers <= 0` 表示"不扣"（调用方没告诉我几家），与旧行为一致。
+    """
+    units = parse_price_points(card_model, side)
     if not units:
         return EMPTY
-    removed = 0
-    if my_ask is not None and my_providers > 0:
-        for i, (price, cnt) in enumerate(units):
-            if close_price(price, my_ask):
-                take = min(int(my_providers), cnt)
-                left = cnt - take
-                removed = take
-                if left > 0:
-                    units[i] = (price, left)
-                else:
-                    units.pop(i)
-                break
-    return Ladder(tuple(units), removed)
+    if my_ask is None or not my_providers or int(my_providers) <= 0:
+        return Ladder(tuple(units), 0)
+    kept, removed = minus_me(units, (my_ask,), int(my_providers))
+    return Ladder(kept, removed)

@@ -12,12 +12,13 @@ from inferhub_pricer.price import price_of
 
 
 def make_facts(official: float = 10.0, my_pct=80.0, book=((2.0, 30),),
-               routable=None, not_priced: bool = False, drained=None, remaining=None,
+               my_live=None, not_priced: bool = False,
                sales=None, model: str = "cc/m1", max_ask=None, listed: int = 10,
-               market_volume=None, market_tokens=None, market_avg=None):
-    """book = [(价位, 该档卖家数)]（含我自己）；routable = 这个 upstream 能接单的账号数。
+               also_mine=(), sus_pct: float = 0.0):
+    """book = [(价位, 该档卖家数)]（含我自己）；my_live = 我在架账号数（只做减法）。
 
-    剔除自己用的是 routable 上界（见 sensing._remove_self），不再有"实测 k"这个参数。
+    "扣掉我"用的是 `market.minus_me`：从簿里扣掉 my_live 家（读不到就按 1 家）。
+    测"没对手/整档都是我"这类场景时，把 my_live 传成和整档家数一样大即可。
     """
     ask = None if not_priced else (price_of(official, my_pct) if my_pct is not None else None)
     row = {
@@ -28,13 +29,10 @@ def make_facts(official: float = 10.0, my_pct=80.0, book=((2.0, 30),),
         "enabledProviderCount": listed,
         "planBlockedProviderCount": 0,
         "maxAskIn": None if max_ask is None else str(max_ask),
-        "avgPriceRequests": market_volume,
-        "marketPromptTokensToday": market_tokens,
-        "avgPriceIn": None if market_avg is None else str(market_avg),
     }
     card = {"pricePointsIn": [[p, c] for p, c in book]}
-    return sensing.build(row, card, {}, model, routable=routable, drained_ratio=drained,
-                         remaining_pct=remaining, sales=sales)
+    return sensing.build(row, card, {}, model, my_live=my_live, also_mine=also_mine,
+                         sus_pct=sus_pct, sales=sales)
 
 
 def make_est(model: str = "cc/m1", **kw) -> ModelEstimate:

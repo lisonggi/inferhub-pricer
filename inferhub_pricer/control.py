@@ -7,31 +7,36 @@
 
     1  没官方价     算不出折扣                              -> skip
     2  没上架       ask=0（我没定价）                        -> skip，永不主动上架
-    3  没对手       簿里一个别的卖家都没有                    -> 不动
-    4  号池没货     routable<=0（动价也没人接单）             -> 不动（额度问题，不是价格问题）
-    5  防砸价       主力价 < 砸价线（只看有分量的那一档）      -> 不跟
-    6  手动锁       用户刚手动定了价                          -> 不动（锁定期内不覆盖）
-    7  档位锚点     把挂价对齐到「市场主力价 ± 档位偏移」     -> 改价 or 已对齐不动
+    3  没对手       对手簿里一个别的卖家都没有                -> 不动
+    4  防砸价       整本簿低于砸价线（或主力价离谱）          -> 不跟
+    5  手动锁       用户刚手动定了价                          -> 不动（锁定期内不覆盖）
+    6  档位锚点     把挂价对齐到「市场主力价 ± 档位偏移」     -> 改价 or 已对齐不动
 
 ## 为什么是这个顺序
 
-**先护栏，后赚钱**：前 6 条都是"这一轮不该动价"的理由（不参与 / 没对手 / 没货 /
-危险 / 用户锁定），它们必须在"对齐档位"之前 —— 否则一次砸价、一次额度归零就能把
-价格推到一个错误的位置。
+**先护栏，后赚钱**：前 5 条都是"这一轮不该动价"的理由（不参与 / 没对手 / 危险 /
+用户锁定），它们必须在"对齐档位"之前 —— 否则一次砸价就能把价格推到一个错误的位置。
 
 ## 价格只有一个意图来源：用户选的档位
 
 卖法五档（惜售 / 稳价 / 抢单 / 压价 / 清仓）是唯一的定价意图。系统的职责是
 "把挂价对齐到这个档位该在的那一格"，不再自己发明"该不该让价"。
 
-**不领跌**（第 7 道门里的护栏）：如果市场最低价（剔掉我之后的对手）就在我现在的
-价上，说明我这一档已经是最低价档 —— 再往下让就是领着整市场往下滑。
-边际成本≈0，体量不对称（大供给方每让 0.1pp 亏得比对手多），跟着小体量对手降价
-是把利润白送。所以：**只跟跌，不领跌**。
+## 锚点只能来自别人的价位
 
-**防砸价只看主力价**（不看最低价）：零星更便宜的两三家当不上主力价，不参与定价，
-也不该把整轮卡住。唯一会去追"全场最低价"的是清仓档 —— 它单独做"4 倍 / MAD"复核，
-判出僵尸单就改用主力价。
+`facts.ref_price` 已经是**扣掉我之后**的主力价（`sensing` 用 `market.minus_me`
+把我的 k 家从簿里扣掉了）。所以：
+
+- 我的价**永远不会**因为"我自己这一档家数多"而变成市场主力价 —— 这是整个策略的地基。
+- 如果扣完之后市场主力价**仍然**等于我的价，那说明**别人也在我这个价上**（不是我自己），
+  "市场主力价就在我这里"是事实而不是自指。这时：稳价档 = 已对齐；抢单/压价/清仓
+  想再往下让会被「不领跌」挡下；惜售档可以往上抬一格。
+
+## 不领跌
+
+如果对手簿的最低价**就在我这个价上**，说明我已经是最低价档 —— 再往下让
+就是领着整市场往下滑。边际成本≈0，体量不对称（大体量卖家每让 0.1pp 亏得比对手多），
+跟着小体量对手降价是把利润白送。所以：**只跟跌，不领跌**。
 
 ## 成熟方法出处
 
@@ -52,13 +57,10 @@ from enum import Enum
 from typing import List, Optional
 
 from . import bounds as bounds_mod
-from . import market as market_mod
 from .bounds import Bounds
-from .price import (finalize_pct, fmt, pct_of, price_of)
+from .price import finalize_pct, fmt, pct_of, price_of
 
 TICK = 0.1                       # 平台价格网格（百分点）
-DUMP_OUTLIER_RATIO = market_mod.DUMP_OUTLIER_RATIO   # 唯一来源在 market.py
-MAD_SIGMA = 5.0                  # 中位数 ± 这个倍数的稳健标准差以外 -> 离群
 LEAD_TOLERANCE = 0.05            # 半格：市场最低价落在这个范围里就算"就在我这个价上"
 
 
@@ -66,8 +68,8 @@ class Reason(str, Enum):
     """一个原因码 = 决策链上的一格状态。名字就是界面上的状态词（见 STATE_LABEL）。
 
     ⚠ 别再加"同义码"：同一个状态只有一个词。旧日志里的码（park_no_supply /
-    hold_no_supply / rollback_ineffective / recover_price / revert_raise /
-    hold_trial / hold_learning）已经随"供给实测 + 学习层覆盖"一起删掉，
+    hold_no_supply / hold_no_quota / rollback_ineffective / recover_price /
+    revert_raise / hold_trial / hold_learning）已经随"供给口径 + 学习层覆盖"一起删掉，
     `kind_for()` 认不出来会退回 info，不会把界面搞崩。
     """
 
@@ -94,7 +96,6 @@ class Reason(str, Enum):
     HOLD_BUDGET = "hold_budget"        # 今天的让价额度用完了
     HOLD_ABSURD = "hold_absurd"        # 算出来的价格不合理，已拒绝
     HOLD_STALE_DATA = "hold_stale_data"  # 这一行的数据已经旧了：宁可不动
-    HOLD_NO_QUOTA = "hold_no_quota"      # 号池没有可接单的账号：先不动价
 
     @property
     def kind(self) -> str:
@@ -108,7 +109,7 @@ REASON_TEXT = {
     # 不参与
     Reason.SKIP_NOT_LISTED: "我还没上架这个模型",
     Reason.SKIP_NO_OFFICIAL_PRICE: "缺官方价，算不出折扣",
-    Reason.HOLD_NO_COMPETITION: "市场上没有对手，先不动",
+    Reason.HOLD_NO_COMPETITION: "市场上没有别的卖家，先不动",
     Reason.HOLD_PAUSED: "你手动停售了这个模型：不参与比价，点「恢复」才重新开卖",
     # 保护
     Reason.HOLD_SUSPICIOUS_FLOOR: "有人挂出离谱低价，判断是砸价，不跟",
@@ -129,8 +130,6 @@ REASON_TEXT = {
     Reason.HOLD_ABSURD: "系统自己熔断了：算出来的价格不合理，已拒绝",
     # 数据新鲜度
     Reason.HOLD_STALE_DATA: "这一轮读到的数据已经旧了（算得太慢），先不改价：下一轮重新读一遍再决定",
-    # 额度
-    Reason.HOLD_NO_QUOTA: "号池现在没有能接单的账号（额度问题，不是价格问题）：先不动价，额度回来再按档位对齐",
 }
 
 
@@ -159,7 +158,6 @@ REASON_KIND = {
     Reason.HOLD_NO_CHANGE: "info",
     Reason.HOLD_COOLDOWN: "info",
     Reason.HOLD_STALE_DATA: "info",
-    Reason.HOLD_NO_QUOTA: "info",
 }
 
 # 「动作」列那一格短词：一个状态一个词。前端只显示这个，不再自己按原因码映射
@@ -171,7 +169,6 @@ SHORT_LABEL = {
     Reason.HOLD_BUDGET: "额度用完",           # 当轮判断：明天恢复
     Reason.HOLD_ABSURD: "价格异常",           # 当轮判断：算错了，拒绝执行
     Reason.HOLD_STALE_DATA: "数据过期",       # 当轮判断：这一轮不动
-    Reason.HOLD_NO_QUOTA: "号池没货",         # 额度问题，不是价格问题
     Reason.HOLD_PAUSED: "停售",
     Reason.HOLD_AT_THRESHOLD: "封顶",
     Reason.HOLD_AT_TARGET: "已对齐",          # 这就是你要的卖法，不动
@@ -189,7 +186,6 @@ STATE_LABEL = {
     Reason.HOLD_NO_COMPETITION: "没对手",
     Reason.HOLD_PAUSED: "停售",
     Reason.HOLD_SUSPICIOUS_FLOOR: "防砸价",
-    Reason.HOLD_NO_QUOTA: "号池没货",
     Reason.HOLD_MANUAL: "手动锁",
     Reason.HOLD_LEADING: "不领跌",
     Reason.HOLD_AT_TARGET: "已对齐",
@@ -261,7 +257,7 @@ SKIP = "skip"
 # ---------------------------------------------------------------------------
 # 档位（卖法）：定价策略的唯一"意图"来源
 # ---------------------------------------------------------------------------
-# 锚点 = 我的挂价相对**市场主力价**落在哪一格（清仓档相对**全场最低价**）。
+# 锚点 = 我的挂价相对**市场主力价**落在哪一格（清仓档相对**全场最低合法价**）。
 # 差一格就是 0.1pp，深折扣下 0.1pp 也是几个点的价格，所以档位之间的差别一点都不小。
 STRATEGY_LABEL = {
     "shy": "惜售",
@@ -292,7 +288,7 @@ def strategy_of(p: dict) -> str:
 def anchor_pct(mode: str, ref_pct: Optional[float], floor_pct: Optional[float]) -> Optional[float]:
     """这个档位的落点（折扣 %）。
 
-    · 清仓：压过全场最低一格（floor + 0.1）—— "永远比排名第一的卖家便宜"
+    · 清仓：压过全场最低合法价一格（floor + 0.1）—— "永远比排名第一的卖家便宜"
     · 其余：市场主力价 + 该档的偏移
     """
     if ref_pct is None and floor_pct is None:
@@ -315,10 +311,10 @@ class Decision:
     my_pct_off: Optional[float] = None
     my_price: Optional[float] = None
     floor: Optional[float] = None
+    floor_units: Optional[int] = None
     second: Optional[float] = None
     depth: int = 0
-    rival_units: Optional[int] = None
-    supply: Optional[int] = None
+    sellers: Optional[int] = None
     market_min: Optional[float] = None
     target_pct_off: Optional[float] = None
     target_price: Optional[float] = None
@@ -336,12 +332,12 @@ class Decision:
 
 
 # ---------------------------------------------------------------------------
-# 主函数：一条决策链（模块开头那张表的 1~7），顺序不能改
+# 主函数：一条决策链（模块开头那张表的 1~6），顺序不能改
 # ---------------------------------------------------------------------------
 def decide(facts, est, p: dict) -> Decision:
     """一个模型的定价决策：纯函数，无 IO。
 
-    facts = sensing.ModelFacts（这一轮从平台读到的价与簿，已剔除我自己）
+    facts = sensing.ModelFacts（这一轮从平台读到的价，以及**扣掉我之后**的对手簿）
     est   = estimate.ModelEstimate（跨轮统计量，可能为 None；只用于说明文字）
     p     = 这个模型生效的参数（含卖法档位 strategy）
     """
@@ -358,8 +354,8 @@ def decide(facts, est, p: dict) -> Decision:
     base = Decision(
         model=facts.model, official=official, strategy=mode, depth=int(facts.depth_below or 0),
         my_pct_off=facts.my_pct, my_price=facts.my_price, floor=facts.floor,
-        second=facts.second, rival_units=facts.rival_units,
-        supply=facts.deeper_supply, market_min=facts.market_min,
+        second=facts.second, floor_units=facts.floor_units,
+        sellers=facts.sellers, market_min=facts.market_min,
     )
 
     # ---- 2) 没上架 -------------------------------------------------------
@@ -368,49 +364,40 @@ def decide(facts, est, p: dict) -> Decision:
                      "这个模型我还没定价（ask=0）；不主动上架，等你手动设一次")
 
     my_pct = float(facts.my_pct) if facts.my_pct is not None else None
-    my_price = float(facts.my_price)
     floor = facts.floor
 
-    # ---- 3) 没有别的卖家 -------------------------------------------------
+    # ---- 3) 恶意砸价：整本簿都低于绝对砸价线 -------------------------------
+    # 判据在 market.legit()（唯一实现）。整本簿不可信时先说"不跟"，不能说"没对手" ——
+    # 那是把"有人砸价"说成了"没人卖"。只砸掉一两档的情况在 view 里已经剔掉了。
+    if facts.floor is None and facts.market_flag == "dump":
+        return _hold(base, Reason.HOLD_SUSPICIOUS_FLOOR,
+                     facts.market_note or "整本簿低于恶意砸价线：不跟")
+
+    # ---- 4) 没有别的卖家 -------------------------------------------------
     if floor is None:
         return _hold(base, Reason.HOLD_NO_COMPETITION,
-                     note_head, "这个模型没有别的卖家；不主动降价，也不乱涨价")
+                     _join(note_head, facts.market_note),
+                     "这个模型没有别的卖家；不主动降价，也不乱涨价")
 
     # 市场主力价（跳过零星小档）；没有主力档时才退回最便宜那一档。
     # 为什么要这样：实测 cbcn/deepseek-v4-pro 上只有 3 个散户跟我同价，而市场主力在
-    # 94.3%（178 家）/93.5%（1179 家）。拿"最便宜那一档"当参照，会被这几个散户牵着
+    # 94.3%（178 家）/93.5%（1180 家）。拿"最便宜那一档"当参照，会被这几个散户牵着
     # 鼻子走，把自己钉在一个只有市场价 43% 的位置上（白送上倍利润）。
     ref = facts.ref_price or floor
     ref_pct = _pct_of_price(official, ref) or _pct_of_price(official, floor)
-    # 清仓档的落点是"全场最低价 + 一格"，而最低价可能是零星僵尸单。
-    # 它是唯一会去跟最便宜那一家的档位，所以离群检查只在这里做；判出来就改用主力价
-    # （"压过有分量的最低价一格"），而不是整轮不动。
-    floor_for_anchor = _pct_of_price(official, floor)
-    zombie = _zombie_tail(facts) if mode == "clear" else ""
-    if zombie:
-        floor_for_anchor = None
-        note_head = _join(note_head, zombie)
-    # 锚点一次算好并挂到 base 上：后面任何一条早退分支（砸价 / 没货 / 手动锁）
-    # 界面上都能看到"这个档位本来该落在哪一格"。
-    anchor = anchor_pct(mode, ref_pct, floor_for_anchor)
+    floor_pct = _pct_of_price(official, floor)
+
+    # ---- 4) 恶意砸价 / 僵尸挂单 -----------------------------------------
+    # 判据在 market.legit()（唯一实现）：整本簿都低于绝对砸价线 -> 不跟（上面第 3 道）；
+    # 只有最便宜那档是僵尸 -> 已经剔掉、改用下一档，这里只补一句说明。
+    note_head = _join(note_head, facts.market_note)
+
+    # 锚点一次算好并挂到 base 上：后面任何一条早退分支（手动锁）界面上都能看到
+    # "这个档位本来该落在哪一格"。
+    anchor = anchor_pct(mode, ref_pct, floor_pct)
     base = replace(base, anchor_pct_off=anchor)
 
-    # ---- 4) 号池一个能接单的账号都没有 -----------------------------------
-    # 动了也是白动（没人接单），还会把价格推到一个"额度回来时已经不对"的位置上。
-    if facts.routable is not None and int(facts.routable) <= 0:
-        return _hold(base, Reason.HOLD_NO_QUOTA, note_head,
-                     f"号池现在没有能接单的账号（额度问题，不是价格问题）：先不动价，"
-                     f"额度回来再按「{label}」对齐到 {fmt(anchor, 1)}%",
-                     text=f"号池没有能接单的账号，先不动价（「{label}」档要挂在 {fmt(anchor, 1)}%）")
-
-    # ---- 5) 恶意砸价 / 僵尸挂单 -----------------------------------------
-    # 判定对象是「我要去对齐的那个价」（主力价），不是绝对最低价：一串零星僵尸挂单
-    # 不该把我们卡住（它们根本当不上主力价，只剩"忽略"这一种处理）。
-    suspicion = _suspicion(facts, p, ref)
-    if suspicion:
-        return _hold(base, Reason.HOLD_SUSPICIOUS_FLOOR, note_head, suspicion)
-
-    # ---- 6) 手动锁：你亲手定的价，锁定期内不覆盖 -------------------------
+    # ---- 5) 手动锁：你亲手定的价，锁定期内不覆盖 -------------------------
     # 手动改一次价，说明你有判断（或者想试一下）；下一轮立刻被档位覆盖掉，
     # 是最让人火大的一种"自动化"。锁定期过了自动回到档位，换档位立刻解锁。
     lock_left = 0.0 if not facts.manual_until else float(facts.manual_until) - time.time()
@@ -421,7 +408,7 @@ def decide(facts, est, p: dict) -> Decision:
                      f"「{label}」档的锚点是 {fmt(anchor, 1)}%，换档位会立刻解锁并重新对齐",
                      text=f"手动价 {fmt(my_pct, 1)}%，锁定 {mins} 分钟内不覆盖")
 
-    # ---- 7) 档位锚点：把挂价对齐到"这一档该在的那一格" --------------------
+    # ---- 6) 档位锚点：把挂价对齐到"这一档该在的那一格" --------------------
     # 这是整个定价策略唯一的"意图"来源：用户选一个档位，锚点就定了，剩下的全是护栏
     # （最高折扣 / 绝对底价 / 防砸价 / 熔断 / 冷却 / 不领跌）。
     if anchor is None:
@@ -448,8 +435,8 @@ def decide(facts, est, p: dict) -> Decision:
     want = finalize_pct(anchor, bounds.lo, bounds.hi, up=cut)
     actual_cut = want > float(my_pct) + 1e-9
 
-    # 不领跌：市场最低价（已剔除我）就在我现在的价上/更贵 —— 再往下让就是领着
-    # 全市场往便宜里滑。让价只在"市场已经比我先动了"时跟。
+    # 不领跌：对手簿的最低价就在我现在的价上 —— 再往下让就是领着全市场往便宜里滑。
+    # 让价只在"市场已经比我先动了"时跟。
     if actual_cut:
         rival_floor = facts.rival_floor_pct
         if rival_floor is None or float(rival_floor) <= my_pct + LEAD_TOLERANCE:
@@ -535,98 +522,20 @@ def _emit(base: Decision, target_pct: float, bounds: Bounds,
 
 
 # ---------------------------------------------------------------------------
-# 判定辅助
+# 说明文字
 # ---------------------------------------------------------------------------
-def _suspicion(facts, p: dict, ref_price: float) -> str:
-    """这次要跟的价（主力价）是不是离谱到整本书都不能信？
-
-    判据只有一条**绝对线**：主力价 < 官方价 × suspicious_price_pct_of_official%。
-    这是唯一需要"整轮别动"的情况 —— 连有分量的那一档都低于你划的砸价线，
-    说明这个模型现在的挂牌价整体异常（字段读错 / 平台改规矩 / 真有人在自杀式甩卖）。
-
-    ⚠ 相对线（比次低便宜 4 倍）与 MAD 离群**不在这一层**：`market.view` 挑主力价时
-    已经剔除了零星小档，所以"便宜但只有两三家"的价位根本不会被当成参照；
-    而唯一会去跟"全场最低价"的是清仓档，它在 `decide()` 里单独做离群检查
-    （见 `_zombie_tail`），判出来就改用主力价，而不是整轮不动。
-    """
-    official = float(facts.official or 0.0)
-    sus_pct = float(p.get("suspicious_price_pct_of_official") or 0.0)
-    sus = official * sus_pct / 100.0
-    if sus > 0 and ref_price < sus:
-        return (f"主力价 {fmt(ref_price)} 低于恶意砸价线 {fmt(sus)}"
-                f"（官方价 {fmt(official)} × {fmt(sus_pct, 2)}%）：不跟")
-    return ""
-
-
-def _zombie_tail(facts) -> str:
-    """主力价下面那条"更便宜的尾巴"是不是僵尸单/砸价？是就返回人话说明。
-
-    只有清仓档会用到：它的落点是「全场最低价 + 一格」，会真的去跟最便宜的那一家。
-    两把尺子（互相独立，都只用两个数比大小）：
-        ① 最低价比次低便宜 > 4 倍（僵尸挂单的典型形态）
-        ② 中位数 ± 5×MAD 稳健区间外的离群值
-    只在"最低价确实比主力价更便宜"（有一条尾巴）时才算 —— 最低价就是主力价本身时，
-    那几十家是市场，不是僵尸。
-    """
-    floor = facts.floor
-    official = float(facts.official or 0.0)
-    floor_pct = _pct_of_price(official, floor)
-    ref_pct = _pct_of_price(official, facts.ref_price)
-    if floor_pct is None or ref_pct is None or floor_pct - ref_pct <= LEAD_TOLERANCE:
-        return ""
-    second = facts.second
-    if second and floor * DUMP_OUTLIER_RATIO < second:
-        return (f"最低价 {fmt(floor)} 比次低 {fmt(second)} 便宜 "
-                f"{fmt(second / floor, 1)} 倍（> {fmt(DUMP_OUTLIER_RATIO, 1)} 倍）："
-                f"像僵尸挂单，清仓不追它")
-    return _mad_outlier(facts.rival_book, floor)
-
-
-def _mad_outlier(book, floor: float) -> str:
-    """中位数 ± MAD 判定（稳健统计）：样本够且有明显离群时给出说明。
-
-    只用**剔除我之后**的对手价：不然我自己的低价会把"市场"判成砸价，
-    于是永远不跟、永远停在自己的价上（线上真的发生过）。
-    """
-    prices: List[float] = sorted(float(p) for p, c in (book or ()) if (c or 0) > 0 and p)
-    if len(prices) < 3:
-        return ""
-    med = _median(prices)
-    dev = sorted(abs(x - med) for x in prices)
-    mad = _median(dev)
-    sigma = 1.4826 * mad                                   # 换算成正态一致的稳健标准差
-    if sigma <= 0:
-        return ""
-    if floor < med - MAD_SIGMA * sigma:
-        return (f"最低价 {fmt(floor)} 低于稳健区间（中位 {fmt(med)}，稳健σ {fmt(sigma)}）"
-                f" 超过 {fmt(MAD_SIGMA, 0)}σ：判定为离群僵尸单，清仓不追它")
-    return ""
-
-
-def _median(values: List[float]) -> float:
-    n = len(values)
-    if not n:
-        return 0.0
-    mid = n // 2
-    return values[mid] if n % 2 else (values[mid - 1] + values[mid]) / 2.0
-
-
 def _pct_of_price(official: float, price: float) -> Optional[float]:
     return pct_of(official, price)
 
 
-def _market_note(facts, est) -> str:
-    """给用户看的"依据"：市场主力价在哪、对手几家、我的份额。"""
+def _market_note(facts, est=None) -> str:
+    """给用户看的"依据"：市场主力价在哪、有几家、对手一共几家。"""
     parts: List[str] = []
     ref_pct = _pct_of_price(facts.official, facts.ref_price) if facts.ref_price else None
     if ref_pct is not None:
         parts.append(f"主力价 {fmt(ref_pct, 1)}%（{int(facts.ref_units or 0)} 家）")
-    if facts.deeper_supply:
-        parts.append(f"对手共 {int(facts.deeper_supply)} 家")
-    if facts.capacity_full:
-        parts.append("产能吃满")
-    if est is not None and est.share is not None:
-        parts.append(f"份额 {est.share * 100:.0f}%")
+    if facts.sellers:
+        parts.append(f"对手共 {int(facts.sellers)} 家")
     return "｜".join(parts)
 
 

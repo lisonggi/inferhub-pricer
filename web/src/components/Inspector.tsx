@@ -122,7 +122,7 @@ export function Inspector(props: Props) {
         <div>
           <div className="text-[10px] text-muted-foreground">最低</div>
           <div className="num text-[22px] font-semibold leading-tight text-muted-foreground">{fmtPct(row.floorPctOff)}</div>
-          <div className="num text-[10px] text-muted-foreground">{row.rivalUnits ?? 0} 家</div>
+          <div className="num text-[10px] text-muted-foreground">{row.floorUnits ?? 0} 家</div>
         </div>
       </div>
 
@@ -283,10 +283,9 @@ export function Inspector(props: Props) {
           label="最高折扣"
           value={`${fmtPct(row.maxPctOff)}${row.maxPctOffSource === "model" ? " · 单模型" : " · 全局"}`}
         />
-        <Field label="最低档对手" value={`${row.rivalUnits ?? "—"} 家`} />
-        <Field label="对手总数" value={`${row.supply ?? "—"} 家`} />
-        <Field label="我这一档" value={`${row.tierUnits ?? "—"} 家（含我）`}
-               title="撮合簿里我这个价位一共几家。平台按账号计数，所以我自己的账号也在里面；算市场主力价时会按能接单账号数把我剔掉" />
+        <Field label="最低合法档" value={`${row.floorUnits ?? "—"} 家`} />
+        <Field label="对手总数" value={`${row.sellers ?? "—"} 家`}
+               title="对手簿里的卖家总数（已扣掉我自己、已剔掉恶意竞价）" />
         <Field label="主力档家数" value={`${row.refUnits ?? 0} 家`} />
         <Field label="零星更便宜" value={`${row.thinUnits ?? 0} 家`} />
         <Field label="次低价" value={`${fmtPct(row.secondPctOff)} · $${fmtPrice(row.second)}`} />
@@ -296,12 +295,12 @@ export function Inspector(props: Props) {
         <Field
           label="这个模型 30 分钟成交"
           value={`${row.farmSales ?? 0} 笔`}
-          title="只看这一个模型的成交笔数（号池的合计在表格页脚）"
+          title="只看这一个模型的成交笔数（所有模型合计在表格页脚）"
         />
         <Field
           label="状态"
           value={row.stateLabel || "—"}
-          title="这一行现在处于什么状态（持续的）：已对齐 / 手动锁 / 不领跌 / 冷却 / 熔断 / 停售 / 防砸价 / 号池没货 / 额度用完 / 未上架 / 改价"
+          title="这一行现在处于什么状态（持续的）：已对齐 / 手动锁 / 不领跌 / 冷却 / 熔断 / 停售 / 防砸价 / 额度用完 / 未上架 / 改价"
         />
         {row.manualUntil !== null && row.manualUntil !== undefined && (
           <Field
@@ -317,9 +316,6 @@ export function Inspector(props: Props) {
           title="这个模型累计给我赚了多少。口径 = 自本机开始记录成交流水起（平台没有按模型的收入接口）"
         />
         <Field label="成交速率" value={row.salesRate === null ? "—" : `${row.salesRate.toFixed(2)} 笔/分`} />
-        <Field label="产能" value={row.capacityFull ? "吃满" : row.util === null ? "—" : `${Math.round(row.util * 100)}%`} />
-        <Field label="份额" value={row.share === null ? "—" : `${(row.share * 100).toFixed(1)}%`} />
-        <Field label="能接单账号" value={`${row.routable ?? "—"} / ${row.myUnitsTotal ?? "—"}`} />
       </div>
     </aside>
   )

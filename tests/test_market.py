@@ -67,7 +67,7 @@ class TestView(unittest.TestCase):
         self.assertEqual(v.floor_units, 1)
         self.assertAlmostEqual(v.second, 2.0)
         self.assertEqual(v.second_units, 50)
-        self.assertEqual(v.supply, 91)
+        self.assertEqual(v.sellers, 91)
         self.assertAlmostEqual(v.max_price, 3.0)
 
     def test_uses_cheapest_when_everything_is_fat(self):
@@ -88,7 +88,7 @@ class TestView(unittest.TestCase):
         v = view([], 10.0)
         self.assertIsNone(v.floor)
         self.assertIsNone(v.ref_price)
-        self.assertEqual((v.floor_units, v.ref_units, v.thin_units, v.supply), (0, 0, 0, 0))
+        self.assertEqual((v.floor_units, v.ref_units, v.thin_units, v.sellers), (0, 0, 0, 0))
         self.assertEqual(v.flag, "")
 
 

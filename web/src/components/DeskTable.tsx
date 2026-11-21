@@ -169,9 +169,6 @@ export function DeskTable(props: Props) {
   const dumpingCount = rows.filter((r) => r.dumping).length
   const cappedRows = rows.filter((r) => r.capped)
   const sum = snap?.summary
-  // 所有行都在同一条 upstream 上：从任意一行取"可接单账号 / 账号总数"就够
-  const routable = rows.length ? rows[0].routable : null
-  const accounts = rows.length ? rows[0].myUnitsTotal : null
   const capCount = Object.keys(modelCaps ?? {}).length
 
   const toggle = (model: string) =>
@@ -424,7 +421,7 @@ export function DeskTable(props: Props) {
               <th scope="col" className="w-[86px] px-2 py-1.5 text-right font-normal">主力价</th>
               <th scope="col" className="w-[74px] px-2 py-1.5 text-right font-normal">最低</th>
               <th scope="col" className="w-[86px] px-2 py-1.5 text-right font-normal">
-                我 / 对手
+                对手总数
               </th>
               <th scope="col" className="px-2 py-1.5 font-normal">决策</th>
               <th scope="col" className="w-[104px] px-2 py-1.5 text-right font-normal">动作</th>
@@ -520,18 +517,14 @@ export function DeskTable(props: Props) {
                   <td className="px-2 py-[6px]">
                     <Num>{fmtPct(r.floorPctOff)}</Num>
                     <span className="num block text-right text-[10px] text-muted-foreground">
-                      {r.rivalUnits ?? 0} 家
+                      {r.floorUnits ?? 0} 家
                     </span>
                   </td>
 
-                  {/* 供给（对手侧；我自己的账号数平台没有按模型的字段，不再猜） */}
+                  {/* 对手总数：整个对手簿一共几家（已扣掉我、已剔恶意竞价） */}
                   <td className="px-2 py-[6px]">
-                    <span className="num block text-right">
-                      <span className="brass">{r.rivalUnits ?? "—"}</span>
-                      <span className="text-muted-foreground"> / {r.supply ?? "—"}</span>
-                    </span>
-                    <span className="num block text-right text-[10px] text-muted-foreground">
-                      {r.capacityFull ? "产能吃满" : r.util !== null ? `产能 ${Math.round(r.util * 100)}%` : `我这一档 ${r.tierUnits ?? "—"} 家`}
+                    <span className="num block text-right" title="对手簿里的卖家总数（已扣掉我自己、已剔掉恶意竞价）">
+                      {r.sellers ?? "—"}
                     </span>
                   </td>
 
@@ -588,17 +581,9 @@ export function DeskTable(props: Props) {
         <span>耗时 <b className="num text-foreground">{sum?.duration ?? 0}s</b></span>
         <span>不动 <b className="num text-foreground">{sum?.holds ?? 0}</b></span>
         {sum?.salesWindow !== undefined && (
-          <span title="我这个号池最近 30 分钟所有模型加起来的成交笔数（不区分模型）">
-            号池 30 分钟{" "}
+          <span title="最近 30 分钟我所有模型加起来的成交笔数（不区分模型）">
+            近 30 分钟成交{" "}
             <b className="num text-foreground">{sum.salesWindow ?? 0}</b> 笔
-          </span>
-        )}
-        {routable !== null && (
-          <span title="这个 upstream 下现在还有额度、能接单的账号数 / 我的账号总数">
-            可接单{" "}
-            <b className={cn("num", routable === 0 ? "text-destructive" : "text-foreground")}>
-              {routable}/{accounts ?? "—"}
-            </b>
           </span>
         )}
         {(sum?.mismatch ?? 0) > 0 && (

@@ -241,8 +241,8 @@ class TestRun(ServerTestBase):
         self.assertEqual(len(snap["rows"]), 2)
         self.assertEqual(self.plat.write_log, [], "dry-run 不许有任何写入")
         row = snap["rows"][0]
-        for k in ("model", "slug", "uuid", "official", "myPctOff", "floor", "rivalUnits",
-                  "depth", "supply", "reason", "action", "targetPctOff", "capped"):
+        for k in ("model", "slug", "uuid", "official", "myPctOff", "floor", "floorUnits",
+                  "depth", "sellers", "reason", "action", "targetPctOff", "capped"):
             self.assertIn(k, row)
 
     def test_live_run_writes_and_verifies(self):
@@ -772,7 +772,7 @@ class TestPublicMarket(ServerTestBase):
         self.assertEqual(m["stats"]["models"], 2)          # zz/none 没有挂单 -> 排除
         opus = next(r for r in m["rows"] if r["model"] == "cc/opus")
         self.assertAlmostEqual(opus["floorIn"], 0.15)
-        self.assertEqual(opus["supply"], 4)
+        self.assertEqual(opus["sellers"], 4)
         self.assertEqual(opus["floorUnits"], 2)            # 两个 0.15
         self.assertAlmostEqual(opus["second"], 0.5)
         self.assertAlmostEqual(opus["floorPctOff"], 97.0)
@@ -796,7 +796,7 @@ class TestPublicMarket(ServerTestBase):
         opus = next(r for r in m["rows"] if r["model"] == "cc/opus")
         self.assertEqual(opus["myPctOff"], 97.0)
         self.assertEqual(opus["floorUnits"], 1)          # 最低价档只剩对手
-        self.assertEqual(opus["supply"], 3)              # 4 - 我自己那一家
+        self.assertEqual(opus["sellers"], 3)             # 4 - 我自己那一家
         self.assertAlmostEqual(opus["floorIn"], 0.15)    # 地板不变（同价还有别人）
 
     def test_market_flags_dump(self):

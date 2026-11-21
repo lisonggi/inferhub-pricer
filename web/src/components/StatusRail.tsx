@@ -26,7 +26,7 @@ interface Props {
   onMode: (live: boolean) => void
   onTheme: (t: Theme) => void
   onAccounts: () => void
-  /** 真的去市场读一遍，同时把我自己的挂单 / 账号 / 余额 / 收入重新拉一遍（不写价） */
+  /** 真的去市场读一遍，同时把我的挂单 / 余额 / 收入重新拉一遍（不写价） */
   onRefresh: () => void
   /** 当前档位（shy / steady / fast / push / clear） */
   strategy?: string
@@ -101,8 +101,6 @@ export function StatusRail(props: Props) {
   const paused = rows.filter((r) => r.modelEnabled === false).length
   const halted = rows.filter((r) => r.halted).length
   const dumping = rows.filter((r) => r.dumping).length
-  // 号池一个可接单的账号都没有：这一轮引擎只算不改价（额度问题，不是价格问题）
-  const noQuota = rows.length > 0 && rows.every((r) => (r.routable ?? 0) === 0)
   const capped = rows.filter((r) => r.capped).length
   const darkNow = resolveTheme(theme) === "dark"
 
@@ -224,14 +222,6 @@ export function StatusRail(props: Props) {
           )}
           {capped > 0 && <Counter label="封顶" value={capped} tone="plain" title="折扣已经到自己的最高折扣，不能再更便宜" />}
           {paused > 0 && <Counter label="停售" value={paused} tone="plain" />}
-          {noQuota && (
-            <span
-              className="text-destructive"
-              title="平台现在没有可接单的账号（额度抽干 / 冷却 / 待复查）。这一轮引擎只算不改价 —— 额度一回来，下一轮自己就把价改上去"
-            >
-              号池可接单 0 · 只诊断不下发
-            </span>
-          )}
           {!!status?.failStreak && (
             <span className="text-destructive" title="连续失败轮数">连败 {status.failStreak}</span>
           )}
@@ -276,7 +266,7 @@ export function StatusRail(props: Props) {
             className="h-7 px-2 text-[11px]"
             onClick={props.onRefresh}
             disabled={running}
-            title="真的去市场读一遍（/market + /catalog + 各 upstream 的报价），同时把我的挂单、账号状态、余额与收入重新拉一遍 —— 全程不写任何价格"
+            title="真的去市场读一遍（/market + /catalog + 各 upstream 的报价），同时把我的挂单、余额与收入重新拉一遍 —— 全程不写任何价格"
           >
             {running ? (
               <Loader2 aria-hidden="true" className="h-3 w-3 animate-spin" />

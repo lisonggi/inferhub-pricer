@@ -68,20 +68,6 @@ def _join(*parts) -> str:
     return "；".join(str(p) for p in parts if p)
 
 
-def _drained_ratio(upstream_row: dict) -> Optional[float]:
-    """这个 upstream 上「被抽干的账号」占比（1.0 = 全卖光）。
-
-    平台自己算的数（pool 的 drained / total），不是我们的阈值 —— 控制层只用它
-    做"产能吃满 / 没吃满"的二值判断，不需要用户设任何百分比。
-    """
-    total = _f(upstream_row.get("total"))
-    drained = _f(upstream_row.get("drained"))
-    if not total or total <= 0 or drained is None:
-        return None
-    return max(0.0, min(1.0, drained / total))
-
-
-
 @dataclass
 class ModelResult:
     model: str
@@ -94,30 +80,22 @@ class ModelResult:
     my_pct_off: Optional[float] = None
     my_price: Optional[float] = None
     floor: Optional[float] = None
-    rival_units: Optional[int] = None       # 最低价档的「对手」家数（已剔除我）
+    floor_units: Optional[int] = None       # 最低合法价那一档的家数（已扣我）
     second: Optional[float] = None
     depth: int = 0
-    supply: Optional[int] = None            # 该模型全部档位的对手总数
-    my_model_enabled: Optional[int] = None  # 该模型上我启用的账号数（upstream 级口径，仅供参考）
-    my_units_total: Optional[int] = None    # 该 upstream 下我的账号总数
-    routable: Optional[int] = None          # 该 upstream 当前可接单的账号数
+    sellers: Optional[int] = None           # 对手簿里的卖家总数（已扣我、已剔恶意）
     last_sale_ago: Optional[int] = None     # 这个模型我上一次成交是多少秒前（None = 最近没成交）
-    farm_sales: int = 0                     # 我最近窗口内一共成交了多少笔（证明号池在出货）
+    farm_sales: int = 0                     # 我最近窗口内一共成交了多少笔（证明我还在出货）
     income_total: Optional[float] = None    # 这个模型累计给我赚了多少 USD（自本机开始记录流水起）
-    tier_units: int = 0                     # 撮合簿里我这一档一共几家（含我）
     market_min: Optional[float] = None
     last_rate: Optional[float] = None
-    avg_price_in: Optional[float] = None
-    # ---- 估计层给出的在线统计量（用户要能看到"为什么"）------------------
+    # ---- 市场侧在线统计量（用户要能看到"为什么"）------------------------
     ref_price: Optional[float] = None       # 市场主力价（跳过零星小档）
     ref_units: int = 0                      # 主力档有几家
     thin_units: int = 0                     # 比主力价更便宜、但只是零星的卖家数
     max_pct_off: Optional[float] = None     # 这个模型当前生效的最高折扣
     max_pct_off_source: str = "global"      # model = 单模型单独设的 / global = 用全局
-    share: Optional[float] = None           # 我的成交占市场成交的比例
-    util: Optional[float] = None            # 产能利用率（1 = 全卖光）
     sales_rate: Optional[float] = None      # 我这个模型的成交速率（笔/分钟）
-    capacity_full: bool = False             # 产能是否吃满
     target_pct_off: Optional[float] = None
     target_price: Optional[float] = None
     delta_pp: Optional[float] = None
@@ -161,13 +139,12 @@ class RowContext(NamedTuple):
     by_uuid: dict
     by_upid: dict
     market: dict
-    routable: Optional[int]
+    my_live: Optional[int]           # 我在架账号数（只用于把自己从撮合簿里扣掉）
     report: "CycleReport"
     written: dict
     cooldown: float
     live: bool
     sales: dict
-    capacity: dict
     store: Store
 
 
@@ -375,10 +352,9 @@ class Engine:
                 continue
             out[slug] = {
                 "prefix": prefixes.get(slug) or u.get("upstreamPrefix") or slug,
-                "routable": u.get("routable"),
+                # 我在架账号数：只用于把自己从撮合簿里扣掉（见 market.minus_me）
+                "my_live": u.get("routable"),
                 "quota": u.get("avgRemainingPct"),
-                "drained_ratio": _drained_ratio(u),
-                "remaining_pct": _f(u.get("avgRemainingPct")),
             }
         for slug in (self.cfg.get("upstreams") or []):
             if not isinstance(slug, str) or not slug or slug in out:
@@ -386,10 +362,8 @@ class Engine:
             meta = next((u for u in (pool.get("upstreams") or [])
                          if u.get("upstreamSlug") == slug), None) or {}
             out[slug] = {"prefix": prefixes.get(slug) or meta.get("upstreamPrefix") or slug,
-                         "routable": meta.get("routable"),
-                         "quota": meta.get("avgRemainingPct"),
-                         "drained_ratio": _drained_ratio(meta),
-                         "remaining_pct": _f(meta.get("avgRemainingPct"))}
+                         "my_live": meta.get("routable"),
+                         "quota": meta.get("avgRemainingPct")}
         if not out:
             self.log.warn("没有探测到任何 publisher upstream（/publisher/pool 为空或没配 upstreams）")
         return out
@@ -460,11 +434,6 @@ class Engine:
             if not prefix:
                 self.log.warn(f"upstream {slug} 缺少 prefix，跳过")
                 continue
-            # 没可路由账号时不下发改价，但**行照常算出来**——否则界面会变成空表，
-            # 看起来像坏了；而且"全部抽干"这件事必须让用户一眼看到。
-            no_capacity = (meta.get("routable") == 0)
-            if no_capacity:
-                self.log.info(f"[{slug}] 当前没有可路由账号（routable=0）-> 本轮只诊断，不下发")
             try:
                 tab = self.hub.upstream_asks(slug)
             except Exception as e:  # noqa: BLE001
@@ -472,21 +441,19 @@ class Engine:
                 continue
             rows = tab.get("asks") or []
             if not rows and (tab.get("providerCount") or 0) == 0:
-                self.log.info(f"[{slug}] 该 upstream 下没有我的账号，跳过")
+                self.log.info(f"[{slug}] 该 upstream 下没有我的报价，跳过")
                 continue
             quota = meta.get("quota")
-            routable = meta.get("routable")
-            self.log.info(f"[{slug}] 账号 {tab.get('providerCount', '?')} 个, "
-                          f"模型 {len(rows)} 行, 剩余额度 {fmt(quota, 1)}%"
-                          if quota is not None else
-                          f"[{slug}] 账号 {tab.get('providerCount', '?')} 个, 模型 {len(rows)} 行")
+            my_live = meta.get("my_live")
+            self.log.info(f"[{slug}] 模型 {len(rows)} 行"
+                          + (f"，额度剩余 {fmt(quota, 1)}%" if quota is not None else ""))
 
             for row in rows:
                 ctx = RowContext(
                     slug=slug, prefix=prefix, by_uuid=by_uuid, by_upid=by_upid,
-                    market=market, routable=routable, report=report, written=written,
-                    cooldown=cooldown, live=live and not no_capacity,
-                    sales=sales, capacity=meta, store=store)
+                    market=market, my_live=my_live, report=report, written=written,
+                    cooldown=cooldown, live=live,
+                    sales=sales, store=store)
                 result = self._handle_row(row, ctx)
                 if result is not None:
                     report.rows.append(result)
@@ -494,7 +461,7 @@ class Engine:
 
         dropped = store.prune(time.time())        # 过期记录集中在这里清，状态文件不会越滚越大
         if dropped:
-            self.log.info(f"清掉 {dropped} 条过期的跨轮记录（过期手动锁 / 老版本供给残留）")
+            self.log.info(f"清掉 {dropped} 条过期的跨轮记录（过期手动锁 / 老版本残留）")
         report.verify = self._verify(written, live)
         report.changed = sum(1 for r in report.rows if r.written)
         report.calls = self.hub.calls - calls0
@@ -521,17 +488,17 @@ class Engine:
         """一个模型的一轮：感知 -> 估计 -> 控制 -> 安全 -> 写入 -> 记账。
 
         这一版把"读事实"和"做判断"彻底分开（v2.5 之前是揉在一起的）：
-            sensing.build   只读平台数据，产出 ModelFacts（撮合簿已剔除我自己）
-            estimate.update 维护这个模型的在线统计量（成交速率 / 份额 / 产能 / 变化点）
-            control.decide  纯函数：给定事实 + 估计 -> 该干什么（七道门）
+            sensing.build   只读平台数据，产出 ModelFacts（撮合簿已扣掉我自己）
+            estimate.update 维护这个模型的在线统计量（成交速率 / 变化点）
+            control.decide  纯函数：给定事实 + 估计 -> 该干什么（六道门）
             safety.screen   动作屏蔽 + 熔断：控制层想干的，这里决定允不允许
 
         跨轮记忆全部走 ctx.store 的类型化记录（store.py）：记录形状与过期规则只有那里知道。
         """
         (slug, prefix, by_uuid, by_upid) = (ctx.slug, ctx.prefix, ctx.by_uuid, ctx.by_upid)
-        (market, routable, report) = (ctx.market, ctx.routable, ctx.report)
+        (market, my_live, report) = (ctx.market, ctx.my_live, ctx.report)
         (written, cooldown, live) = (ctx.written, ctx.cooldown, ctx.live)
-        (sales, capacity, store) = (ctx.sales, ctx.capacity, ctx.store)
+        (sales, store) = (ctx.sales, ctx.store)
         upid, uuid = row.get("upstreamModelId"), row.get("upstreamCatalogModelId")
         if not upid or not uuid:
             return None
@@ -578,13 +545,15 @@ class Engine:
         cap_pct, cap_src = effective_max_pct(self.cfg, model_key)
         card = by_uuid.get(uuid) or by_upid.get(upid)
         sales = sales or {}
-        capacity = capacity or {}
 
         # ---- 感知层 ------------------------------------------------------
+        # 上一个写入的价也要拿去扣自己：撮合簿 40~60 秒才刷新，补跑时旧价那一档
+        # 里还是我的账号，只按现价扣会漏掉 → 市场主力价落到我自己的旧价上。
+        prev_rec = store.model(model_key)
+        also_mine = (prev_rec.pct_off,) if prev_rec is not None else ()
         facts = sensing.build(row, card, market.get(model_key), model_key,
-                              routable=routable,
-                              drained_ratio=capacity.get("drained_ratio"),
-                              remaining_pct=capacity.get("remaining_pct"),
+                              my_live=my_live, also_mine=also_mine,
+                              sus_pct=float(p.get("suspicious_price_pct_of_official") or 0.0),
                               sales=sales)
         if facts is None:
             return None
@@ -620,11 +589,14 @@ class Engine:
                     else "这一轮被安全层拦下")
             self.log.warn(f"  {model_key}: {what} —— {d.reason_text or blocked}")
 
-        result = _to_result(d, market.get(model_key), row, slug, uuid, upid, routable)
+        result = _to_result(d, market.get(model_key), row, slug, uuid, upid)
         result.data_at = now                 # 这一行的决策是拿这一刻读到的数据算的
         # 熔断是**持续状态**（可解除）；防砸价/额度用完/价格异常只是"这一轮被拒绝"。
         result.halted = safety.halted_until(self.state, model_key, now) is not None
-        result.dumping = d.reason is Reason.HOLD_SUSPICIOUS_FLOOR
+        # 「有人挂离谱低价」= 簿里有档被判砸价/僵尸，我没跟它（哪怕其余档还能照常定价）。
+        # 它不是熔断，没有需要"解除"的东西 —— 界面的计数和按钮靠这个区分。
+        result.dumping = (d.reason is Reason.HOLD_SUSPICIOUS_FLOOR
+                          or facts.market_flag in ("dump", "outlier"))
         result.action_label = control.short_label(d.reason, d.capped)
         result.anchor_pct_off = d.anchor_pct_off
         result.strategy_label = control.STRATEGY_LABEL.get(d.strategy, "")
@@ -632,12 +604,8 @@ class Engine:
         # 这一行是"这个模型我最近窗口内成交几笔"；所有模型的合计放在 report.sales_window
         result.farm_sales = int((sales.get("window_by_model") or {}).get(model_key) or 0)
         result.income_total = (sales.get("amount_by_model") or {}).get(model_key)
-        result.tier_units = int(facts.tier_units or 0)
-        result.share = est.share
-        result.util = est.util
         result.sales_rate = est.rate
         result.manual_until = facts.manual_until or None
-        result.capacity_full = facts.capacity_full
         result.ref_price = facts.ref_price
         result.ref_units = int(facts.ref_units or 0)
         result.thin_units = int(facts.thin_units or 0)
@@ -647,15 +615,13 @@ class Engine:
             "model": model_key, "action": d.action, "reason": d.reason.value,
             "reasonText": d.reason_text, "note": d.note,
             "official": facts.official, "my_pct_off": d.my_pct_off, "my_price": d.my_price,
-            "floor": d.floor, "rival_units": d.rival_units,
+            "floor": d.floor, "floor_units": d.floor_units,
             "last_sale_ago": facts.last_sale_ago, "farm_sales": result.farm_sales,
-            "supply": d.supply,
-            "my_model_enabled": result.my_model_enabled, "second": d.second,
+            "sellers": d.sellers, "second": d.second,
             "market_min": facts.market_min, "last_rate": result.last_rate,
             "target_pct_off": d.target_pct_off, "target_price": d.target_price,
             "anchor_pct_off": d.anchor_pct_off, "strategy": d.strategy,
-            "share": est.share, "util": est.util,
-            "sales_rate": est.rate, "capacity_full": facts.capacity_full,
+            "sales_rate": est.rate, "removed_mine": facts.removed,
             "safety_blocked": blocked or None,
             "dry_run": not live,
         })
@@ -690,7 +656,7 @@ class Engine:
 
         line = (f"  {model_key}: pctOff {fmt(d.my_pct_off, 1)} -> {fmt(target, 1)}"
                 f"  (价 {fmt(d.my_price)} -> {fmt(d.target_price)},"
-                f" 最低价 {fmt(d.floor)}, 对手 {d.rival_units},"
+                f" 最低价 {fmt(d.floor)}, 最低档 {d.floor_units} 家,"
                 f" {d.reason_text or d.reason.value})")
         # 数据新鲜度硬闸：这一行的价和簿是 now 那一刻读的。如果算到这里已经过去太久
         # （读取慢 / 限流排队），那就**宁可不动** —— 拿旧数据下单比不动更糟。
@@ -923,22 +889,16 @@ class Engine:
 
 
 def _to_result(d: Decision, market_row: Optional[dict], asks_row: Optional[dict], slug: str,
-               uuid: str, upid: str, routable: Optional[int] = None) -> ModelResult:
+               uuid: str, upid: str) -> ModelResult:
     asks_row = asks_row or {}
-    enabled = _i(asks_row.get("enabledProviderCount")) if asks_row.get("enabled") else 0
-    blocked = _i(asks_row.get("planBlockedProviderCount")) or 0
-    model_enabled = max(0, int(enabled or 0) - int(blocked))
     return ModelResult(
         model=d.model, slug=slug, uuid=uuid, upstream_model=upid,
         action=d.action, reason=d.reason.value if isinstance(d.reason, Reason) else str(d.reason),
         official=d.official, my_pct_off=d.my_pct_off, my_price=d.my_price,
-        floor=d.floor, rival_units=d.rival_units,
-        second=d.second, depth=d.depth, supply=d.supply,
-        my_model_enabled=model_enabled,
-        my_units_total=_i(asks_row.get("totalProviderCount")),
-        routable=_i(routable), market_min=d.market_min,
+        floor=d.floor, floor_units=d.floor_units,
+        second=d.second, depth=d.depth, sellers=d.sellers,
+        market_min=d.market_min,
         last_rate=_f((market_row or {}).get("lastRate")),
-        avg_price_in=_f((market_row or {}).get("avgPriceIn")),
         target_pct_off=d.target_pct_off, target_price=d.target_price, delta_pp=d.delta_pp,
         capped=d.capped, model_enabled=d.model_enabled,
         reason_text=d.reason_text, note=d.note,

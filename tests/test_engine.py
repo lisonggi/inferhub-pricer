@@ -127,8 +127,7 @@ class TestCycle(unittest.TestCase):
                       asks=asks(rows=rows))
         report = ih.Engine(hub, cfg(), {}, LOG).run(live=False)
         r = report.rows[0]
-        self.assertEqual(r.rival_units, 93)          # 100 - 能接单 7（我最多 7 家）
-        self.assertEqual(r.tier_units, 100)
+        self.assertEqual(r.floor_units, 93)          # 100 - 我在架 7 家 = 93 家对手
 
     def test_only_me_means_no_competition(self):
         """整档都是我自己的账号 -> 没有对手 -> 不动（不能自己跟自己竞价）。"""
@@ -138,8 +137,7 @@ class TestCycle(unittest.TestCase):
         report = ih.Engine(hub, cfg(), {}, LOG).run(live=False)
         r = report.rows[0]
         self.assertIsNone(r.floor)
-        self.assertFalse(r.rival_units)           # 一个对手都不剩 -> 没有可比对象
-        self.assertEqual(r.my_model_enabled, 7)
+        self.assertFalse(r.floor_units)           # 一个对手都不剩 -> 没有可比对象
         self.assertEqual(r.action, "hold")
         self.assertEqual(r.reason, ih.Reason.HOLD_NO_COMPETITION.value)
 
@@ -380,14 +378,18 @@ class TestCycleMore(unittest.TestCase):
         ih.Engine(hub, cfg(), {}, LOG).run(live=False)
         self.assertEqual(queried, ["cc"])
 
-    def test_no_capacity_upstream_is_diagnosed_but_not_written(self):
-        """账号全被抽干时：不下发任何改价，但**行照常出来**（否则界面变空表像坏了）。"""
+    def test_zero_live_accounts_still_prices_and_writes(self):
+        """账号全被抽干也要照常定价下发：额度是平台侧的事，与"该挂多少钱"无关。
+
+        （v5 之前这里会整条 upstream "只诊断不下发"，那是拿账号数决定价格，
+          用户明确否掉了。）
+        """
         hub = FakeHub(market={}, cards=[card([[2.0, 1]])], pool=pool(routable=0),
-                      asks=asks(rows=[row()]))
+                      asks=asks(rows=[row(pct=70.0)]))
         report = ih.Engine(hub, cfg(), {}, LOG).run(live=True)
-        self.assertEqual(hub.writes, [])
         self.assertEqual(report.examined, 1)
-        self.assertFalse(report.rows[0].written)
+        self.assertTrue(report.rows[0].written, "routable=0 不该再阻断改价")
+        self.assertEqual(len(hub.writes), 1)
 
     def test_survives_market_failure(self):
         hub = FakeHub(market={}, cards=[card([[2.0, 1]])], pool=pool(), asks=asks(rows=[row()]))
@@ -586,7 +588,7 @@ class TestSelfRemovalEndToEnd(unittest.TestCase):
                       asks=asks(rows=[row(pct=60.0)]))      # 我 4.0 > 公开最低 1.0
         report, _ = self.run_rounds(hub, rounds=3)
         r = report.rows[0]
-        self.assertNotEqual(r.reason, ih.Reason.HOLD_NO_QUOTA.value)
+        self.assertNotEqual(r.reason, ih.Reason.HOLD_AT_THRESHOLD.value)
         self.assertEqual(r.action, "set")
         self.assertIn("主力价", r.note)
 

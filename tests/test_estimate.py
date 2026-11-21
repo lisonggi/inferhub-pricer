@@ -64,23 +64,13 @@ class TestRateEstimate(unittest.TestCase):
         self.assertGreater(est.rate_at(90.0), 2.0)     # 便宜了卖得更快
 
 
-class TestShareAndCapacity(unittest.TestCase):
-    def test_share_from_market_volume(self):
-        f = make_facts(my_pct=80.0, market_volume=50)
-        est = update(None, f, 5, window_sales=5, now=T0)
-        self.assertAlmostEqual(est.share, 0.1, places=6)
+class TestNoAccountNoise(unittest.TestCase):
+    """估计层不再掺"份额 / 产能"这类账号口径：它们既不改价，也不再显示。"""
 
-    def test_no_market_volume_no_share(self):
+    def test_no_share_or_util_fields(self):
         est = update(None, make_facts(my_pct=80.0), 5, window_sales=5, now=T0)
-        self.assertIsNone(est.share)
-
-    def test_util_from_remaining_quota(self):
-        est = update(None, make_facts(remaining=40.0), 0, now=T0)
-        self.assertAlmostEqual(est.util, 0.6, places=6)
-
-    def test_util_from_drained_accounts(self):
-        est = update(None, make_facts(drained=0.8), 0, now=T0)
-        self.assertAlmostEqual(est.util, 0.8, places=6)
+        self.assertFalse(hasattr(est, "share"))
+        self.assertFalse(hasattr(est, "util"))
 
 
 class TestChangePoint(unittest.TestCase):
@@ -103,13 +93,12 @@ class TestChangePoint(unittest.TestCase):
 
 class TestPersistence(unittest.TestCase):
     def test_state_roundtrip(self):
-        f = make_facts(my_pct=80.0, market_volume=50)
+        f = make_facts(my_pct=80.0)
         est = update(None, f, 0, now=T0)
         est = update(est, f, 6, window_sales=3, now=T0 + 600)
         again = ModelEstimate.from_state("cc/m1", est.to_state())
         self.assertEqual(again.model, "cc/m1")
         self.assertAlmostEqual(again.rate, est.rate, places=9)
-        self.assertAlmostEqual(again.share, est.share, places=9)
         self.assertEqual(again.samples_at(80.0), est.samples_at(80.0))
 
     def test_empty_state_is_safe(self):
@@ -132,7 +121,7 @@ class TestPersistence(unittest.TestCase):
         est = ModelEstimate(
             model="cc/m1",
             buckets={"943": {"n": 3, "rate": 1.5, "at": 100.0}},
-            rate=1.25, rate_prev=1.0, share=0.375, util=0.5, cum=42.0,
+            rate=1.25, rate_prev=1.0, cum=42.0,
             ph_mean=0.5, ph_var=0.25, ph_sum=1.5, ph_min=-1.0, ph_max=2.0, ph_n=7,
             shift_ts=150.0, updated=160.0, notes={"why": "test"},
         )

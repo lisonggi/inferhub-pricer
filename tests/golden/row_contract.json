@@ -18,7 +18,7 @@
     "second",
     "secondPctOff",
     "depth",
-    "supply",
+    "sellers",
     "refPrice",
     "refPctOff",
     "refUnits",
@@ -27,19 +27,11 @@
     "marketMinPctOff",
     "lastRate",
     "lastRatePctOff",
-    "avgPriceIn",
-    "tierUnits",
-    "rivalUnits",
-    "myModelEnabled",
-    "myUnitsTotal",
-    "routable",
+    "floorUnits",
     "lastSaleAgo",
     "farmSales",
     "incomeTotal",
-    "share",
-    "util",
     "salesRate",
-    "capacityFull",
     "maxPctOff",
     "maxPctOffSource",
     "strategyLabel",
@@ -150,12 +142,12 @@
     "depth": {
       "from": "depth",
       "round": null,
-      "note": "比我更便宜的档位数（已剔除我）"
+      "note": "比我更便宜的档位数（已扣掉我）"
     },
-    "supply": {
-      "from": "supply",
+    "sellers": {
+      "from": "sellers",
       "round": null,
-      "note": "对手供给总数（全部档位）"
+      "note": "对手簿的卖家总数（已扣掉我、已剔恶意竞价）"
     },
     "refPrice": {
       "from": "ref_price",
@@ -197,35 +189,10 @@
       "round": 2,
       "note": "最近一笔成交价的折扣 %"
     },
-    "avgPriceIn": {
-      "from": "avg_price_in",
+    "floorUnits": {
+      "from": "floor_units",
       "round": null,
-      "note": "市场平均成交价"
-    },
-    "tierUnits": {
-      "from": "tier_units",
-      "round": null,
-      "note": "撮合簿里我这一档一共几家（含我）"
-    },
-    "rivalUnits": {
-      "from": "rival_units",
-      "round": null,
-      "note": "最低价那一档的对手家数（已剔除我）"
-    },
-    "myModelEnabled": {
-      "from": "my_model_enabled",
-      "round": null,
-      "note": "该模型上我启用的账号数（upstream 口径，仅供参考）"
-    },
-    "myUnitsTotal": {
-      "from": "my_units_total",
-      "round": null,
-      "note": "该 upstream 下我的账号总数"
-    },
-    "routable": {
-      "from": "routable",
-      "round": null,
-      "note": "该 upstream 当前能接单的账号数"
+      "note": "最低合法价那一档的家数（已扣掉我）"
     },
     "lastSaleAgo": {
       "from": "last_sale_ago",
@@ -242,25 +209,10 @@
       "round": 6,
       "note": "这个模型累计给我赚了多少 USD（自本机开始记录成交流水起；平台没有按模型的收入接口）"
     },
-    "share": {
-      "from": "share",
-      "round": 4,
-      "note": "我的成交占市场成交的比例"
-    },
-    "util": {
-      "from": "util",
-      "round": 4,
-      "note": "产能利用率（1 = 全卖光）"
-    },
     "salesRate": {
       "from": "sales_rate",
       "round": 3,
       "note": "我这个模型的成交速率（笔/分钟）"
-    },
-    "capacityFull": {
-      "from": "capacity_full",
-      "round": null,
-      "note": "产能是否吃满（有号抽干 / 额度见底）"
     },
     "maxPctOff": {
       "from": "max_pct_off",
@@ -335,7 +287,7 @@
     "stateLabel": {
       "from": "派生",
       "round": null,
-      "note": "这一行现在处于什么状态（持续的）：已对齐 / 手动锁 / 不领跌 / 冷却 / 熔断 / 停售 / 防砸价 / 号池没货 / 额度用完 / 未上架 / 改价 —— 由原因码派生，别在前端再写一份"
+      "note": "这一行现在处于什么状态（持续的）：已对齐 / 手动锁 / 不领跌 / 冷却 / 熔断 / 停售 / 防砸价 / 额度用完 / 未上架 / 改价 —— 由原因码派生，别在前端再写一份"
     },
     "manualUntil": {
       "from": "manual_until",
