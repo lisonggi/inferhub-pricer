@@ -76,11 +76,10 @@ class TestValues(unittest.TestCase):
         self.assertIsNone(r["refPctOff"])
 
     def test_ratios_are_rounded(self):
-        r = rowview.project(result(share=0.123456, util=0.9999999, follow=0.1234567,
+        r = rowview.project(result(share=0.123456, util=0.9999999,
                                    sales_rate=1.2345678, pause_gained_pp=0.123456))
         self.assertEqual(r["share"], 0.1235)
         self.assertEqual(r["util"], 1.0)
-        self.assertEqual(r["follow"], 0.123)
         self.assertEqual(r["salesRate"], 1.235)
         self.assertEqual(r["pauseGainedPp"], 0.12)
 
@@ -89,10 +88,6 @@ class TestValues(unittest.TestCase):
         self.assertIs(r["capped"], True)
         self.assertIs(r["modelEnabled"], False)
         self.assertIs(r["pauseReady"], True)
-
-    def test_derived_rival_over_uses_my_effective_supply(self):
-        self.assertEqual(rowview.project(result(rival_units=30, my_units=10))["rivalOver"], 3.0)
-        self.assertIsNone(rowview.project(result(rival_units=30, my_units=0))["rivalOver"])
 
 
 class TestPatch(unittest.TestCase):

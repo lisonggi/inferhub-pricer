@@ -28,29 +28,17 @@
     "lastRate",
     "lastRatePctOff",
     "avgPriceIn",
-    "myUnits",
-    "myUnitsSource",
+    "tierUnits",
     "rivalUnits",
-    "rivalOver",
-    "rivalHeavy",
-    "slotCount",
-    "slotMethod",
-    "slotAge",
-    "slotStale",
     "myModelEnabled",
     "myUnitsTotal",
     "routable",
     "lastSaleAgo",
     "farmSales",
     "incomeTotal",
-    "unlisted",
-    "unlistedRounds",
     "share",
     "util",
-    "follow",
     "salesRate",
-    "trial",
-    "trialUntil",
     "capacityFull",
     "maxPctOff",
     "maxPctOffSource",
@@ -162,7 +150,7 @@
     "depth": {
       "from": "depth",
       "round": null,
-      "note": "比最低价更便宜的档位数"
+      "note": "比我更便宜的档位数（已剔除我）"
     },
     "supply": {
       "from": "supply",
@@ -214,50 +202,15 @@
       "round": null,
       "note": "市场平均成交价"
     },
-    "myUnits": {
-      "from": "my_units",
+    "tierUnits": {
+      "from": "tier_units",
       "round": null,
-      "note": "我的有效供给：真能卖这个模型的账号数"
-    },
-    "myUnitsSource": {
-      "from": "my_units_source",
-      "round": null,
-      "note": "供给怎么判出来的：measured/sold/no-book/estimate"
+      "note": "撮合簿里我这一档一共几家（含我）"
     },
     "rivalUnits": {
       "from": "rival_units",
       "round": null,
       "note": "最低价那一档的对手家数（已剔除我）"
-    },
-    "rivalOver": {
-      "from": "rival_over",
-      "round": null,
-      "note": "对手供给 ÷ 我的有效供给（倍数）"
-    },
-    "rivalHeavy": {
-      "from": "rival_heavy",
-      "round": null,
-      "note": "对手是否明显比我多（决定让价还是同价）"
-    },
-    "slotCount": {
-      "from": "slot_count",
-      "round": null,
-      "note": "撮合簿里我这一档一共几家（含对手）"
-    },
-    "slotMethod": {
-      "from": "slot_method",
-      "round": null,
-      "note": "这个供给数是怎么测出来的"
-    },
-    "slotAge": {
-      "from": "slot_age",
-      "round": null,
-      "note": "这个数是多少秒前测的"
-    },
-    "slotStale": {
-      "from": "slot_stale",
-      "round": null,
-      "note": "这个数已陈旧，该重新复核"
     },
     "myModelEnabled": {
       "from": "my_model_enabled",
@@ -289,16 +242,6 @@
       "round": 6,
       "note": "这个模型累计给我赚了多少 USD（自本机开始记录成交流水起；平台没有按模型的收入接口）"
     },
-    "unlisted": {
-      "from": "unlisted",
-      "round": null,
-      "note": "我比公开最低价便宜、撮合簿里却没我这一档"
-    },
-    "unlistedRounds": {
-      "from": "unlisted_rounds",
-      "round": null,
-      "note": "连续多少轮处于上一条状态"
-    },
     "share": {
       "from": "share",
       "round": 4,
@@ -307,27 +250,12 @@
     "util": {
       "from": "util",
       "round": 4,
-      "note": "产能利用率（1 = 全卖光），涨价的主信号"
-    },
-    "follow": {
-      "from": "follow",
-      "round": 3,
-      "note": "对手跟降倾向（0~1），高就说明价格战打不得"
+      "note": "产能利用率（1 = 全卖光）"
     },
     "salesRate": {
       "from": "sales_rate",
       "round": 3,
       "note": "我这个模型的成交速率（笔/分钟）"
-    },
-    "trial": {
-      "from": "trial",
-      "round": null,
-      "note": "试价：刚改过一次价，正在观察窗内（pending = 还在观察）"
-    },
-    "trialUntil": {
-      "from": "trial_until",
-      "round": 3,
-      "note": "试价观察窗到点时间（epoch 秒）：到点按成交判断这次改价有没有用；空 = 没在观察"
     },
     "capacityFull": {
       "from": "capacity_full",
@@ -402,12 +330,12 @@
     "actionLabel": {
       "from": "action_label",
       "round": null,
-      "note": "「动作」列那一格短词：改价 / 熔断 / 防砸价 / 额度用完 / 价格异常 / 数据过期 / 封顶 / 停售 / 已对齐 / 手动锁 / 试价中 / 观察中 / 不动"
+      "note": "「动作」列那一格短词：改价 / 熔断 / 防砸价 / 额度用完 / 价格异常 / 数据过期 / 封顶 / 停售 / 已对齐 / 手动锁 / 不领跌 / 不动"
     },
     "stateLabel": {
       "from": "派生",
       "round": null,
-      "note": "这一行现在处于什么状态（持续的）：已对齐 / 试价中 / 手动锁 / 观察中 / 没货 / 冷却 / 熔断 / 停售 / 防砸价 / 额度用完 / 未上架 / 改价 —— 由原因码派生，别在前端再写一份"
+      "note": "这一行现在处于什么状态（持续的）：已对齐 / 手动锁 / 不领跌 / 冷却 / 熔断 / 停售 / 防砸价 / 号池没货 / 额度用完 / 未上架 / 改价 —— 由原因码派生，别在前端再写一份"
     },
     "manualUntil": {
       "from": "manual_until",

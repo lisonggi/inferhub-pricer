@@ -428,24 +428,9 @@ class TestAccountsAndRecheck(ServerTestBase):
         after = (self.console.state.get("recheck") or {}).get("cc") or {}
         self.assertEqual(after.get("ts"), before.get("ts"), "失败了不该刷新时间戳")
 
-    def test_calibrate_dry_run_does_not_write(self):
-        """校准会改价 —— 演练模式必须一个都不写。"""
-        out = self.post("/api/calibrate", {"dry": True})
-        self.assertTrue(out["ok"])
-        self.assertEqual(self.hub.writes, [])
-        self.assertIn("planned", out)
-
-    def test_calibrate_can_target_a_single_model(self):
-        """「重测供给」只测点名的那一个模型，不把整张表都挪一遍（省请求、动静小）。"""
-        out = self.post("/api/calibrate", {"dry": True, "models": ["opus"]})
-        self.assertTrue(out["ok"])
-        self.assertEqual(list(out["planned"].keys()), ["opus"])
-
-    def test_calibrate_accepts_the_row_name_too(self):
-        """前端手里是整行名字（cc/sonnet），后端两种写法都得认。"""
-        out = self.post("/api/calibrate", {"dry": True, "models": ["cc/opus"]})
-        self.assertTrue(out["ok"])
-        self.assertEqual(list(out["planned"].keys()), ["opus"])
+    def test_calibrate_endpoint_is_gone(self):
+        """「校准我的有效挂出」随供给实测一起删掉了：定价只由卖法档位决定。"""
+        self.post("/api/calibrate", {"dry": True}, expect=404)
 
 
 class TestSnapshotRevision(ServerTestBase):
@@ -798,19 +783,21 @@ class TestPublicMarket(ServerTestBase):
         self.assertIsNone(sonnet["second"])
 
     def test_my_supply_is_stripped_from_rivals(self):
-        """公开行情里也有我自己：能定位到我的报价时先摘掉，别把自己当对手。"""
-        self.console.last = {"rows": [{"model": "cc/opus", "myPctOff": 97.0, "myUnits": 2}]}
+        """公开行情里也有我自己：能定位到我的报价时先摘掉一家，别把自己当对手。
+
+        平台按账号计数，没有按模型的账号数 —— 所以只摘一家（多剔会把对手也当自己）。
+        """
+        self.console.last = {"rows": [{"model": "cc/opus", "myPctOff": 97.0}]}
         try:
             with self._patch():
                 m = self.get("/api/market?force=1")
         finally:
             self.console.last = None
         opus = next(r for r in m["rows"] if r["model"] == "cc/opus")
-        self.assertEqual(opus["myUnits"], 2)
-        self.assertEqual(opus["mineRemoved"], 2)
+        self.assertEqual(opus["myPctOff"], 97.0)
         self.assertEqual(opus["floorUnits"], 1)          # 最低价档只剩对手
-        self.assertEqual(opus["supply"], 2)              # 4 - 我自己的 2
-        self.assertAlmostEqual(opus["floorIn"], 0.5)     # 我退出最低价后，地板抬到 0.5
+        self.assertEqual(opus["supply"], 3)              # 4 - 我自己那一家
+        self.assertAlmostEqual(opus["floorIn"], 0.15)    # 地板不变（同价还有别人）
 
     def test_market_flags_dump(self):
         with self._patch():

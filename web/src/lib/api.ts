@@ -78,11 +78,6 @@ export const api = {
       body: JSON.stringify(p),
     }),
 
-  // ---- 供给实测（双向差分，会短暂改价）----
-  /** 校准「我挂出了几家」。models 为空 = 全部模型一起量（贵）；给一两个模型名 = 只量这些 */
-  calibrate: (opts: { live?: boolean; dry?: boolean; models?: string[] } = {}) =>
-    req<CalibrateResult>("/api/calibrate", { method: "POST", body: JSON.stringify(opts) }),
-
   // ---- 让平台重新检查账号（账号/额度更新后必须做，否则不生效）----
   recheck: (p: { slug?: string; target?: string } = {}) =>
     req<RecheckResult>("/api/recheck", { method: "POST", body: JSON.stringify(p) }),
@@ -154,16 +149,6 @@ export interface RecheckResult {
   batches?: number
   probed?: number
   recovered?: number
-  error?: string
-}
-
-export interface CalibrateResult {
-  ok: boolean
-  live: boolean
-  planned?: Record<string, { from: number; to: number }>
-  models?: Record<string, { k: number | null; old: number | null; new: number | null; agree: boolean }>
-  agreed?: string
-  restored?: string
   error?: string
 }
 

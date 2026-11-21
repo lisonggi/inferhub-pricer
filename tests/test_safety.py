@@ -33,7 +33,7 @@ def cut(**kw):
 
     官方价 10、簿里最低 1.4（= 折扣 86%）、我在 84%（更贵）-> 稳价档要把我让到 86%。
     """
-    facts = make_facts(my_pct=84.0, book=((1.4, 300),), slot=10, **kw)
+    facts = make_facts(my_pct=84.0, book=((1.4, 300),), **kw)
     d = decide(facts, make_est(facts.model), P(max_pct_off=99.9))
     assert d.action == SET and d.delta_pp < 0, d
     return d
@@ -54,7 +54,7 @@ def deep_cut(**kw):
 
 def raise_(**kw):
     """造一个"往上抬价"的决策：我比市场主力价便宜。"""
-    facts = make_facts(my_pct=94.0, book=((2.0, 300),), slot=10, **kw)
+    facts = make_facts(my_pct=94.0, book=((2.0, 300),), **kw)
     d = decide(facts, make_est(facts.model), P(max_pct_off=99.9))
     assert d.action == SET, d
     return d

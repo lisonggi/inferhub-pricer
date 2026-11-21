@@ -2,23 +2,23 @@
 """测试共用：造 ModelFacts / ModelEstimate 的小工具。
 
 故意**不**直接构造 dataclass，而是走 sensing.build —— 这样测控制层时，
-"我几家 / 对手几家"就是感知层真实算出来的，跟线上一条路径。
+"对手几家"就是感知层真实算出来的，跟线上一条路径。
 """
 from __future__ import annotations
-
-import time
 
 from inferhub_pricer import sensing
 from inferhub_pricer.estimate import ModelEstimate
 from inferhub_pricer.price import price_of
 
 
-def make_facts(official: float = 10.0, my_pct=80.0, book=((2.0, 30),), slot=None,
+def make_facts(official: float = 10.0, my_pct=80.0, book=((2.0, 30),),
                routable=None, not_priced: bool = False, drained=None, remaining=None,
-               sales=None, swap=None, prev_nobook: bool = False, streak: int = 0,
-               model: str = "cc/m1", max_ask=None, listed: int = 10,
+               sales=None, model: str = "cc/m1", max_ask=None, listed: int = 10,
                market_volume=None, market_tokens=None, market_avg=None):
-    """book = [(价位, 该档卖家数)]；slot = 实测我几家（None = 还没量出来）。"""
+    """book = [(价位, 该档卖家数)]（含我自己）；routable = 这个 upstream 能接单的账号数。
+
+    剔除自己用的是 routable 上界（见 sensing._remove_self），不再有"实测 k"这个参数。
+    """
     ask = None if not_priced else (price_of(official, my_pct) if my_pct is not None else None)
     row = {
         "officialInputPerMtok": str(official),
@@ -33,10 +33,8 @@ def make_facts(official: float = 10.0, my_pct=80.0, book=((2.0, 30),), slot=None
         "avgPriceIn": None if market_avg is None else str(market_avg),
     }
     card = {"pricePointsIn": [[p, c] for p, c in book]}
-    slot_rec = None if slot is None else {"k": slot, "ts": time.time(), "method": "probe"}
     return sensing.build(row, card, {}, model, routable=routable, drained_ratio=drained,
-                         remaining_pct=remaining, sales=sales, slot_rec=slot_rec,
-                         swap=swap, prev_nobook=prev_nobook, streak=streak)
+                         remaining_pct=remaining, sales=sales)
 
 
 def make_est(model: str = "cc/m1", **kw) -> ModelEstimate:

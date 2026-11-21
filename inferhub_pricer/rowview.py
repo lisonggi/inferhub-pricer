@@ -3,8 +3,8 @@
 
 为什么要有这个模块：同一个决策行以前被投影了五次 —— dataclass 字段、`ModelResult.row()`
 的驼峰字典、手写的 TS `Row` 接口、以及控制台里 4 个没有校验的 `{**r, **fields}` 改写。
-契约因此一直在漏：`slotCount` / `slotMethod` / `slotAge` / `slotStale` 生产出来但零消费者，
-而 TS 接口手写到第 57 个键就漂了。加一列「停售」相关的字段要改 7 个文件。
+契约因此一直在漏：字段生产出来但零消费者，而 TS 接口手写到第 57 个键就漂了。
+加一列「停售」相关的字段要改 7 个文件。
 
 现在只有一张表 `FIELDS`：
 
@@ -68,7 +68,7 @@ FIELDS: List[Field] = [
     F("floorPctOff", P("floor"), 2, "市场最低价对应的折扣 %"),
     F("second", "second", None, "次低档价格"),
     F("secondPctOff", P("second"), 2, "次低档对应的折扣 %"),
-    F("depth", "depth", None, "比最低价更便宜的档位数"),
+    F("depth", "depth", None, "比我更便宜的档位数（已剔除我）"),
     F("supply", "supply", None, "对手供给总数（全部档位）"),
     F("refPrice", "ref_price", None, "市场主力价（跳过零星小档）"),
     F("refPctOff", P("ref_price"), 2, "市场主力价的折扣 %——定价相对它来定"),
@@ -79,16 +79,9 @@ FIELDS: List[Field] = [
     F("lastRate", "last_rate", None, "最近一笔成交价"),
     F("lastRatePctOff", P("last_rate"), 2, "最近一笔成交价的折扣 %"),
     F("avgPriceIn", "avg_price_in", None, "市场平均成交价"),
-    # -- 我的供给（到底是几家号在卖）--------------------------------------
-    F("myUnits", "my_units", None, "我的有效供给：真能卖这个模型的账号数"),
-    F("myUnitsSource", "my_units_source", None, "供给怎么判出来的：measured/sold/no-book/estimate"),
+    # -- 对手 --------------------------------------------------------------
+    F("tierUnits", "tier_units", None, "撮合簿里我这一档一共几家（含我）"),
     F("rivalUnits", "rival_units", None, "最低价那一档的对手家数（已剔除我）"),
-    F("rivalOver", "rival_over", None, "对手供给 ÷ 我的有效供给（倍数）"),
-    F("rivalHeavy", "rival_heavy", None, "对手是否明显比我多（决定让价还是同价）"),
-    F("slotCount", "slot_count", None, "撮合簿里我这一档一共几家（含对手）"),
-    F("slotMethod", "slot_method", None, "这个供给数是怎么测出来的"),
-    F("slotAge", "slot_age", None, "这个数是多少秒前测的"),
-    F("slotStale", "slot_stale", None, "这个数已陈旧，该重新复核"),
     F("myModelEnabled", "my_model_enabled", None, "该模型上我启用的账号数（upstream 口径，仅供参考）"),
     F("myUnitsTotal", "my_units_total", None, "该 upstream 下我的账号总数"),
     F("routable", "routable", None, "该 upstream 当前能接单的账号数"),
@@ -96,16 +89,10 @@ FIELDS: List[Field] = [
     F("farmSales", "farm_sales", None, "这个模型最近窗口内我成交多少笔（不是所有模型合计）"),
     F("incomeTotal", "income_total", 6,
       "这个模型累计给我赚了多少 USD（自本机开始记录成交流水起；平台没有按模型的收入接口）"),
-    F("unlisted", "unlisted", None, "我比公开最低价便宜、撮合簿里却没我这一档"),
-    F("unlistedRounds", "unlisted_rounds", None, "连续多少轮处于上一条状态"),
     # -- 在线估计 ----------------------------------------------------------
     F("share", "share", 4, "我的成交占市场成交的比例"),
-    F("util", "util", 4, "产能利用率（1 = 全卖光），涨价的主信号"),
-    F("follow", "follow", 3, "对手跟降倾向（0~1），高就说明价格战打不得"),
+    F("util", "util", 4, "产能利用率（1 = 全卖光）"),
     F("salesRate", "sales_rate", 3, "我这个模型的成交速率（笔/分钟）"),
-    F("trial", "trial", None, "试价：刚改过一次价，正在观察窗内（pending = 还在观察）"),
-    F("trialUntil", "trial_until", 3,
-      "试价观察窗到点时间（epoch 秒）：到点按成交判断这次改价有没有用；空 = 没在观察"),
     F("capacityFull", "capacity_full", None, "产能是否吃满（有号抽干 / 额度见底）"),
     # -- 最高折扣 ----------------------------------------------------------
     F("maxPctOff", "max_pct_off", None, "这个模型当前生效的最高折扣"),
@@ -132,10 +119,10 @@ FIELDS: List[Field] = [
       "只有它为真时「解除熔断」才有东西可解"),
     F("dumping", "dumping", None, "有人砸价、我不跟 —— 不是熔断，下一轮会重新判，没有需要解除的东西"),
     F("actionLabel", "action_label", None,
-      "「动作」列那一格短词：改价 / 熔断 / 防砸价 / 额度用完 / 价格异常 / 数据过期 / 封顶 / 停售 / 已对齐 / 手动锁 / 试价中 / 观察中 / 不动"),
+      "「动作」列那一格短词：改价 / 熔断 / 防砸价 / 额度用完 / 价格异常 / 数据过期 / 封顶 / 停售 / 已对齐 / 手动锁 / 不领跌 / 不动"),
     F("stateLabel", lambda row: control.state_label(row.reason), None,
-      "这一行现在处于什么状态（持续的）：已对齐 / 试价中 / 手动锁 / 观察中 / 没货 / 冷却 / "
-      "熔断 / 停售 / 防砸价 / 额度用完 / 未上架 / 改价 —— 由原因码派生，别在前端再写一份"),
+      "这一行现在处于什么状态（持续的）：已对齐 / 手动锁 / 不领跌 / 冷却 / "
+      "熔断 / 停售 / 防砸价 / 号池没货 / 额度用完 / 未上架 / 改价 —— 由原因码派生，别在前端再写一份"),
     F("manualUntil", "manual_until", 3,
       "手动价的锁定期到点时间（epoch 秒）：这段时间引擎不覆盖你亲手定的价；空 = 没锁"),
     # -- 停售 --------------------------------------------------------------

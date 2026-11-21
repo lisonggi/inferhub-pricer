@@ -1,112 +1,38 @@
 # -*- coding: utf-8 -*-
-"""感知层测试：双向差分、跨轮记忆、事实构造。
+"""感知层测试：事实构造 + 「剔除我自己」。
 
-这一层是"我到底有几家号"的唯一真源，算错了后面全错，所以每条等式都要钉。
+这一层决定「市场主力价 / 最低价」是不是真的市场，算错了后面全错：
+剔得不够，我自己的价会变成"市场主力价"，于是档位永远已对齐、抢单档一路滑到底；
+剔得过头，市场主力价会往上移，白抬价。规则与代价见 sensing._remove_self。
 """
 from __future__ import annotations
 
 import sys
-import time
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from inferhub_pricer import sensing                                     # noqa: E402
-from inferhub_pricer.sensing import (SLOT_MAX_TTL, count_at,            # noqa: E402
-                                     measure_supply,
-                                     resolve_supply, supply_units)
-from tests.facts import make_facts                                      # noqa: E402
+from inferhub_pricer.sensing import count_at, _remove_self            # noqa: E402
+from tests.facts import make_facts                                    # noqa: E402
 
 
-class TestMeasureSupply(unittest.TestCase):
-    """一次改价 = 两条互相独立的等式，必须相等才采信。"""
+class TestRemoveSelf(unittest.TestCase):
+    """剔除规则：routable 是「我最多有几家」的上界。"""
 
-    def swipe(self, p0=2.0, p1=2.9, c00=5, c10=0, age=600):
-        return {"p0": p0, "p1": p1, "c00": c00, "c10": c10, "ts": time.time() - age}
+    def test_nothing_at_my_price_removes_nothing(self):
+        self.assertEqual(_remove_self(0, 54), 0)
 
-    def test_two_equations_agree(self):
-        swap = self.swipe()
-        # 旧档少 5 家、新档多 5 家 -> 我有 5 个号
-        self.assertEqual(measure_supply(swap, [(2.0, 0), (2.9, 5)]), (5, False, True))
+    def test_tier_not_bigger_than_my_accounts_is_all_mine(self):
+        self.assertEqual(_remove_self(54, 54), 54)     # 整档剔掉
+        self.assertEqual(_remove_self(10, 54), 10)     # 整档剔掉（更少也一样）
 
-    def test_disagreement_is_discarded(self):
-        """对手同期也在动价 -> 两条等式对不上 -> 样本作废，绝不猜。"""
-        swap = self.swipe()
-        self.assertEqual(measure_supply(swap, [(2.0, 0), (2.9, 3)]), (None, False, True))
+    def test_rivals_remain_when_tier_is_bigger_than_my_accounts(self):
+        self.assertEqual(_remove_self(100, 54), 54)    # 剩 46 家对手
 
-    def test_too_early_is_not_evaluated(self):
-        """公开簿 40~60 秒才刷新，改价后立刻看等于没看。"""
-        swap = self.swipe(age=1)
-        self.assertEqual(measure_supply(swap, [(2.0, 0), (2.9, 5)]), (None, False, False))
-
-    def test_zero_zero_needs_repeated_confirmation(self):
-        swap = self.swipe()
-        # 两条等式都落在 0：可能是真 0，也可能是簿还没刷新
-        self.assertEqual(measure_supply(swap, [(2.0, 5), (2.9, 0)]), (None, True, True))
-
-    def test_not_listed_before_uses_new_tier_only(self):
-        """改价前簿里根本没有我这一档 -> 只能靠"新档多出来的"这一条。"""
-        swap = self.swipe(c00=0, c10=0)
-        self.assertEqual(measure_supply(swap, [(2.0, 0), (2.9, 7)]), (7, False, True))
-
-    def test_no_swap_no_opinion(self):
-        self.assertEqual(measure_supply(None, [(2.0, 5)]), (None, False, False))
-
-
-class TestResolveSupply(unittest.TestCase):
-    """跨轮记忆的取舍：没时间戳/太旧的一律不采信。"""
-
-    def test_missing_timestamp_is_ignored(self):
-        """老版本 state.json 里存的是裸整数（没有 ts）-> 丢掉重测。"""
-        out = resolve_supply(7, None, [(2.0, 30)], routable=13)
-        self.assertIsNone(out["k"])
-
-    def test_stale_beyond_max_ttl_is_ignored(self):
-        rec = {"k": 9, "ts": time.time() - SLOT_MAX_TTL - 10}
-        self.assertIsNone(resolve_supply(rec, None, [(2.0, 30)], routable=13)["k"])
-
-    def test_fresh_measurement_is_used(self):
-        rec = {"k": 9, "ts": time.time() - 60, "method": "swap"}
-        out = resolve_supply(rec, None, [(2.0, 30)], routable=13)
-        self.assertEqual((out["k"], out["method"]), (9, "swap"))
-        self.assertFalse(out["stale"])
-
-    def test_routable_zero_wins_immediately(self):
-        """平台说一个号都路由不了 -> 立刻认 0，不用等差分。"""
-        out = resolve_supply({"k": 9, "ts": time.time(), "method": "swap"}, None,
-                             [(2.0, 30)], routable=0)
-        self.assertEqual((out["k"], out["method"]), (0, "routable0"))
-
-    def test_swap_overrides_memory(self):
-        rec = {"k": 9, "ts": time.time() - 60, "method": "swap"}
-        swap = {"p0": 2.0, "p1": 2.9, "c00": 5, "c10": 0, "ts": time.time() - 600}
-        out = resolve_supply(rec, swap, [(2.0, 0), (2.9, 5)], routable=13)
-        self.assertEqual((out["k"], out["method"]), (5, "swap"))
-
-
-class TestSupplyUnits(unittest.TestCase):
-    """「我这个模型的有效供给」= 数字 + 来源，优先级必须是硬的。"""
-
-    def test_measured_wins(self):
-        self.assertEqual(supply_units(12, 20, 5, 60, 1800, False, 13, 175), (12, "measured"))
-
-    def test_recent_sale_proves_supply(self):
-        """没有实测时，最近成交证明"有货"，但仍不能把整档家数当成我的。"""
-        units, source = supply_units(None, 214, 3, 60, 1800, False, 13, 173)
-        self.assertEqual((units, source), (13, "sold"))       # min(214, 能接单 13)
-
-    def test_sale_beats_a_stale_zero(self):
-        """实测 0 与"最近真的成交过"矛盾时，成交是更硬的证据。"""
-        units, source = supply_units(0, 5, 3, 60, 1800, False, 13, 173)
-        self.assertEqual(source, "sold")
-        self.assertGreater(units, 0)
-
-    def test_not_listed_means_zero(self):
-        self.assertEqual(supply_units(None, 0, 0, None, 1800, True, 13, 173), (0, "no-book"))
-
-    def test_estimate_uses_capacity_not_whole_tier(self):
-        self.assertEqual(supply_units(None, 649, 0, None, 1800, False, 13, 173), (13, "estimate"))
+    def test_unknown_routable_only_removes_one(self):
+        self.assertEqual(_remove_self(20, None), 1)
+        self.assertEqual(_remove_self(20, 0), 1)
 
 
 class TestBuild(unittest.TestCase):
@@ -121,22 +47,37 @@ class TestBuild(unittest.TestCase):
         self.assertIsNone(f.my_price)
 
     def test_ladder_excludes_my_own_accounts(self):
-        """我这一档 20 家、实测我有 12 家 -> 对手 8 家（不能把自己当对手）。"""
-        f = make_facts(my_pct=80.0, book=((2.0, 20), (3.0, 5)), slot=12)
-        self.assertEqual(f.my_units, 12)
-        self.assertEqual(f.rival_units, 8)
-        self.assertEqual(f.rivals_same_price, 8)
+        """我这一档 30 家、能接单 12 个 -> 至少 18 家是对手（不能把自己当对手）。"""
+        f = make_facts(my_pct=80.0, book=((2.0, 30), (3.0, 5)), routable=12)
+        self.assertEqual(f.removed, 12)
+        self.assertEqual(f.rival_units, 18)
+        self.assertEqual(f.tier_units, 30)
         self.assertAlmostEqual(f.floor, 2.0, places=9)
+        self.assertAlmostEqual(f.ref_price, 2.0, places=9)
 
-    def test_uncalibrated_only_removes_one(self):
-        """还没量出来时只敢剔 1 家 —— 剔整档会误判"我最便宜"然后乱涨价。"""
+    def test_whole_tier_was_me(self):
+        f = make_facts(my_pct=80.0, book=((2.0, 54),), routable=54)
+        self.assertIsNone(f.floor)
+        self.assertEqual(f.rival_units, 0)
+        self.assertEqual(f.tier_units, 54)
+
+    def test_unknown_routable_keeps_the_tier(self):
+        """读不到 routable 时只敢剔 1 家（最少假设），剩下的由「不领跌」兜底。"""
         f = make_facts(my_pct=80.0, book=((2.0, 20),), listed=175)
+        self.assertEqual(f.removed, 1)
         self.assertEqual(f.rival_units, 19)
 
-    def test_all_mine_means_no_rivals(self):
-        f = make_facts(my_pct=80.0, book=((2.0, 7),), slot=7)
-        self.assertIsNone(f.floor)
-        self.assertEqual(f.my_units, 7)
+    def test_market_reference_skips_thin_tails(self):
+        """零星小档不能当市场主力价。"""
+        f = make_facts(my_pct=90.0,
+                       book=((0.4, 1), (0.5, 2), (2.0, 300)))
+        self.assertAlmostEqual(f.ref_price, 2.0, places=9)
+        self.assertEqual(f.ref_units, 300)
+        self.assertEqual(f.rival_units, 1)
+
+    def test_rival_floor_pct(self):
+        f = make_facts(my_pct=80.0, book=((2.0, 30),), routable=12)
+        self.assertAlmostEqual(f.rival_floor_pct, 80.0, places=6)
 
     def test_capacity_full_from_drained_accounts(self):
         f = make_facts(drained=1.0)
@@ -147,21 +88,13 @@ class TestBuild(unittest.TestCase):
         self.assertTrue(make_facts(remaining=3.0).capacity_full)
         self.assertFalse(make_facts(remaining=60.0).capacity_full)
 
-    def test_dominant_flag(self):
-        self.assertTrue(make_facts(book=((2.0, 75),), slot=71).dominant)
-        self.assertFalse(make_facts(book=((2.0, 32),), slot=2).dominant)
-
-    def test_unlisted_needs_two_rounds(self):
-        """我比最低价还便宜、簿里却没我这一档：等两轮再下结论（躲目录延迟）。"""
-        on, streak = sensing.book_state(2.0, 3.0, False, False, 0)
-        self.assertEqual((on, streak), (False, 1))
-        on, streak = sensing.book_state(2.0, 3.0, False, on, streak)
-        self.assertEqual((on, streak), (True, 2))
-        # 平台把我挂回来了 -> 立刻退出
-        self.assertEqual(sensing.book_state(2.0, 2.0, False, True, 2), (False, 0))
-
-    def test_laggy_catalog_keeps_previous_state(self):
-        self.assertEqual(sensing.book_state(2.0, 3.0, True, True, 2), (True, 2))
+    def test_sales_window(self):
+        now = 1_000_000.0
+        sales = {"by_model": {"cc/m1": now - 60}, "window_by_model": {"cc/m1": 3},
+                 "window": 1800.0, "now": now}
+        f = make_facts(sales=sales)
+        self.assertEqual(f.my_sales, 3)
+        self.assertEqual(f.last_sale_ago, 60)
 
     def test_count_at(self):
         self.assertEqual(count_at([(2.0, 5)], 2.0), 5)

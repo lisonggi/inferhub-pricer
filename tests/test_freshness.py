@@ -3,15 +3,14 @@
 
 用户的原话：「数据都不对，那么决策就不对，所以决策要实时根据数据决定。」
 
-这条约束拆成四条，每条都有测试盯着：
+这条约束拆成三条，每条都有测试盯着：
 
 1. **刷新 = 零副作用。** 演练（dry-run）连跨轮记忆都不许动。以前 dry-run 会把
-   state 改在内存里再丢掉，一次「刷新」就能把"该回撤 / 该同步市场价"的意图悄悄抹掉 ——
-   下一轮真跑时就不撤了，而用户以为只是看了你一眼。
+   state 改在内存里再丢掉，一次「刷新」就能把跨轮状态悄悄改掉 ——
+   而用户以为只是看了你一眼。
 2. **每一行都带 dataAt。** 决策是拿什么时刻读到的数据算的，界面上看得见。
 3. **数据旧了宁可不动。** 从读到算到写，如果已经过去太久（读取慢 / 限流排队），
    这一轮就不改价 —— 拿旧数据下单比不动更糟。
-4. **校准不碰停售的格。** 停售 = 不派单，探针不该去改它的价。
 """
 from __future__ import annotations
 
@@ -81,9 +80,9 @@ class TestRefreshHasNoSideEffects(unittest.TestCase):
         self.assertEqual(state, {}, "演练/刷新不许在跨轮记忆里留下任何东西")
         self.assertEqual(hub.writes, [])
 
-    def test_refresh_cannot_cancel_a_pending_rollback(self):
-        """真跑一轮（写下 state：改价记录 / 供给实测 / 试价窗口）之后，
-        一次刷新不能把这份记忆改掉一点点 —— 否则"该回撤"的意图就没了。"""
+    def test_refresh_cannot_touch_the_memory(self):
+        """真跑一轮（写下 state：改价记录 / 冷却 / 成交流水）之后，
+        一次刷新不能把这份记忆改掉一点点 —— 否则下一轮就基于被污染的数据决策。"""
         rows = [row()]
         hub = hub_for(rows=rows)
         state = {}
@@ -149,24 +148,6 @@ class TestStaleDataNeverBecomesAPrice(unittest.TestCase):
         self.assertEqual(report.changed, 1)
 
 
-class TestCalibrationRespectsPause(unittest.TestCase):
-    def test_paused_models_are_not_probed(self):
-        """停售的格不参与比价，校准也不许去挪它的价。"""
-        rows = [row(), row(upid="m2", uuid="cc-m2", enabled=False, enabledProviderCount=0)]
-        hub = hub_for(rows=rows)
-        out = ih.Engine(hub, cfg(), {}, LOG).calibrate_slots(live=False)
-        self.assertTrue(out.get("planned"), out)
-        self.assertIn("m1", out["planned"])
-        self.assertNotIn("m2", out["planned"], "校准探针去碰了停售的模型")
-
-    def test_dry_calibration_writes_nothing(self):
-        hub = hub_for()
-        state = {}
-        ih.Engine(hub, cfg(), state, LOG).calibrate_slots(live=False)
-        self.assertEqual(hub.writes, [])
-        self.assertEqual(state, {}, "演练校准不该落地任何东西")
-
-
 class TestCapacityFullNoLongerDriftsThePrice(unittest.TestCase):
     """产能吃满**不再是涨价的理由**（用户："货快卖光了，往贵里调，搞的都他妈卖不出去了"）。
 
@@ -191,14 +172,14 @@ class TestCapacityFullNoLongerDriftsThePrice(unittest.TestCase):
         self.assertNotIn("涨价", r.reason_text + (r.note or ""))
 
     def test_strategy_decides_the_direction(self):
-        """同一份市场：稳价档不动，抢单档让一格，惜售档抬到主力价上面。"""
+        """同一份市场（主力 94.3%）：稳价档不动，抢单档让一格，惜售档抬到主力价上面。"""
         steady = ih.Engine(self._hub(94.3), cfg(), {}, LOG).run(live=False).rows[0]
         self.assertEqual(steady.action, "hold")
 
-        fast = ih.Engine(self._hub(94.3), cfg(strategy="fast"), {}, LOG).run(live=False).rows[0]
+        fast = ih.Engine(self._hub(94.2), cfg(strategy="fast"), {}, LOG).run(live=False).rows[0]
         self.assertAlmostEqual(fast.target_pct_off, 94.4, places=6)      # 比主力便宜一格
 
-        shy = ih.Engine(self._hub(94.3), cfg(strategy="shy"), {}, LOG).run(live=False).rows[0]
+        shy = ih.Engine(self._hub(94.2), cfg(strategy="shy"), {}, LOG).run(live=False).rows[0]
         self.assertAlmostEqual(shy.target_pct_off, 94.0, places=6)       # 比主力贵
         self.assertGreater(shy.target_price or 0, shy.my_price or 0)
 

@@ -25,8 +25,6 @@ interface Props {
   onClearHalt: (models: string[]) => Promise<void>
   onSetSell: (models: string[], enabled: boolean, minutes?: number) => Promise<void>
   sellJob?: Status["sell"]
-  /** 正在校准的模型（量「我挂出了几家」；全局校准时是全部行一起亮） */
-  probing?: Set<string>
 }
 
 /** 每秒走一次的时钟（只在停售行里用，别让整张表跟着重渲染）。 */
@@ -67,8 +65,8 @@ function StateBadge({ r }: { r: Row }) {
   const now = useNow()
   const label = r.stateLabel || ""
   if (!label || label === "改价" || label === "不动") return null
-  // 只有"手动锁 / 试价中"有到点时间，其余是持续状态（停售 / 熔断 …）
-  const until = label === "手动锁" ? r.manualUntil : label === "试价中" ? r.trialUntil : null
+  // 只有"手动锁"有到点时间，其余是持续状态（停售 / 熔断 / 不领跌 …）
+  const until = label === "手动锁" ? r.manualUntil : null
   let left = ""
   if (until) {
     const s = Math.max(0, Math.round(until - now / 1000))
@@ -77,7 +75,7 @@ function StateBadge({ r }: { r: Row }) {
   const cls =
     r.reasonKind === "safety" || r.reasonKind === "paused"
       ? "border-destructive/50 bg-destructive/[0.12] text-destructive"
-      : r.reasonKind === "capped" || label === "手动锁" || label === "观察中" || label === "冷却"
+      : r.reasonKind === "capped" || label === "手动锁" || label === "冷却"
         ? "border-warning/50 bg-warning/[0.12] text-warning"
         : "border-border bg-muted text-muted-foreground"
   return (
@@ -135,7 +133,7 @@ function PauseCell({ r, onResume, busy }: { r: Row; onResume: () => void; busy: 
 }
 
 export function DeskTable(props: Props) {
-  const { snap, busy, dryRun, selected, modelCaps, sellJob, probing } = props
+  const { snap, busy, dryRun, selected, modelCaps, sellJob } = props
   const [q, setQ] = useState("")
   const [onlyChanges, setOnlyChanges] = useState(false)
   const [picked, setPicked] = useState<Set<string>>(new Set())
@@ -443,8 +441,7 @@ export function DeskTable(props: Props) {
                   onClick={() => props.onSelect(r)}
                   className={cn(
                     "group cursor-pointer border-b border-border/70 text-[12px] hover:bg-accent/50",
-                    isSel && "desk-row-selected",
-                    probing?.has(r.model) && "bg-primary/[0.06]"
+                    isSel && "desk-row-selected"
                   )}
                 >
                   <td className="desk-pin sticky left-0 z-10 px-1.5 py-[6px]" onClick={(e) => e.stopPropagation()}>
@@ -474,22 +471,13 @@ export function DeskTable(props: Props) {
                       >
                         {r.model}
                       </button>
-                      {/* 停售 / 已对齐 / 试价中 / 手动锁 … 都由 StateBadge 显示（字是后端给的） */}
+                      {/* 停售 / 已对齐 / 不领跌 / 手动锁 … 都由 StateBadge 显示（字是后端给的） */}
                       {upper !== undefined && (
                         <span className="num text-[9px] text-muted-foreground" title="这个模型单独设了最高折扣">
                           ≤{upper}%
                         </span>
                       )}
                       <StateBadge r={r} />
-                      {probing?.has(r.model) && (
-                        <span
-                          className="flex items-center gap-1 rounded-sm border border-primary/60 bg-primary/10 px-1 text-[9px] brass"
-                          title="正在校准这一格「我挂出了几家」：临时抬到一个没人出价的价位，量完自动还原"
-                        >
-                          <Loader2 aria-hidden="true" className="h-2.5 w-2.5 animate-spin" />
-                          校准中
-                        </span>
-                      )}
                     </div>
                   </td>
 
@@ -536,14 +524,14 @@ export function DeskTable(props: Props) {
                     </span>
                   </td>
 
-                  {/* 供给 */}
+                  {/* 供给（对手侧；我自己的账号数平台没有按模型的字段，不再猜） */}
                   <td className="px-2 py-[6px]">
                     <span className="num block text-right">
-                      <span className="brass">{r.myUnits ?? "—"}</span>
-                      <span className="text-muted-foreground"> / {r.rivalUnits ?? "—"}</span>
+                      <span className="brass">{r.rivalUnits ?? "—"}</span>
+                      <span className="text-muted-foreground"> / {r.supply ?? "—"}</span>
                     </span>
                     <span className="num block text-right text-[10px] text-muted-foreground">
-                      {r.capacityFull ? "产能吃满" : r.util !== null ? `产能 ${Math.round(r.util * 100)}%` : r.myUnitsSource}
+                      {r.capacityFull ? "产能吃满" : r.util !== null ? `产能 ${Math.round(r.util * 100)}%` : `我这一档 ${r.tierUnits ?? "—"} 家`}
                     </span>
                   </td>
 

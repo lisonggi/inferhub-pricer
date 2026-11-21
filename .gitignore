@@ -45,6 +45,9 @@ web/dist/
 web/.vite/
 *.tsbuildinfo
 
+# ===== 本机会话记忆（skill 用，不属于项目代码） =====
+.opencode-memory/
+
 # ===== 编辑器 / 系统 =====
 .idea/
 .vscode/

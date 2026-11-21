@@ -49,8 +49,6 @@ PACKAGE_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = PACKAGE_DIR.parent          # 从源码运行时 = 仓库根目录
 # 配置 / 状态 / 日志放哪：默认当前工作目录，可用环境变量覆盖（Docker / 服务端部署）
 PAUSE_PROBE = 20              # 停售期间多久探一次市场（秒）：1~5 分钟的停售要靠它及时恢复
-AUTO_PROBE_WAIT = 20.0        # 自动校准：抬价后等多少秒再看簿（比手动校准短，够一个刷新周期）
-AUTO_PROBE_ROUNDS = 2         # 自动校准：最多等几轮
 
 DATA_DIR = Path(os.environ.get("INFERHUB_DATA_DIR") or Path.cwd())
 
@@ -99,7 +97,7 @@ class PublicMarket:
         self._last_try = 0.0
         self._attempts = 0
         self._last_rates: dict[str, float] = {}
-        self.mine = mine          # () -> {模型: (我的 pctOff, 我的账号数)}，用于把"我自己"从供给里剔掉
+        self.mine = mine          # () -> {模型: 我的 pctOff}，用于把"我自己"从公开挂单里剔掉
 
     # -- 对外 --
     def snapshot(self, cfg: dict, force: bool = False, wait: float = 0.0) -> dict:
@@ -204,20 +202,18 @@ class PublicMarket:
 
             # 公开目录里的挂单是「所有人的」，包含我自己。能定位到我的报价时先把我自己摘掉，
             # 这样"对手供给"才是纯对手（否则会把自己当成对手，白让利润）。
-            my_units = None
-            my_removed = 0
+            # 平台按账号计数，我只摘掉 1 家：其余同价的我仍在里面，但那是"多剔"的方向
+            # （把主力价往真实市场推），不会被自己钉死。
+            my_pct = None
             rivals = asks_in
             if o_in and item["id"] in mine:
-                my_pct, my_units = mine[item["id"]]
-                my_price = o_in * (1 - float(my_pct) / 100.0)
+                my_pct = float(mine[item["id"]])
+                my_price = o_in * (1 - my_pct / 100.0)
                 tol = max(market_mod.TICK_SHARE * tick, my_price * 0.0005)
-                kept = []
-                for a in asks_in:
-                    if my_removed < int(my_units) and abs(a - my_price) <= tol:
-                        my_removed += 1
-                        continue
-                    kept.append(a)
-                rivals = kept
+                for i, a in enumerate(asks_in):
+                    if abs(a - my_price) <= tol:
+                        rivals = asks_in[:i] + asks_in[i + 1:]
+                        break
             if not rivals:
                 # 只有我自己在卖（或摘完就空了）：没有对手
                 rows.append({
@@ -228,7 +224,7 @@ class PublicMarket:
                     "floorOut": round(asks_out[0], 8) if asks_out else None,
                     "floorPctOff": round(100 * (1 - asks_in[0] / o_in), 2) if o_in else None,
                     "floorUnits": 0, "tier": 0, "supply": 0,
-                    "myUnits": my_units, "mineRemoved": my_removed,
+                    "myPctOff": round(my_pct, 2) if my_pct is not None else None,
                     "second": None, "secondPctOff": None,
                     "maxAskIn": round(asks_in[-1], 8), "spreadX": None,
                     "lastRate": rates.get(item["id"]),
@@ -254,8 +250,7 @@ class PublicMarket:
                 "floorUnits": v.floor_units,
                 "tier": v.floor_units,
                 "supply": v.supply,
-                "myUnits": my_units,
-                "mineRemoved": my_removed,
+                "myPctOff": round(my_pct, 2) if my_pct is not None else None,
                 "second": round(second, 8) if second else None,
                 "secondPctOff": round(100 * (1 - second / o_in), 2) if (o_in and second) else None,
                 "maxAskIn": round(v.max_price, 8) if v.max_price else None,
@@ -327,9 +322,6 @@ class Console:
         self.job: dict = {"state": "idle", "startedAt": None, "finishedAt": None,
                           "live": False, "error": None}
         # 停售/恢复的进度（一键全部要发 N 次请求，不能让浏览器干等）
-        # 自动校准的后台任务（长时间没卖出去 + 实测过期时才跑）
-        self.probe_job: dict = {"state": "idle", "model": None, "startedAt": None,
-                                "finishedAt": None, "result": None, "error": None}
         self.sell_job: dict = {"state": "idle", "total": 0, "done": 0,
                                "enabled": False, "startedAt": None,
                                "finishedAt": None, "error": None}
@@ -369,7 +361,6 @@ class Console:
         payload = dict(self.last or {"ts": None, "rows": [], "summary": None})
         payload["rev"] = self.rev
         payload["sell"] = self.sell_job
-        payload["probe"] = self.probe_job
         payload["running"] = self.job.get("state") == "running"
         return payload
 
@@ -420,8 +411,7 @@ class Console:
         result.raise_if_invalid()
         before_strategy = self.cfg.get("strategy")
         self.cfg.update(result.applied)
-        # 换档位 = 一条新指令：版本号 +1，引擎下一轮据此作废旧档位留下的待办
-        # （试价窗 / 回撤 / 恢复 / 冷却 / 手动锁）。
+        # 换档位 = 一条新指令：版本号 +1，引擎下一轮据此解锁手动价、按新档位重新对齐。
         # 两种都算"换"：值变了（参数页改的），或者这一笔请求就只带了档位这一个键
         # （状态条上点了一下 —— 点同一档也是"重新开始"的意思）。
         # 参数页"保存整份配置"时带的 strategy 是没变的旧值，不该重置任何东西。
@@ -529,7 +519,7 @@ class Console:
 
     # ---------- 公开行情 ----------
     def _my_positions(self) -> dict:
-        """{模型: (我的 pctOff, 我的账号数)}，来自最近一轮结果。
+        """{模型: 我的 pctOff}，来自最近一轮结果。
 
         公开行情是"所有人的挂单"，用它算对手供给时必须先把自己摘掉。
         """
@@ -538,7 +528,7 @@ class Console:
             pct = row.get("myPctOff")
             if pct is None:
                 continue
-            out[row["model"]] = (float(pct), int(row.get("myUnits") or 1))
+            out[row["model"]] = float(pct)
         return out
 
     def public_market(self, force: bool = False, wait: float = 0.0) -> dict:
@@ -815,72 +805,8 @@ class Console:
             self.last = payload
             if live:
                 self.save_state()
-                # 长时间没卖出去、而我这一格"挂出了几家"已经过期 -> 排队自动校准一次
-                self.schedule_auto_probe(report.rows, live=live)
             self.bump()                  # 新快照已就绪：立刻推给前端
             return payload
-
-    # ---------- 自动校准（长时间没卖出去 / 判定没号的那一格） ----------
-    def schedule_auto_probe(self, rows, live: bool = True) -> Optional[str]:
-        """挑一个该校准的模型，开一个后台线程去测；返回模型名（没挑到就是 None）。
-
-        为什么单独开线程：探针要「抬价 -> 等簿刷新 -> 还原」，前后一两分钟，
-        塞进主流程会把这一轮拖长，前端也会看不到进度。
-        """
-        if not live or self.demo or self.probe_job.get("state") == "running":
-            return None                     # 演练 / 没有真 key 时不动价，也不打扰自检
-        engine = Engine(self.get_hub(), self.cfg, self.state, self.log)
-        picked = engine.auto_probe_candidates(rows)
-        if not picked:
-            return None
-        model = picked[0]
-        self.probe_job = {"state": "running", "model": model, "startedAt": time.time(),
-                          "finishedAt": None, "result": None, "error": None}
-        self.log.info(f"自动校准：{model}（长时间没卖出去 / 判定没号，且上次校准已过期）")
-        self.bump()
-
-        def worker() -> None:
-            try:
-                with self.lock:
-                    eng = Engine(self.get_hub(), self.cfg, self.state, self.log)
-                    out = eng.calibrate_slots(live=True, models=[model],
-                                              wait=AUTO_PROBE_WAIT, rounds=AUTO_PROBE_ROUNDS)
-                    Store(self.state).put_probe(model, time.time())
-                    self.save_state()
-                k = ((out.get("models") or {}).get(model.split("/", 1)[-1]) or {})
-                self._patch_slot(model, k.get("k"), bool(k.get("agree")))
-                self.probe_job.update(state="done", finishedAt=time.time(),
-                                      result={"k": k.get("k"), "agree": k.get("agree")})
-                self.log.info(f"自动校准完成：{model} -> 我 {k.get('k')} 家"
-                              f"（两条等式{'一致' if k.get('agree') else '没对上'}）")
-            except Exception as e:  # noqa: BLE001
-                self.probe_job.update(state="error", finishedAt=time.time(), error=str(e))
-                self.log.err(f"自动校准失败：{model}: {e}")
-            finally:
-                self.bump()
-
-        threading.Thread(target=worker, name="auto-probe", daemon=True).start()
-        return model
-
-    # ---------- 校准「我的有效挂出」 ----------
-    def calibrate(self, live_requested: bool = False, force_dry: bool = False,
-                  models=None) -> dict:
-        """主动量一次「每个模型我到底挂出了几家」。会真的改价（换来精确数字）。
-
-        往"更贵"的方向挪 2pp，等公开簿刷新，再用两条等式交叉校验；最后一定还原。
-        """
-        live = bool(live_requested) and not force_dry and not bool(self.cfg.get("dry_run", True))
-        if not self.cfg.get("api_key") and not self.demo:
-            raise RuntimeError("还没有配置 API key")
-        self.verify_key()
-        with self.lock:
-            engine = Engine(self.get_hub(), self.cfg, self.state, self.log)
-            # models 非空 = 只量这几个模型（界面上的「校准这一格」），一次只花 2~8 次请求
-            out = engine.calibrate_slots(live=live, models=models or None)
-            if live:
-                self.save_state()
-            self.bump()
-            return out
 
     def _publish_partial(self, rows: list, report, live: bool) -> None:
         """一轮进行中：每处理完一个模型就更新快照，前端立刻能看到新的价格。
@@ -983,21 +909,6 @@ class Console:
         self.bump()
         return {"ok": True, "applied": not dry, "pctOff": pct, "dry_run": dry,
                 "locked_seconds": 0 if dry else MANUAL_LOCK_SECONDS}
-
-    def _patch_slot(self, model: str, k, agree: bool) -> None:
-        """校准完，直接把最近快照里这一行的"我挂出了几家"改掉 —— 界面不用等下一轮。"""
-        rows = list((self.last or {}).get("rows") or [])
-        for i, row in enumerate(rows):
-            if row.get("model") != model:
-                continue
-            changes = {"slotAge": 0, "slotStale": False, "slotMethod": "probe"}
-            if agree and k is not None:
-                changes["myUnits"] = int(k)
-                changes["myUnitsSource"] = "measured"
-            rows[i] = rowview.patch(row, changes)
-            if self.last is not None:
-                self.last = {**self.last, "rows": rows, "ts": time.time()}
-            return
 
     def _patch_snapshot(self, uuid: str, pct: float, manual_until: Optional[float] = None) -> None:
         """手动改价后，直接把最近那次快照里这一行改掉 —— 界面不用等下一轮刷新。"""
@@ -1152,7 +1063,6 @@ class Console:
             "lastSummary": last.get("summary"),
             "failStreak": self._fail_streak,
             "sell": self.sell_job,
-            "probe": self.probe_job,
             "seq": self.seq,
         }
 
@@ -1291,10 +1201,6 @@ class Handler(BaseHTTPRequestHandler):
                                                      str(body.get("uuid") or ""),
                                                      float(body.get("pctOff")),
                                                      force=bool(body.get("force"))))
-            if path == "/api/calibrate":
-                return self._json(CONSOLE.calibrate(live_requested=bool(body.get("live")),
-                                                    force_dry=bool(body.get("dry")),
-                                                    models=body.get("models") or None))
             if path == "/api/recheck":
                 return self._json(CONSOLE.recheck(str(body.get("slug") or ""),
                                                   str(body.get("target") or "recoverable")))

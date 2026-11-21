@@ -2,6 +2,72 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [4.7.0] - 2026-11-22
+
+### 有档位就不要「我的有效挂出」：删掉整层供给实测 + 学习层，价格只由档位决定
+
+用户：「现在有了 用户自主选择策略的功能 就不需要考虑我的有效挂出了，把这个功能取消掉，
+是彻底清除，并且重新自己梳理从获取信息到自动出价的整个逻辑是否存在冲突，是否正确」
+
+**为什么删。** 定价意图已经由用户选的档位（惜售/稳价/抢单/压价/清仓）说清了；
+旧版还有第二套"自己找价"的东西，和档位锚点互相覆盖。近 43 小时线上日志（10725 行、
+921 轮、8143 条决策、723 次改价）的实测：
+
+```
+revert_raise 93 + recover_price 83 + rollback_ineffective 15 + park_no_supply 123
+= 314 次（43% 的改价）不是"对齐档位"，而是学习层的一次性待办
+```
+
+表现为 20 分钟一次的极限环：`space-bunny 64.0 ↔ 90.2`、`hy4flash-free 63.2 ↔ 64.1`、
+`minimax-m3.1-flash` 75 次改价 / 33 次方向反转。同一个模型同一小时里，
+"恢复到合理价"和"档位锚点"轮流说了算。
+
+**删掉的东西（彻底删除，不是开关）**
+
+- 供给实测：`sensing.measure_supply` / `SlotRecord` / `SwapRecord` / `ZeroStrikes` /
+  `NobookRecord`、`state.supply.{slots,swap,zero,nobook}`、引擎的探针与自动校准、
+  `POST /api/calibrate`、前端「校准 / 校准这一格 / 校准中」、`probe_job`
+- 学习层：`trial`（试价观察窗）、`rollback` / `recover_to` / `sellable_pct`（回撤与恢复）、
+  `revert_to` / `raise_ban_until`（撤回抬价）、`follow`（跟降倾向）、
+  `Decision.consumed/applied`（一次性待办销账）、原因码 `park_no_supply` /
+  `hold_no_supply` / `rollback_ineffective` / `recover_price` / `revert_raise` /
+  `hold_trial` / `hold_learning`、字段 `myUnits` / `slotCount` / `unlisted` / `trial` 等
+- 「产能吃满就自动涨价」与「我比最低价还便宜却不在簿里就当没货」两条判定
+
+**改成了什么**
+
+1. **决策链七道门**（`docs/core-logic.md` 是唯一权威）：
+   `缺官方价 → 没上架 → 没对手 → 号池没货 → 防砸价 → 手动锁 → 档位锚点`。
+   前六道都是"这一轮不该动价"，第七道才谈价格。
+2. **剔自己不再测量**：`removed = min(这一档家数, routable)`（`routable` 来自
+   `/publisher/pool`，是"我在这一档最多有几家"的上界）；读不到时只剔 1 家。
+   实测校验（2026-11-21，`codebuddy-cn` routable=54，24 个模型）：
+   新规则与旧的"实测 k"规则在 **21 个模型上参照价与锚点完全一致**，3 个差异全部是
+   "我自己的低价被误判成砸价"的修复。
+3. **新增护栏「不领跌」**（`hold_leading`）：市场最低价（已剔除我）就在我这个价上或更贵
+   → 这一轮不再往下让。让价只在"市场已经比我先动了"时发生。
+   边际成本≈0、体量不对称（我 71 家 vs 对手 4 家，每让 0.1pp 我损失 71 份利润率、
+   对手只损失 4 份），跟着小体量对手降价是不对称亏损。
+4. **防砸价的判据对象改成「市场主力价」**（不是最低价）：一个大几十家撑着的便宜档
+   本身就是市场，不能被同一把尺子否掉（线上 `glm-5.3`：档位说该挂 98.5%，
+   防砸价却说 98.5% 是砸价）。"比次低便宜 4 倍 / MAD 离群"这两把尺子只留给
+   **清仓档**用 —— 它是唯一会去追"全场最低价"的档位，判出僵尸尾巴就改用主力价。
+5. **换档位只解锁手动价**（旧档位已经没有待办可作废了）；同一档再点一次仍是"重新开始"。
+6. `state["supply"]` 键名保留（成交流水住在这里，改名会让水位归零、重复计数），
+   `Store.prune()` 清掉老版本留下的 `slots/swap/zero/nobook`。
+
+**影响**
+
+- 参数没变（还是只有 4 个核心 + 3 个钱的参数）；`model_max_pct_off` 照旧
+- 接口：`POST /api/calibrate` 删除；`/api/status` 的 `probe` 字段删除；
+  `/api/market` 行去掉 `myUnits` / `mineRemoved`（保留 `myPctOff`）
+- 行契约：删掉 `myUnits` / `myUnitsSource` / `rivalOver` / `rivalHeavy` / `slotCount` /
+  `slotMethod` / `slotAge` / `slotStale` / `unlisted` / `unlistedRounds` / `follow` /
+  `trial` / `trialUntil`，新增 `tierUnits`（我这一档一共几家，含我）
+- 前端：拆掉校准按钮/徽标/进度、删掉 Inspector 的供给实测与试价字段
+- 测试：479 → 397 条（删掉 `test_auto_probe.py` / `test_probe_tier.py` 与供给/学习层用例），
+  全绿；`--selftest` 22 个用例全过
+
 ## [4.6.1] - 2026-11-15
 
 ### 升级上来的第一轮：把旧版本留下的待办作废一次

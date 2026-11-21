@@ -26,11 +26,8 @@ interface Props {
   onMode: (live: boolean) => void
   onTheme: (t: Theme) => void
   onAccounts: () => void
-  onCalibrate: () => void
   /** 真的去市场读一遍，同时把我自己的挂单 / 账号 / 余额 / 收入重新拉一遍（不写价） */
   onRefresh: () => void
-  /** 正在校准（量价）：期间先别跑一轮 */
-  calibrating?: boolean
   /** 当前档位（shy / steady / fast / push / clear） */
   strategy?: string
   /** 档位选项（来自 /api/schema，别在前端再抄一份词） */
@@ -238,15 +235,6 @@ export function StatusRail(props: Props) {
           {!!status?.failStreak && (
             <span className="text-destructive" title="连续失败轮数">连败 {status.failStreak}</span>
           )}
-          {status?.probe?.state === "running" && (
-            <span
-              className="flex items-center gap-1 brass"
-              title="长时间没卖出去（或判定没号）的格子，正在自动校准「我挂出了几家」：临时抬到没人出价的价位，量完自动还原"
-            >
-              <Loader2 aria-hidden="true" className="h-3 w-3 animate-spin" />
-              校准 {status.probe.model?.split("/").slice(-1)[0] ?? ""}
-            </span>
-          )}
           {status?.sell?.state === "running" && (
             <span className="flex items-center gap-1 brass">
               <Loader2 className="h-3 w-3 animate-spin" />
@@ -287,7 +275,7 @@ export function StatusRail(props: Props) {
             variant="outline"
             className="h-7 px-2 text-[11px]"
             onClick={props.onRefresh}
-            disabled={running || props.calibrating}
+            disabled={running}
             title="真的去市场读一遍（/market + /catalog + 各 upstream 的报价），同时把我的挂单、账号状态、余额与收入重新拉一遍 —— 全程不写任何价格"
           >
             {running ? (
@@ -303,7 +291,7 @@ export function StatusRail(props: Props) {
               size="sm"
               className="h-7 px-2 text-[11px]"
               onClick={props.onRun}
-              disabled={running || props.calibrating}
+              disabled={running}
               title="让引擎跑一轮并真实改价（实盘）"
             >
               {running ? (
@@ -324,19 +312,6 @@ export function StatusRail(props: Props) {
             aria-label="账号管理"
           >
             <Wallet aria-hidden="true" className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            className="h-7 px-2 text-[11px]"
-            onClick={props.onCalibrate}
-            disabled={running || props.calibrating || !status?.hasKey}
-            title="量一次「我在每个模型挂出了几家」：临时抬到一个没人出价的价位，量完自动还原"
-          >
-            {props.calibrating ? (
-              <Loader2 aria-hidden="true" className="h-3 w-3 animate-spin" />
-            ) : null}
-            {props.calibrating ? "校准中" : "校准"}
           </Button>
           <Button
             size="sm"

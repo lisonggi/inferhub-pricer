@@ -69,7 +69,7 @@ class TestHaltedIsARealState(unittest.TestCase):
         state = {"safety": {"day": safety._today(time.time()), "cut_ticks": 0, "models": {},
                             "halted": {"cc/m1": time.time() + 600}, "streaks": {}}}
         # 让这一轮的决策是"想深层让价"（清仓档：比最低价还便宜一格），熔断才会挡在它前面
-        hub = hub_for([row(pct=86.0)], points=((1.4, 300),))
+        hub = hub_for([row(pct=84.0)], points=((1.4, 300),))
         report = ih.Engine(hub, cfg(strategy="clear"), state, LOG).run(live=True)
         r = report.rows[0]
         self.assertTrue(r.halted, "在熔断期里的行必须标出来（否则没有解除的入口）")
@@ -92,8 +92,8 @@ class TestDumpingIsNotAHalt(unittest.TestCase):
     def test_dumping_row_is_flagged_but_not_halted(self):
         """有人挂出离谱低价（低于恶意砸价线）：这单不跟，但那不是熔断，解除也没用。"""
         rows = [row(pct=84.0)]                             # 我 1.6
-        # 最低价 1.0、次低 5.0：便宜 5 倍 —— 僵尸挂单/恶意砸价的典型形态
-        hub = hub_for(rows, points=((1.0, 10), (5.0, 50)))
+        # 最低价 0.02 = 官方价的 0.2%，低于默认砸价线 0.5% -> 绝对线判砸价
+        hub = hub_for(rows, points=((0.02, 10), (5.0, 50)))
         state = {}
         report = ih.Engine(hub, cfg(), state, LOG).run(live=True)
         r = report.rows[0]

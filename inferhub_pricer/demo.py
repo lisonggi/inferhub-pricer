@@ -170,7 +170,7 @@ class DemoHub:
                 "balances": {"publisher_earnings": "0.000000"}}
 
     def ledger(self, page: int = 1, page_size: int = 100) -> dict:
-        """假成交流水：让 DEMO 里也能看到"最近有成交 -> 供给有效"的判定。"""
+        """假成交流水：让 DEMO 里也能看到"最近成交 / 成交速率 / 本机记录收入"。"""
         self.calls += 1
         if page > 1:
             return {"rows": [], "page": page, "pageSize": page_size, "hasMore": False}

@@ -2,13 +2,14 @@
 """控制层测试：**档位决定锚点，护栏决定底线**。
 
 定价策略只有一个意图来源 —— 用户选的档位（惜售 / 稳价 / 抢单 / 压价 / 清仓）；
-其余全是护栏（最高折扣 / 绝对底价 / 让价额度 / 熔断 / 试价观察窗）与保护（砸价不跟 / 没货不追价）。
+其余全是护栏（最高折扣 / 绝对底价 / 让价额度 / 熔断 / 不领跌）与保护
+（砸价不跟 / 号池没货不猜价）。
 
-⚠ 这里删掉了两样东西，都是有意的：
+⚠ 这里删掉了三样东西，都是有意的：
   1. 「产能吃满就自动涨价」—— 产能吃满只说明现在没货，不代表市场肯出更高价。
-     它每轮把价往上推一格，深折扣下每格就是几个点的价格，推着推着就没人买了。
-  2. 「卖不动就自动试一格 / 对手多就自动破价」—— 便宜多少由档位说话，不用机器猜。
-     想快就选抢单/压价/清仓，想守就选稳价/惜售。
+  2. 「卖不动就自动试一格 / 对手多就自动破价」—— 便宜多少由档位说话。
+  3. 「试价 -> 回撤 / 恢复到合理价 / 同步市场价」—— 那是第二个价格来源，会和档位
+     锚点互相覆盖（线上表现为 20 分钟一次的极限环，见 CHANGELOG 4.7.0）。
 """
 from __future__ import annotations
 
@@ -58,13 +59,13 @@ class TestStrategyLadder(unittest.TestCase):
 
     def test_steady_matches_the_market_bulk(self):
         """稳价：我比主力贵 -> 跟到主力价（一分不多让）。"""
-        d = run(make_facts(my_pct=75.0, book=((2.0, 30),), slot=25))
+        d = run(make_facts(my_pct=78.0, book=((2.0, 30),)))
         self.assertEqual((d.action, d.reason), (SET, Reason.MATCH))
         self.assertAlmostEqual(d.target_pct_off, 80.0, places=6)       # $2.00
         self.assertAlmostEqual(d.anchor_pct_off, 80.0, places=6)
 
     def test_steady_holds_when_already_there(self):
-        d = run(make_facts(my_pct=80.0, book=((2.0, 30),), slot=5))
+        d = run(make_facts(my_pct=80.0, book=((2.0, 30),)))
         self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_AT_TARGET))
         self.assertIsNone(d.target_pct_off)
         # 不再是那句"价格合适，不用动"：必须说清是哪个档位、锚点在哪一格
@@ -73,82 +74,166 @@ class TestStrategyLadder(unittest.TestCase):
 
     def test_steady_raises_back_to_the_bulk(self):
         """稳价：我比主力便宜 -> 抬回主力价（不白送利润）。"""
-        d = run(make_facts(my_pct=85.0, book=((2.0, 30),), slot=5))
+        d = run(make_facts(my_pct=85.0, book=((2.0, 30),)))
         self.assertEqual((d.action, d.reason), (SET, Reason.RAISE_MARKET))
         self.assertAlmostEqual(d.target_pct_off, 80.0, places=6)
         self.assertAlmostEqual(d.delta_pp, 5.0, places=6)              # 抬价 -> 正数
 
     def test_fast_undercuts_one_tick(self):
-        d = run(make_facts(my_pct=80.0, book=((2.0, 30),), slot=5), S("fast"))
+        d = run(make_facts(my_pct=78.0, book=((2.0, 30),)), S("fast"))
         self.assertEqual((d.action, d.reason), (SET, Reason.UNDERCUT))
         self.assertAlmostEqual(d.target_pct_off, 80.1, places=6)       # $1.99
 
     def test_push_undercuts_three_ticks(self):
-        d = run(make_facts(my_pct=80.0, book=((2.0, 30),), slot=5), S("push"))
+        d = run(make_facts(my_pct=78.0, book=((2.0, 30),)), S("push"))
         self.assertEqual(d.reason, Reason.UNDERCUT)
         self.assertAlmostEqual(d.target_pct_off, 80.3, places=6)
 
     def test_shy_stays_above_the_bulk(self):
         """惜售：挂得比主力贵（宁可不出单，也不贱卖）。"""
-        d = run(make_facts(my_pct=80.0, book=((2.0, 30),), slot=5), S("shy"))
-        self.assertEqual((d.action, d.reason), (SET, Reason.RAISE_MARKET))
+        d = run(make_facts(my_pct=78.0, book=((2.0, 30),)), S("shy"))
+        self.assertEqual((d.action, d.reason), (SET, Reason.UNDERCUT))
         self.assertAlmostEqual(d.target_pct_off, 79.7, places=6)       # $2.03
         self.assertGreater(d.target_price, 2.0, "惜售必须比主力贵")
 
     def test_clear_undercuts_the_cheapest_seller(self):
-        """清仓：压过全场最低一格（簿里最低 2.0，目标 1.99）。"""
-        d = run(make_facts(my_pct=80.0, book=((2.0, 30), (2.2, 5)), slot=5), S("clear"))
+        """清仓：压过全场最低一格（簿里最低 1.8，目标 1.78）。"""
+        d = run(make_facts(my_pct=78.0, book=((1.8, 5), (2.0, 30))), S("clear"))
         self.assertEqual(d.reason, Reason.UNDERCUT)
-        self.assertAlmostEqual(d.target_pct_off, 80.1, places=6)
-        self.assertLess(d.target_price, 2.0)
+        self.assertAlmostEqual(d.target_pct_off, 82.1, places=6)
+        self.assertLess(d.target_price, 1.8)
 
     def test_capacity_full_no_longer_raises_by_itself(self):
-        """**用户报的那个 bug 的回归**：产能吃满不再自动涨价。
-
-        以前「货快卖光了，往贵里调」每轮把价推高一格 -> 深折扣下每格几个点 ->
-        推着推着就没人买了。现在价由档位说话：产能吃满不构成涨价的理由。
-        """
-        d = run(make_facts(my_pct=80.0, book=((2.0, 30),), slot=5, drained=1.0))
+        """**用户报的那个 bug 的回归**：产能吃满不再自动涨价。"""
+        d = run(make_facts(my_pct=80.0, book=((2.0, 30),), drained=1.0))
         self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_AT_TARGET))
         self.assertIsNone(d.target_pct_off)
         self.assertNotIn("涨价", d.note)
 
     def test_no_quota_holds_instead_of_guessing(self):
         """号池一个能接单的账号都没有 -> 不动价（额度问题，不是价格问题）。"""
-        d = run(make_facts(my_pct=75.0, book=((2.0, 30),), slot=5, routable=0))
+        d = run(make_facts(my_pct=75.0, book=((2.0, 30),), routable=0))
         self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_NO_QUOTA))
         self.assertIsNone(d.target_pct_off)
         self.assertIn("额度问题", d.note)
 
 
+class TestDontLead(unittest.TestCase):
+    """不领跌：市场已经在我的价上，再让就是领着全市场往下滑。
+
+    这条护栏存在的前提是「剔自己」剔得够（见 sensing._remove_self）：
+    如果剔得不够，市场主力价会等于我自己的价，于是每轮都"再让一格"，一路滑到底。
+    """
+
+    def test_fast_holds_when_the_market_is_already_at_my_price(self):
+        d = run(make_facts(my_pct=80.0, book=((2.0, 30),)), S("fast"))
+        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_LEADING))
+        self.assertIsNone(d.target_pct_off)
+
+    def test_push_holds_when_the_market_is_already_at_my_price(self):
+        d = run(make_facts(my_pct=80.0, book=((2.0, 30),)), S("push"))
+        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_LEADING))
+
+    def test_clear_holds_when_i_am_tied_with_the_cheapest(self):
+        d = run(make_facts(my_pct=80.0, book=((2.0, 30),)), S("clear"))
+        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_LEADING))
+
+    def test_cut_is_allowed_when_the_market_has_already_moved_below_me(self):
+        """市场比我先动了（主力更便宜）-> 跟跌，不算领跌。"""
+        d = run(make_facts(my_pct=78.0, book=((2.0, 30),)), S("fast"))
+        self.assertEqual((d.action, d.reason), (SET, Reason.UNDERCUT))
+        self.assertAlmostEqual(d.target_pct_off, 80.1, places=6)
+
+    def test_raise_is_never_blocked(self):
+        """抬价永远放行：市场涨上去还不跟 = 白丢利润。"""
+        d = run(make_facts(my_pct=85.0, book=((2.0, 30),)))
+        self.assertEqual((d.action, d.reason), (SET, Reason.RAISE_MARKET))
+
+    def test_state_label(self):
+        d = run(make_facts(my_pct=80.0, book=((2.0, 30),)), S("fast"))
+        self.assertEqual(state_label(d.reason), "不领跌")
+
+
+class TestSelfRemoval(unittest.TestCase):
+    """剔自己：`routable` 是能接单的账号数上界。
+
+        档里家数 <= routable  -> 可能全是我，整档剔掉
+        档里家数 >  routable  -> 剩下的必有对手，这一档留在簿里
+    """
+
+    def test_whole_tier_was_me_so_there_is_no_competition(self):
+        d = run(make_facts(my_pct=80.0, book=((2.0, 54),), routable=54))
+        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_NO_COMPETITION))
+
+    def test_rivals_sharing_my_price_keep_the_tier(self):
+        f = make_facts(my_pct=80.0, book=((2.0, 100),), routable=54)
+        self.assertEqual(f.removed, 54)
+        self.assertEqual(f.rival_units, 46)
+        self.assertAlmostEqual(f.floor, 2.0)
+
+    def test_my_own_cheap_price_is_not_judged_as_a_dump(self):
+        """线上真实故障：我停在自己的低价上（比全场便宜 13 倍）-> 被当成砸价。
+
+        剔掉我这一档之后，主力价应该是真正的人群，而不是我自己的影子。
+        """
+        f = make_facts(official=0.086, my_pct=98.6, routable=54,
+                       book=((0.001204, 54), (0.016254, 114), (0.01634, 72)))
+        self.assertEqual(f.removed, 54)
+        d = run(f)
+        self.assertNotEqual(d.reason, Reason.HOLD_SUSPICIOUS_FLOOR)
+        self.assertEqual((d.action, d.reason), (SET, Reason.RAISE_MARKET))
+        self.assertAlmostEqual(d.target_pct_off, 81.1, places=1)
+
+    def test_unknown_routable_only_removes_one(self):
+        f = make_facts(my_pct=80.0, book=((2.0, 7),))
+        self.assertEqual(f.removed, 1)
+        self.assertEqual(f.rival_units, 6)
+
+
 class TestProtections(unittest.TestCase):
-    """保护：砸价不跟；没货不追价。"""
+    """保护：砸价不跟；零星僵尸单忽略。"""
 
     def test_no_rivals_holds(self):
         d = run(make_facts(book=()))
         self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_NO_COMPETITION))
 
     def test_malicious_dump_is_not_followed(self):
-        d = run(make_facts(my_pct=60.0, book=((0.2, 3),), slot=1),
+        d = run(make_facts(my_pct=60.0, book=((0.2, 3),)),
                 P(suspicious_price_pct_of_official=3.0))
         self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_SUSPICIOUS_FLOOR))
 
     def test_thin_zombie_listing_is_simply_ignored(self):
         """零星僵尸挂单（2 家）不算市场：不去跟它，按主力价那一档定价。"""
-        d = run(make_facts(my_pct=60.0, book=((0.05, 2), (2.0, 10)), slot=1))
+        d = run(make_facts(my_pct=60.0, book=((0.05, 2), (2.0, 10))))
         self.assertGreater(d.target_price or 0, 0.05 * 10)
         self.assertEqual(d.reason, Reason.MATCH)
 
     def test_fat_dump_is_still_not_followed(self):
-        d = run(make_facts(my_pct=60.0, book=((0.02, 900),), slot=1),
+        d = run(make_facts(my_pct=60.0, book=((0.02, 900),)),
                 P(suspicious_price_pct_of_official=3.0))
         self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_SUSPICIOUS_FLOOR))
 
-    def test_mad_outlier_is_caught_without_the_ratio_rule(self):
+    def test_clear_does_not_chase_a_thin_zombie(self):
+        """清仓是唯一会去跟"全场最低价"的档位 —— 那条尾巴像僵尸单时改用主力价。"""
+        book = ((0.5, 2), (1.0, 20), (1.02, 20), (1.05, 20))
+        d = run(make_facts(my_pct=60.0, book=book), S("clear"))
+        self.assertEqual(d.action, SET)
+        self.assertAlmostEqual(d.target_pct_off, 90.1, places=6)   # 主力 90% + 一格
+        self.assertIn("僵尸", d.note)
+
+    def test_clear_follows_a_normal_cheapest(self):
+        """没有离群：清仓照旧压过全场最低一格。"""
+        book = ((0.8, 10), (1.0, 20), (1.02, 20))
+        d = run(make_facts(my_pct=60.0, book=book), S("clear"))
+        self.assertEqual(d.action, SET)
+        self.assertAlmostEqual(d.target_pct_off, 92.1, places=6)
+
+    def test_a_big_cheap_tier_is_the_market_not_a_dump(self):
+        """大几十家撑着的便宜档就是市场 —— 不能一边说它是主力价、一边说它是砸价。"""
         book = ((0.5, 50), (1.0, 5), (1.02, 5), (1.05, 5))
-        d = run(make_facts(my_pct=60.0, book=book, slot=1))
-        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_SUSPICIOUS_FLOOR))
-        self.assertIn("离群", d.note)
+        d = run(make_facts(my_pct=60.0, book=book))
+        self.assertEqual((d.action, d.reason), (SET, Reason.MATCH))
+        self.assertAlmostEqual(d.target_pct_off, 95.0, places=6)      # 跟着 0.5 走（95%）
 
     def test_prices_against_market_bulk_not_thin_tails(self):
         """真实局面：3 个散户跟我同价，市场主力在 94.3%（178 家）。
@@ -157,93 +242,35 @@ class TestProtections(unittest.TestCase):
         """
         book = ((0.01848, 76), (0.02376, 3), (0.033, 1), (0.03762, 178),
                 (0.04092, 27), (0.0429, 1180))
-        d = run(make_facts(official=0.66, my_pct=97.2, book=book, slot=73))
+        d = run(make_facts(official=0.66, my_pct=97.2, book=book, routable=73))
         self.assertEqual(d.action, SET)
         self.assertEqual(d.reason, Reason.RAISE_MARKET)
         self.assertAlmostEqual(d.target_pct_off, 94.3, places=6)       # 主力价那一档
         self.assertAlmostEqual(d.anchor_pct_off, 94.3, places=6)
         self.assertGreater(d.target_price or 0, 0.01848 * 1.9)         # 价格翻倍
 
-    def test_no_supply_parks_one_tick_below_floor(self):
-        d = run(make_facts(my_pct=60.0, book=((2.0, 30),), slot=0))
-        self.assertEqual((d.action, d.reason), (SET, Reason.PARK_NO_SUPPLY))
-        self.assertAlmostEqual(d.target_pct_off, 80.1, places=6)
-
-    def test_no_supply_already_parked_holds(self):
-        d = run(make_facts(my_pct=80.1, book=((2.0, 30),), slot=0, routable=8))
-        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_NO_SUPPLY))
-        # 说清"是供给问题，不是价格问题"，但**不能**把 routable=8 说成"额度没了"
-        self.assertIn("不是价格问题", d.note)
-        self.assertIn("号池里还有 8 个", d.note)
-
-
-class TestLearning(unittest.TestCase):
-    """降价无效 -> 回撤 + 本额度周期内不再往下让；抬价无效 -> 撤回。"""
-
-    def test_rollback_after_ineffective_cut(self):
-        est = make_est(rollback=True, ban_until=1e12)
-        d = run(make_facts(my_pct=80.5, book=((2.0, 30),), slot=5), est=est)
-        self.assertEqual((d.action, d.reason), (SET, Reason.ROLLBACK_INEFFECTIVE))
-        self.assertAlmostEqual(d.target_pct_off, 80.4, places=6)       # 涨回一格
-
-    def test_banned_model_does_not_cut_again(self):
-        """档位想让我让价，但上次往下试无效 -> 这一周期不再让。"""
-        est = make_est(ban_until=1e12)
-        d = run(make_facts(my_pct=75.0, book=((2.0, 30),), slot=5), est=est)
-        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_LEARNING))
-
-    def test_revert_after_failed_raise(self):
-        est = make_est(revert_to=97.2)
-        d = run(make_facts(official=0.66, my_pct=94.4,
-                           book=((0.03762, 178), (0.0429, 1180)), slot=73), est=est)
-        self.assertEqual((d.action, d.reason), (SET, Reason.REVERT_RAISE))
-        self.assertAlmostEqual(d.target_pct_off, 97.2, places=6)
-
-    def test_ban_does_not_block_raising(self):
-        """锁定的是"降价"，不是涨价 —— 涨价永远安全。"""
-        est = make_est(ban_until=1e12)
-        d = run(make_facts(my_pct=85.0, book=((2.0, 30),), slot=5), est=est)
-        self.assertEqual((d.action, d.reason), (SET, Reason.RAISE_MARKET))
-
-
-class TestRecover(unittest.TestCase):
-    def test_recovers_to_the_pre_war_price(self):
-        est = make_est(anchor_pct=94.0, recover_to=94.0, rollback=True)
-        d = run(make_facts(my_pct=96.0, book=((0.6, 500),), slot=70), est=est)
-        self.assertEqual((d.action, d.reason), (SET, Reason.RECOVER_PRICE))
-        self.assertAlmostEqual(d.target_pct_off, 94.0, places=6)
-        self.assertLess(d.target_pct_off, 96.0)
-
-    def test_recover_respects_my_cap(self):
-        est = make_est(anchor_pct=97.0, recover_to=97.0)
-        d = run(make_facts(my_pct=98.0, book=((0.15, 500),), slot=70),
-                P(max_pct_off=96.0), est=est)
-        self.assertEqual(d.action, "set")
-        self.assertAlmostEqual(d.target_pct_off, 96.0, places=6)
-        self.assertTrue(d.capped)
-
 
 class TestBounds(unittest.TestCase):
     """钱相关的硬边界。"""
 
     def test_never_past_max_pct_off(self):
-        d = run(make_facts(my_pct=92.0, book=((0.6, 300),), slot=10), P(max_pct_off=92.0))
+        d = run(make_facts(my_pct=92.0, book=((0.6, 300),)), P(max_pct_off=92.0))
         self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_AT_THRESHOLD))
         self.assertTrue(d.capped)
 
     def test_never_past_absolute_min_price(self):
-        d = run(make_facts(my_pct=95.0, book=((0.4, 300),), slot=10),
+        d = run(make_facts(my_pct=95.0, book=((0.4, 300),)),
                 P(min_price_pct_of_official=5.0, max_pct_off=99.9))
         self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_AT_THRESHOLD))
 
     def test_absolute_floor_still_allows_raising(self):
-        d = run(make_facts(my_pct=98.0, book=((0.4, 300),), slot=10),
+        d = run(make_facts(my_pct=98.0, book=((0.4, 300),)),
                 P(min_price_pct_of_official=5.0, max_pct_off=99.9))
         self.assertEqual(d.action, SET)
         self.assertAlmostEqual(d.target_pct_off, 95.0, places=6)
 
     def test_per_model_max_pct_off_is_respected(self):
-        kw = dict(my_pct=98.0, book=((0.15, 300), (0.2, 10)), slot=1)
+        kw = dict(my_pct=98.0, book=((0.15, 300), (0.2, 10)))
         blocked = run(make_facts(**kw), P())
         self.assertEqual((blocked.action, blocked.reason), (HOLD, Reason.HOLD_AT_THRESHOLD))
         allowed = run(make_facts(**kw),
@@ -252,7 +279,7 @@ class TestBounds(unittest.TestCase):
         self.assertGreater(allowed.target_pct_off, 98.0)
 
     def test_unpriced_model_is_skipped(self):
-        d = run(make_facts(my_pct=None, not_priced=True, book=((2.0, 30),), slot=1))
+        d = run(make_facts(my_pct=None, not_priced=True, book=((2.0, 30),)))
         self.assertEqual((d.action, d.reason), (SKIP, Reason.SKIP_NOT_LISTED))
 
     def test_no_official_price_is_skipped(self):
@@ -272,13 +299,13 @@ class TestInvariants(unittest.TestCase):
             my_pct = rnd.choice([50.0, 70.0, 85.0, 95.0, 98.0, 99.5])
             floor = round(official * rnd.uniform(0.02, 0.6), 8)
             rival = rnd.choice([1, 12, 300])
-            slot = rnd.choice([0, 1, 5, 71])
+            routable = rnd.choice([None, 1, 5, 71])
             p = P(strategy=rnd.choice(["shy", "steady", "fast", "push", "clear"]),
                   max_pct_off=rnd.choice([92.0, 98.0, 99.9]),
                   min_price_pct_of_official=rnd.choice([0.1, 1.0, 5.0]),
                   suspicious_price_pct_of_official=rnd.choice([0.0, 0.5, 3.0]))
-            f = make_facts(official=official, my_pct=my_pct, book=((floor, rival + slot),),
-                           slot=slot)
+            f = make_facts(official=official, my_pct=my_pct, book=((floor, rival),),
+                           routable=routable)
             if f is None:
                 continue
             d = decide(f, make_est(), p)
@@ -293,7 +320,6 @@ class TestInvariants(unittest.TestCase):
             self.assertAlmostEqual(round(t * 10) / 10, t, places=9)        # 落 0.1 网格
             need = official * p["min_price_pct_of_official"] / 100.0
             self.assertGreaterEqual(d.target_price, need - 1e-9)          # 不破底价
-            self.assertNotEqual(d.reason, Reason.HOLD_NO_QUOTA)           # 只有 routable<=0 才拦
             if d.reason is Reason.UNDERCUT:                               # 让价必须真便宜
                 self.assertLess(d.delta_pp, 0)
             if d.reason is Reason.RAISE_MARKET:                           # 抬价必须真变贵
@@ -301,32 +327,25 @@ class TestInvariants(unittest.TestCase):
 
 
 class TestNotes(unittest.TestCase):
-    """给用户看的说明必须说清「我几家 / 对手几家 / 落到哪一格」。"""
+    """给用户看的说明必须说清「主力价在哪、对手几家、落到哪一格」。"""
 
-    def test_mentions_both_sides(self):
-        d = run(make_facts(my_pct=75.0, book=((2.0, 20),), slot=12))
-        self.assertIn("我 12 家", d.note)
-        self.assertIn("对手", d.note)
-
-    def test_says_where_the_number_came_from(self):
-        d = run(make_facts(my_pct=75.0, book=((2.0, 20),), slot=12))
-        self.assertIn("差分实测", d.note)
+    def test_mentions_the_market_and_the_rivals(self):
+        d = run(make_facts(my_pct=75.0, book=((2.0, 20),)))
+        self.assertIn("主力价", d.note)
+        self.assertIn("对手共", d.note)
 
     def test_explains_the_ladder_and_the_anchor(self):
-        d = run(make_facts(my_pct=75.0, book=((2.0, 20),), slot=12), S("fast"))
+        d = run(make_facts(my_pct=75.0, book=((2.0, 20),)), S("fast"))
         self.assertIn("「抢单」档", d.note)
         self.assertIn("锚点", d.note)
 
 
 class TestStateGates(unittest.TestCase):
-    """状态互斥：手动锁 > 没货停车 > 一次性待办 > 试价窗 > 档位锚点。
-
-    这一组全是"状态互相踩"的回归 —— 每一个都对应线上真的出过（或必然出）的问题。
-    """
+    """状态互斥：手动锁 > 号池没货 > 档位锚点（不领跌在锚点里面）。"""
 
     def test_manual_lock_wins_and_says_so(self):
         """你亲手定的价，锁定期内档位不许覆盖它。"""
-        f = make_facts(my_pct=90.0, book=((2.0, 30),), slot=5)
+        f = make_facts(my_pct=90.0, book=((2.0, 30),))
         f.manual_pct, f.manual_until = 90.0, time.time() + 600
         d = run(f, S("fast"))
         self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_MANUAL))
@@ -335,54 +354,10 @@ class TestStateGates(unittest.TestCase):
         self.assertIn("抢单", d.note)          # 说明里要写清档位本来想挂哪一格
 
     def test_manual_lock_lets_go_when_it_expires(self):
-        f = make_facts(my_pct=90.0, book=((2.0, 30),), slot=5)
+        f = make_facts(my_pct=90.0, book=((2.0, 30),))
         f.manual_until = time.time() - 1
         d = run(f, S("fast"))
         self.assertEqual(d.action, SET)       # 锁过期 -> 回到档位
-
-    def test_satisfied_todo_is_consumed_not_a_deadlock(self):
-        """**线上 8 行卡死的回归**：档位是抢单，可待办写着"先不再抬"。
-
-        revert_to 已经等于当前价 = 待办已经做到了 -> 销账，继续走档位。
-        以前这里直接 return hold（reason 又被改成"价格合适"），于是待办永远销不掉，
-        档位永远不生效。
-        """
-        est = make_est(revert_to=80.0, raise_ban_until=1e12)
-        d = run(make_facts(my_pct=80.0, book=((2.0, 30),), slot=5), S("fast"), est=est)
-        self.assertIn("revert_to", d.consumed)
-        self.assertEqual((d.action, d.reason), (SET, Reason.UNDERCUT))
-        self.assertAlmostEqual(d.target_pct_off, 80.1, places=6)
-
-    def test_applied_todo_is_marked_for_the_write(self):
-        est = make_est(revert_to=83.0)
-        d = run(make_facts(my_pct=80.0, book=((2.0, 30),), slot=5), est=est)
-        self.assertEqual((d.action, d.reason), (SET, Reason.REVERT_RAISE))
-        self.assertEqual(d.applied, ("revert_to",))
-
-    def test_satisfied_recover_is_consumed(self):
-        est = make_est(recover_to=80.0)
-        d = run(make_facts(my_pct=80.0, book=((2.0, 30),), slot=5), S("fast"), est=est)
-        self.assertIn("recover_to", d.consumed)
-
-    def test_stale_rollback_is_consumed(self):
-        """回撤的条件已经不成立（对手也降了）-> 待办过期，不能留着下一轮乱动。"""
-        est = make_est(rollback=True)
-        d = run(make_facts(my_pct=80.0, book=((2.0, 30),), slot=5), est=est)
-        self.assertIn("rollback", d.consumed)
-
-    def test_trial_blocks_another_cut(self):
-        """刚让过一格：观察窗内不再往下追（否则每轮都在重启观察窗）。"""
-        est = make_est(trial={"p0": 79.9, "p1": 80.0, "dir": "cut", "ts": time.time()})
-        d = run(make_facts(my_pct=80.0, book=((2.0, 30),), slot=5), S("push"), est=est)
-        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_TRIAL))
-        self.assertIn("分钟", d.reason_text)
-
-    def test_trial_does_not_block_a_raise(self):
-        """抬价永远放行：市场涨上去还不跟 = 白丢利润。"""
-        est = make_est(trial={"p0": 79.9, "p1": 80.5, "dir": "cut", "ts": time.time()})
-        d = run(make_facts(my_pct=83.0, book=((2.0, 30),), slot=5), est=est)
-        self.assertEqual(d.action, SET)
-        self.assertAlmostEqual(d.target_pct_off, 80.0, places=6)
 
     def test_every_state_has_a_label(self):
         for reason in Reason:

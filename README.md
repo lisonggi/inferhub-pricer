@@ -1,4 +1,4 @@
-﻿# InferHub 自动比价 / 调价机器人 v2.0（Web 控制台 + CLI）
+﻿# InferHub 自动比价 / 调价机器人 v4.7（Web 控制台 + CLI）
 
 [![CI](https://github.com/lisonggi/inferhub-pricer/actions/workflows/ci.yml/badge.svg)](https://github.com/lisonggi/inferhub-pricer/actions/workflows/ci.yml)
 [![Release](https://github.com/lisonggi/inferhub-pricer/actions/workflows/release.yml/badge.svg)](https://github.com/lisonggi/inferhub-pricer/actions/workflows/release.yml)
@@ -8,9 +8,10 @@
 > 本项目与 InferHub 官方无关，是第三方工具。请自行评估调价风险，**先用 DRY-RUN 演练**。
 >
 > **改这个仓库之前先读 [`AGENTS.md`](AGENTS.md)**：里面是硬约定（平台字段哪些是骗人的、
-> 有效供给怎么判、提交流程、测试要求）。
+> 为什么要从撮合簿里剔除自己、提交流程、测试要求）。
 
-根据**真实市场最低价**自动调整你在 InferHub 上挂单的 `pctOff`，把"抢单"和"利润"这两件事同时做到最好。
+根据**市场主力价**自动调整你在 InferHub 上挂单的 `pctOff`：挂价落在哪一格由你选的**卖法档位**决定，
+其余全是护栏 —— 把"抢单"和"利润"这两件事同时做到最好。
 
 - 后端：纯 Python 标准库（`inferhub_pricer/` 分层包 + `server.py` 控制台），零第三方依赖
 - 前端：Vite + React + TS + Tailwind（`web/`），**白天 / 黑夜 / 跟随系统**三档主题
@@ -31,36 +32,45 @@
    管理 API 限流 **30 次/分钟/账号**（与 MCP 共享一个桶，本项目默认按 25 跑）。
 
 3. **"数量"口径 = 对手供给**：目录卡里的 `pricePointsIn = [[价位, 卖家数], ...]`。
-   我们要的不是"有几个价位"，而是**最低价那一档上到底有几个对手在卖**（已剔除自己的账号）。
-   实测：`cbcn/deepseek-v4-flash` 最低价 0.01056 上有 **675 家**，而自己的 107 个账号在 0.01078 上。
+   平台把**我的每一个账号**也算一家，所以算市场主力价之前要先把自己剔掉
+   （`min(这一档家数, 能接单账号数)`，见 `AGENTS.md` §2.1）。
+   实测：`cbcn/deepseek-v4-flash` 最低价 0.01056 上有 **675 家**，而自己的账号在 0.01078 上。
 
 ---
 
-## 二、决策规则（利润最大化优先）
+## 二、决策规则
 
-按优先级：
+**价格只有一个来源：卖法档位。** 档位决定挂价落在市场主力价的哪一格：
 
-| # | 情况 | 动作 | 原因码 |
-|---|------|------|--------|
-| 0 | 没有其他卖家 | **不动**（平台默认折扣是 100 = 白送，绝不能拿来当目标） | `hold_no_competition` |
-| 1 | 最低价低得离谱（< 官方价 0.05% 或比次低便宜 4 倍） | 不跟，只告警 | `hold_suspicious_floor` |
-| 2 | 我还没上架 | 跳过（或按 `manage_unlisted` 跟价上架） | `skip_not_listed` |
-| 3 | 我已明显最便宜 | **涨价**到"仍然严格最便宜"的最高价 | `already_cheapest_raise` |
-| 4 | 我比最低价贵，且**对手供给 ≤ N** | **跟价**（同价，不白让） | `match_floor_low_supply` |
-| 5 | 我比最低价贵，且**对手供给 > N** | **让一格**（只让 0.1pp） | `undercut_floor_deep_supply` |
-| 6 | 我并列最低，货少 / 货多 | 跟价 / 让一格 | `match_floor_tie_low_supply` / `undercut_tie_deep_supply` |
+| 档位 | 落点 | 想干什么 |
+|---|---|---|
+| 惜售 `shy` | 主力价 − 0.3pp（更贵） | 宁可不出单，也不贱卖 |
+| 稳价 `steady` | 主力价（并列） | 一定能卖，但不抢量（默认） |
+| 抢单 `fast` | 主力价 + 0.1pp | 优先接单 |
+| 压价 `push` | 主力价 + 0.3pp | 明显低于主力，抢量 |
+| 清仓 `clear` | 全场最低价 + 0.1pp | 永远最便宜，卖光为止 |
 
-护栏（任何情况下都生效）：
+> **三个"更便宜"的档位（抢单 / 压价 / 清仓）只在市场已经比我先动了时才落到那一格。**
+> 如果市场最低价就在我这个价上（= 我已经是最便宜的），任何档位都不会再往下让 ——
+> 那是「不领跌」。档位决定"跟到多深"，不决定"要不要带头降"。
 
-- **让价只让最小一格（0.1pp）**：`undercut_pct` 默认 `0.1`。够抢单，又不多让利润。
-- **涨价贴着同价带上沿**：目标 = 最低价 − 同价带 − 一格；`keep_cheapest_edge_pct` 默认 `0`，
-  一分钱都不额外让。
-- **单轮限幅** `max_step_pp`（默认 5pp）、**防抖** `deadband_pct`、**单模型冷却**、
-  **额度不足不让价**、**绝对底价** `min_price_pct_of_official` / `min_price_abs`、
-  **恶意砸价不跟**。
+护栏（七道门，顺序不能改；完整状态表见 `docs/core-logic.md`）：
 
-> 比较容差统一换算到 0.1pp 格点上：`band = max(最低价 × tie_band_pct%, 1.5 × 一格)`。
-> 否则在低价模型上"一格"比 `tie_band_pct` 还小，"并列让价 / 最便宜涨价"会互相触发形成抖动。
+| # | 门 | 条件 | 结论 | 原因码 |
+|---|---|---|---|---|
+| 1 | 缺官方价 | 算不出折扣 | 跳过 | `skip_no_official_price` |
+| 2 | 没上架 | `ask = 0` | 跳过，**永不主动上架** | `skip_not_listed` |
+| 3 | 没对手 | 簿里剔掉我之后空了 | 不动 | `hold_no_competition` |
+| 4 | 号池没货 | `routable <= 0` | 不动（是额度问题，不是价格问题） | `hold_no_quota` |
+| 5 | 防砸价 | 主力价离谱（< 砸价线 / 比次低便宜 4 倍 / MAD 离群） | 不跟 | `hold_suspicious_floor` |
+| 6 | 手动锁 | 你 15 分钟内手动定过价 | 不动（你的价优先） | `hold_manual` |
+| 7 | 档位锚点 | — | 对齐 / 已对齐 / **不领跌** | `undercut` / `match` / `raise_market` / `hold_at_target` / `hold_leading` |
+
+- **不领跌**：市场最低价（已剔除我）就在我这个价上或更贵 → 这一轮不再往下让。
+  让价只在"市场已经比我先动了"时发生。边际成本≈0、体量不对称，
+  跟着小体量对手降价是不对称亏损。
+- **抬价永远放行**（熔断 / 额度 / 不领跌都只拦让价）。
+- **参照价是市场主力价**，不是最低挂单价：几个散户的最低价不该把定价钉死。
 
 ---
 
@@ -68,9 +78,16 @@
 
 ```
 inferhub_pricer/params.py      参数唯一真源：一张 SPECS 表 -> 默认值 / 校验 / 前端表单 schema
-inferhub_pricer/price.py       价格 <-> pctOff 换算、0.1pp 网格取整、单轮限幅
-inferhub_pricer/ladder.py      纯粹把挂单数据整理成 [(价位, 卖家数)] 并剔除我自己
-inferhub_pricer/decide.py      纯函数：上下文 + 参数 -> 决策（不做任何 IO）
+inferhub_pricer/price.py       价格 <-> pctOff 换算、0.1pp 网格取整
+inferhub_pricer/bounds.py      价格护栏唯一真源：可行区间 + clamp/fits/explain
+inferhub_pricer/ladder.py      把挂单数据整理成 [(价位, 卖家数)] 并剔除我自己
+inferhub_pricer/market.py      市场视图：同价容差 / 零星档剔除 / 市场主力价 / 砸价判定
+inferhub_pricer/sensing.py     感知层：平台行 -> ModelFacts（只读、只算事实）
+inferhub_pricer/estimate.py    估计层：成交速率 / 份额 / 产能 / 变化点（只解释行情）
+inferhub_pricer/control.py     控制层：纯函数，七道门 -> 改到哪 / 不动 + 为什么
+inferhub_pricer/safety.py      安全层：动作屏蔽 + 熔断（只拦让价）
+inferhub_pricer/pause.py       停售：记录 + 恢复判定（「回升一格就恢复」只此一份）
+inferhub_pricer/store.py       跨轮记忆的类型化记录 + 过期清理
 inferhub_pricer/transport.py   HTTP（urllib -> 自动回退系统 curl）、限速
 inferhub_pricer/api.py         平台端点（管理 API + 公开目录 /v1/models）
 inferhub_pricer/engine.py      一轮完整流程：采集 -> 决策 -> 下发 -> 回读校验
@@ -86,7 +103,7 @@ web/                           React 前端（主题 / 折扣优先的表格 / s
 设计约束：
 
 - 参数只在 `inferhub_pricer/params.py` 定义一次，前端表单由 `/api/schema` 动态生成（**没有第二份 schema**）。
-- `decide()` 是纯函数：不联网、不看时间，便于自检、回测与闭环仿真。
+- `control.decide()` 是纯函数：不联网、不看时间，无 IO，便于自检、回测与闭环仿真。
 - 引擎只对"我确实有账号"的 upstream 发请求（`/publisher/pool` 探测），否则会打爆限流桶。
 
 ---
@@ -102,9 +119,9 @@ python -m inferhub_pricer.webapp --host 0.0.0.0  # 监听非本机地址 -> 自�
 
 界面：
 
-- **我的挂单 & 决策**：对手折扣 / 我的出价 / **差额（便宜几 pp）** / **对手 ÷ 我（供给倍数）** / 总供给 / 次低 / 决策 / 目标折扣
+- **我的挂单 & 决策**：市场主力价 / 我的折扣 / **差额（便宜几 pp）** / **最低档对手数 + 对手总数** / 次低 / 决策 / 目标折扣 / 锚点
 - **全市场行情**：所有模型的最低价折扣、对手供给、总供给、价差、最近成交（不需要 key）
-- **参数**：只有 6 个核心参数（什么时候让价 / 让多少 / 最多便宜到哪），其余收在「高级」；由 `/api/schema` 驱动
+- **参数**：核心 7 项（演练 / 自动跑 / 间隔 / 卖法 / 最高折扣 / 绝对底价 / 砸价线），其余收在「高级」；由 `/api/schema` 驱动
 - **运行日志**：SSE 实时推送，一行一个决策
 - 右上角切换 **白天 / 黑夜 / 跟随系统**；首屏有内联脚本防闪白
 
@@ -186,7 +203,7 @@ docker run -d --name ih-pricer -p 8787:8787 \
 
 ---
 
-## 六、参数（就 6 个，其余都收在「高级」里）
+## 六、参数（核心 7 项，其余都收在「高级」里）
 
 ### 核心（默认面板）
 | 参数 | 默认 | 说明 |
@@ -194,66 +211,44 @@ docker run -d --name ih-pricer -p 8787:8787 \
 | `dry_run` | `true` | 演练模式：只算不下发 |
 | `auto_run` | `false` | 自动按轮询间隔跑 |
 | `interval_seconds` | `300` | 轮询间隔（≥60） |
-| **`rival_over_pct`** | `50` | **对手比我多多少 % 才让价**。对手供给 ÷ 我的有效供给 > `1 + 该值%` → 让价，否则**同价** |
-| `undercut_pct` | `0.1` | 让价幅度：只让最小一格（利润最大化） |
-| `max_pct_off` | `98` | **折扣上限（护城河）**：98 = 不低于官方价 2% |
+| **`strategy`** | `steady` | **卖法档位**：`shy` 惜售 / `steady` 稳价 / `fast` 抢单 / `push` 压价 / `clear` 清仓 |
+| `max_pct_off` | `98` | **最高折扣（护城河）**：98 = 不低于官方价 2% |
+| `min_price_pct_of_official` | `0.1` | 绝对底价：不低于官方价的 0.1% |
+| `suspicious_price_pct_of_official` | `0.5` | 低于官方价这个比例 → 判恶意砸价，不跟（0=关） |
 
-`rival_over_pct` 怎么读（默认 50%，即 1.5 倍）：
+卖法档位怎么读（市场主力价 94.3% 时）：
 
-| 对手 | 我 | 比值 | 结果 |
-|---|---|---|---|
-| 50 家 | 50 家 | 1.00× | 同价（一分不让） |
-| 50 家 | 40 家 | 1.25× | 同价（数量差不多） |
-| 100 家 | 40 家 | 2.50× | 让一格 |
+| 档位 | 我的折扣 | 含义 |
+|---|---|---|
+| 惜售 | 94.0% | 比主力贵 0.3pp，宁可不出单 |
+| 稳价 | 94.3% | 与主力并列，一定能卖 |
+| 抢单 | 94.4% | 比主力便宜一格 |
+| 压价 | 94.6% | 比主力便宜三格 |
+| 清仓 | 全场最低 + 0.1pp | 永远最便宜，卖光为止 |
 
-> 供给侧的数只看**这个模型**，而且直接用平台自己算出来的数：
+> **没有"什么时候让价 / 让多少"这类旋钮了。** 便宜多少只由档位说话（想快就选抢单/压价/清仓，
+> 想守就选稳价/惜售），这样才不会每轮被"卖不动就自动试一格"推着往下滑。
+> 旧版本（≤4.6.1）的 `rival_over_pct` / `undercut_pct` / `manage_unlisted` / `dump_outlier_ratio` /
+> `tie_band_pct` / `deadband_pct` / `max_step_pp` / `min_price_abs` 等键**已经删除**，
+> 启动时会被自动忽略（日志会列出来）。
 >
-> 1. **撮合簿里我那一档的家数 = 我的有效供给**。`GET /catalog` 的 `pricePointsIn` 是
->    「价位 → 卖家数」；我在售时我的价就是最低价那一档，**那一档记了几家，就是我这个模型
->    上真正能接单的账号数**（实测 glm-5.3 = 2、deepseek-v4-flash = 12；被抽干的模型这一档
->    根本不存在 = 0）。
-> 2. **我自己的成交流水**（`GET /publisher/earnings/ledger`）：最近有成交 → 一定有效供给。
->
-> 不能用 `enabledProviderCount`：实测它是 **upstream 级**的（21 个模型全是 175，连图像模型
-> 都是），既不能当"这个模型有几个账号"，也不能拿来往阶梯里剔自己 —— 那样会把整档剔光，
-> 然后"我已最便宜"→ 涨价 → 涨到同价对手头上，把单子全丢出去。
->
-> | 情形 | 判定 | 我的有效供给 | 动作 |
-> |---|---|---|---|
-> | 簿里有我这一档 / 最近真成交过 | 供给有效 | 实测值（如 `12`） | 正常比价 |
-> | 我比公开最低价还便宜、簿里没我（连续 ≥2 轮） | 平台没挂我的单 | `0（没挂出去）` | 不追价，停在最低价下方一格 |
-> | 我比市场贵 | 价格问题 | upstream 口径估算 | 正常跟价，**绝不**归因"没货" |
->
-> **槽位是量出来的，不是猜的**：每次改价（让价一格 / 停车 / 涨价）写下去的都是"只有我能占
-> 的价"，下一轮簿里出现它，那一档的家数就是我的真实账号数，落盘复用；还没量出来时，
-> 同价阶段会**主动下探一格量一次**（`probe_slot`），代价一格 0.1pp / 一轮。
->
-> 你自己挂在最低价那一档的账号会被**恰好剔掉"槽位"这么多家**，剩下的才是真对手；
-> 该档家数大于我的槽位时按"并列"处理，**绝不剔光整档**。
+> 关于"我到底有几个号在卖"：**系统不再去测它**。算市场主力价时按
+> `min(这一档家数, 能接单账号数)` 把自己剔掉，多剔只会导致抬价（不亏钱），
+> 少剔会把自己当成市场（永远不动或一路下滑）。细节见 `AGENTS.md` §2.1。
 
 ### 高级（不确定就别动）
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `min_price_pct_of_official` | `0.1` | 绝对底价：不低于官方价的 0.1% |
-| `min_price_abs` | `{}` | 单模型绝对底价（$/Mtok input），如 `{"cbcn/glm-5.3": 0.01}` |
-| `suspicious_price_pct_of_official` | `0.05` | 竞品低于官方价 0.05% → 判恶意，只告警不跟（0=关） |
-| `dump_outlier_ratio` | `4.0` | 最低价比次低便宜 N 倍 → 僵尸挂单，不跟（0=关） |
-| `no_competitor_pct_off` | `null` | 无竞品时用哪个折扣；`null` = 保持不动 |
-| `low_quota_pct` | `15.0` | 剩余额度低于该值 → 禁止让价，只许涨价 |
-| `tie_band_pct` / `deadband_pct` / `max_step_pp` | `0.5` / `0.3` / `5.0` | 同价带容差 / 防抖 / 单轮限幅 |
-| `min_pct_off` | `50` | 平台固定的最贵上限 |
+| `api_key` | `""` | 平台密钥（建议 kind=config） |
+| `base_url` | `https://inferhub.dev/api` | 管理 API 地址 |
+| `model_max_pct_off` | `{}` | 单模型最高折扣，如 `{"cbcn/glm-5.3": 99.9}`（支持通配符） |
 | `cooldown_seconds_per_model` | `180` | 同一模型两次改价的最小间隔 |
 | `max_requests_per_minute` | `25` | 平台硬上限 30（与 MCP 共享） |
-| `price_basis` | `input` | `input` / `output` / `blended` |
 | `verify_writes` | `true` | 改价后回读校验 |
-| `manage_unlisted` / `skip_when_no_capacity` | `false` / `true` | 未上架模型是否预设价 / 无路由账号是否跳过 |
+| `recheck_minutes` | `30` | 每这么久让平台重新探测一次账号/额度 |
 | `transport` / `insecure_tls` | `auto` / `false` | 网络传输与证书校验 |
-| `only_models` / `exclude_models` / `upstreams` / `model_overrides` | 空 | 范围白名单与单模型覆盖 |
+| `only_models` / `exclude_models` / `upstreams` | 空 | 范围白名单 |
 | `webhook_url` | `""` | 疑似砸价时推送告警 |
-
-> 2.0.x 里的 `supply_metric` / `match_floor_units_max` / `match_supply_max` / `match_depth_max` /
-> `min_undercut_pct` / `keep_cheapest_edge_pct` 已经合并成 `rival_over_pct` 一个旋钮；
-> 旧配置里的这些键会被自动忽略（启动日志会列出来）。
 
 ---
 
@@ -303,8 +298,8 @@ docker run -d --name ih-pricer -p 8787:8787 \
 ## 九、测试
 
 ```bash
-python -m unittest discover -s tests -t .      # 166 个测试
-python -m inferhub_pricer.cli --selftest       # 决策分支离线自检
+python -m unittest discover -s tests -t .      # 397 条测试
+python -m inferhub_pricer.cli --selftest       # 决策分支离线自检（22 个用例）
 ```
 
 覆盖：价格网格与限幅、阶梯解析（权重 / 剔除自己 / 老字段）、决策全部分支、
@@ -316,7 +311,7 @@ CI（`.github/workflows/ci.yml`）：Python 3.10–3.13 跑测试与自检、前
 发布（`.github/workflows/release.yml`）：打 `v*` tag 自动产出 wheel/sdist + 一体化 zip + `ghcr.io` 镜像。
 
 ```bash
-git tag v2.0.0 && git push origin v2.0.0
+git tag v4.7.0 && git push origin v4.7.0
 ```
 
 ---
@@ -324,8 +319,8 @@ git tag v2.0.0 && git push origin v2.0.0
 ## 十、上线前 checklist
 
 1. `python -m inferhub_pricer.cli --selftest` 与单元测试全绿。
-2. 先 `dry_run: true` 跑几轮，逐行核对**对手折扣 / 我的折扣 / 目标折扣**是否合理。
-3. 设好 `max_pct_off`（阈值）、`min_price_pct_of_official`、必要时 `min_price_abs`。
+2. 先 `dry_run: true` 跑几轮，逐行核对**市场主力价 / 我的折扣 / 锚点 / 目标折扣**是否合理。
+3. 设好卖法 `strategy`、`max_pct_off`（最高折扣）、`min_price_pct_of_official`（绝对底价）。
 4. 用 `only_models` 白名单先小范围试（例如 `cbcn/*`）。
 5. 确认无误后再切 LIVE；开 `verify_writes`；观察日志里的"回读不一致"告警。
 6. 记得管理 API 是 30 次/分钟：`interval_seconds` 不要低于 300。
@@ -341,7 +336,9 @@ git tag v2.0.0 && git push origin v2.0.0
 │   ├── params.py             # 参数唯一真源（默认值 / 校验 / 前端 schema）
 │   ├── price.py              # pctOff <-> 价格、0.1pp 网格
 │   ├── ladder.py             # 挂单阶梯解析（剔除自己）
-│   ├── decide.py             # 纯函数决策
+│   ├── market.py / bounds.py # 市场主力价 / 价格护栏（各自唯一真源）
+│   ├── sensing.py / estimate.py / safety.py / pause.py / store.py
+│   ├── control.py            # 纯函数决策（七道门）
 │   ├── engine.py             # 一轮：采集 -> 决策 -> 下发 -> 回读
 │   ├── transport.py          # urllib + curl 回退、限速
 │   ├── api.py                # 平台端点
@@ -351,7 +348,7 @@ git tag v2.0.0 && git push origin v2.0.0
 │   ├── cli.py                # 命令行
 │   └── __about__.py          # 版本号（单一真源）
 ├── web/                      # React + Vite + Tailwind 前端
-├── tests/                    # 166 个测试 + fake_platform.py（闭环仿真）
+├── tests/                    # 397 个测试 + fake_platform.py（闭环仿真）
 ├── docs/                     # 平台 API 规范（openapi）
 ├── .github/workflows/        # CI / Release
 ├── Dockerfile

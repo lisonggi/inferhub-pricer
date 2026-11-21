@@ -35,13 +35,14 @@ DEFAULT_BASE = "https://inferhub.dev/api"
 # ---------------------------------------------------------------------------
 def selftest() -> int:
     """不联网，但**不是**绕开感知层：直接构造平台行 + 撮合簿，让 sensing.build
-    真的去算"我几家 / 对手几家"，然后交给 control.decide。这样自检和线上同一条路径。"""
+    真的去算"对手几家"（并把我自己剔掉），然后交给 control.decide。
+    这样自检和线上同一条路径。"""
     OFF = 10.0                     # 官方 input 价 $10/Mtok
 
-    def facts(my_pct=80.0, book=((2.0, 30),), slot=None, routable=None,
+    def facts(my_pct=80.0, book=((2.0, 30),), routable=None,
               not_priced=False, drained=None, remaining=None, official=OFF,
               market_volume=None, sales=None, manual_minutes=None):
-        """造一个 ModelFacts：book = [(价位, 该档卖家数)]，slot = 实测我几家。"""
+        """造一个 ModelFacts：book = [(价位, 该档卖家数)]，routable = 能接单的账号数。"""
         ask = None if not_priced else (price_of(official, my_pct) if my_pct is not None else None)
         row = {"officialInputPerMtok": str(official),
                "pctOff": None if my_pct is None else str(my_pct),
@@ -49,10 +50,9 @@ def selftest() -> int:
                "avgPriceRequests": market_volume,
                "enabled": True, "enabledProviderCount": 10, "planBlockedProviderCount": 0}
         card = {"pricePointsIn": [[p, c] for p, c in book]}
-        slot_rec = None if slot is None else {"k": slot, "ts": time.time(), "method": "probe"}
         f = sensing.build(row, card, {}, "cc/demo", routable=routable,
                           drained_ratio=drained, remaining_pct=remaining,
-                          sales=sales, slot_rec=slot_rec)
+                          sales=sales)
         if f is not None and manual_minutes:
             f.manual_pct = my_pct
             f.manual_until = time.time() + 60 * float(manual_minutes)
@@ -68,72 +68,67 @@ def selftest() -> int:
     cases: List[tuple] = [
         # ---- 没有别的卖家 -------------------------------------------------
         ("无竞品->不动", facts(book=()), P0, HOLD, Reason.HOLD_NO_COMPETITION, None),
-        # ---- 我比市场贵：对手少就跟价，对手多就压一格 ---------------------
-        ("对手少->跟到最低价", facts(my_pct=75.0, book=((2.0, 5),), slot=25),
-         P0, SET, Reason.MATCH, 80.0),
-        ("对手多->跟平不破价", facts(my_pct=75.0, book=((2.0, 30),), slot=2),
-         P0, SET, Reason.MATCH, 80.0),
-        # ---- 卖法（档位）：同一份市场，只换档位，目标价单调往便宜里走 --------
-        ("稳价·比主力贵->跟平", facts(my_pct=75.0, book=((2.0, 30),), slot=25),
-         P0, SET, Reason.MATCH, 80.0),
-        ("稳价·已同价->已对齐不动", facts(my_pct=80.0, book=((2.0, 30),), slot=5),
+        ("整档都是我->没对手不动", facts(my_pct=80.0, book=((2.0, 54),), routable=54),
+         P0, HOLD, Reason.HOLD_NO_COMPETITION, None),
+        ("我和对手同价->主力价就在这", facts(my_pct=80.0, book=((2.0, 100),), routable=54),
          P0, HOLD, Reason.HOLD_AT_TARGET, None),
-        ("稳价·我更便宜->抬回主力价", facts(my_pct=85.0, book=((2.0, 30),), slot=5),
+        # ---- 卖法（档位）：同一份市场（主力 80%），只换档位 ------------------
+        ("稳价·我比主力贵->跟平", facts(my_pct=78.0, book=((2.0, 30),)),
+         P0, SET, Reason.MATCH, 80.0),
+        ("稳价·我更便宜->抬回主力价", facts(my_pct=85.0, book=((2.0, 30),)),
          P0, SET, Reason.RAISE_MARKET, 80.0),
-        ("抢单·比主力低一格", facts(my_pct=80.0, book=((2.0, 30),), slot=5),
+        ("抢单·比主力低一格", facts(my_pct=78.0, book=((2.0, 30),)),
          p(strategy="fast"), SET, Reason.UNDERCUT, 80.1),
-        ("压价·比主力低三格", facts(my_pct=80.0, book=((2.0, 30),), slot=5),
+        ("压价·比主力低三格", facts(my_pct=78.0, book=((2.0, 30),)),
          p(strategy="push"), SET, Reason.UNDERCUT, 80.3),
-        ("惜售·比主力贵", facts(my_pct=80.0, book=((2.0, 30),), slot=5),
-         p(strategy="shy"), SET, Reason.RAISE_MARKET, 79.7),
-        ("清仓·压过全场最低", facts(my_pct=80.0, book=((2.0, 30), (2.2, 5)), slot=5),
-         p(strategy="clear"), SET, Reason.UNDERCUT, 80.1),
-        # ---- 状态互斥：手动锁 > 试价窗 > 档位锚点 --------------------------
-        ("手动定过价->锁定不覆盖", facts(my_pct=80.0, book=((2.0, 30),), slot=5,
+        ("惜售·比主力贵", facts(my_pct=78.0, book=((2.0, 30),)),
+         p(strategy="shy"), SET, Reason.UNDERCUT, 79.7),
+        ("清仓·压过全场最低", facts(my_pct=78.0, book=((1.8, 5), (2.0, 30))),
+         p(strategy="clear"), SET, Reason.UNDERCUT, 82.1),
+        # ---- 不领跌：市场已经在我的价上，再让就是领着全市场下滑 --------------
+        ("抢单·市场就在我这->不领跌", facts(my_pct=80.0, book=((2.0, 100),), routable=54),
+         p(strategy="fast"), HOLD, Reason.HOLD_LEADING, None),
+        ("压价·市场就在我这->不领跌", facts(my_pct=80.0, book=((2.0, 30),), routable=5),
+         p(strategy="push"), HOLD, Reason.HOLD_LEADING, None),
+        # ---- 状态互斥：手动锁 > 档位锚点 -----------------------------------
+        ("手动定过价->锁定不覆盖", facts(my_pct=80.0, book=((2.0, 30),),
                                   manual_minutes=10),
          p(strategy="push"), HOLD, Reason.HOLD_MANUAL, None),
         # ---- 保护：不再"产能吃满就自动涨价"，号池没货就根本不动价 ----------
-        ("产能吃满->不再自动涨价", facts(my_pct=80.0, book=((2.0, 30),), slot=5, drained=1.0),
+        ("产能吃满->不再自动涨价", facts(my_pct=80.0, book=((2.0, 30),), drained=1.0),
          P0, HOLD, Reason.HOLD_AT_TARGET, None),
-        ("号池没货->不动价", facts(my_pct=75.0, book=((2.0, 30),), slot=5, routable=0),
+        ("号池没货->不动价", facts(my_pct=78.0, book=((2.0, 30),), routable=0),
          P0, HOLD, Reason.HOLD_NO_QUOTA, None),
         # ---- 保护：恶意砸价 / 僵尸挂单 ------------------------------------
-        ("恶意砸价->不跟", facts(my_pct=60.0, book=((0.2, 3),), slot=1),
+        ("恶意砸价->不跟", facts(my_pct=60.0, book=((0.2, 3),)),
          p(suspicious_price_pct_of_official=3.0), HOLD, Reason.HOLD_SUSPICIOUS_FLOOR, None),
-        ("零星僵尸挂单->忽略它", facts(my_pct=60.0, book=((0.05, 2), (2.0, 10)), slot=1),
+        ("零星僵尸挂单->忽略它", facts(my_pct=60.0, book=((0.05, 2), (2.0, 10))),
          P0, SET, Reason.MATCH, 80.0),
-        ("有分量的崩盘->不跟", facts(my_pct=60.0, book=((0.02, 900),), slot=1),
+        ("有分量的崩盘->不跟", facts(my_pct=60.0, book=((0.02, 900),)),
          p(suspicious_price_pct_of_official=3.0), HOLD, Reason.HOLD_SUSPICIOUS_FLOOR, None),
-        # ---- 保护：我这个模型没货 -> 只停车，不追价 -----------------------
-        ("我没货->停车", facts(my_pct=60.0, book=((2.0, 30),), slot=0),
-         P0, SET, Reason.PARK_NO_SUPPLY, 80.1),
-        ("我没货且已停车->不动", facts(my_pct=80.1, book=((2.0, 30),), slot=0),
-         P0, HOLD, Reason.HOLD_NO_SUPPLY, None),
-        # ---- 学习：降价没换来量 -> 回撤一格 ------------------------------
-        ("降价无效->回撤", facts(my_pct=80.5, book=((2.0, 30),), slot=5),
-         P0, SET, Reason.ROLLBACK_INEFFECTIVE, 80.4),
+        ("便宜档有分量->就是市场", facts(my_pct=60.0, book=((0.5, 50), (1.0, 5), (1.02, 5))),
+         P0, SET, Reason.MATCH, 95.0),
+        ("清仓不追僵尸单", facts(my_pct=60.0, book=((0.05, 2), (2.0, 10))),
+         p(strategy="clear"), SET, Reason.UNDERCUT, 80.1),
         # ---- 边界：护城河 / 单模型最高折扣 / 未上架 ----------------------
-        ("护城河挡住让价", facts(my_pct=92.0, book=((0.6, 300),), slot=10),
+        ("护城河挡住让价", facts(my_pct=92.0, book=((0.6, 300),)),
          p(max_pct_off=92.0), HOLD, Reason.HOLD_AT_THRESHOLD, None),
-        ("单模型最高折扣卡住", facts(my_pct=98.0, book=((0.15, 300),), slot=1),
+        ("单模型最高折扣卡住", facts(my_pct=98.0, book=((0.15, 300),)),
          P0, HOLD, Reason.HOLD_AT_THRESHOLD, None),
-        ("单模型最高折扣=99.9 就能让", facts(my_pct=98.0, book=((0.15, 300),), slot=1),
+        ("单模型最高折扣=99.9 就能让", facts(my_pct=98.0, book=((0.15, 300),)),
          resolve({"model_max_pct_off": {"cc/demo": 99.9}}, "cc/demo"),
          SET, Reason.MATCH, 98.5),
-        ("散户压着->抬到主力价", facts(official=0.66, my_pct=97.2, slot=73,
+        ("散户压着->抬到主力价", facts(official=0.66, my_pct=97.2, routable=73,
                                 book=((0.01848, 76), (0.02376, 3), (0.033, 1),
                                       (0.03762, 178), (0.04092, 27), (0.0429, 1180))),
          P0, SET, Reason.RAISE_MARKET, 94.3),
-        ("未上架跳过", facts(my_pct=None, not_priced=True, book=((2.0, 30),), slot=1),
+        ("未上架跳过", facts(my_pct=None, not_priced=True, book=((2.0, 30),)),
          P0, SKIP, Reason.SKIP_NOT_LISTED, None),
     ]
 
     fails = 0
     for name, f, params, want_action, want_reason, want_pct in cases:
         est = estimate.ModelEstimate(model="cc/demo")
-        if name == "降价无效->回撤":
-            est.rollback = True
-            est.ban_until = time.time() + 600
         d = run(f, params, est)
         ok = (d.action == want_action and d.reason == want_reason
               and (want_pct is None or (d.target_pct_off is not None
@@ -142,7 +137,7 @@ def selftest() -> int:
             fails += 1
         print(f"{'PASS' if ok else 'FAIL'}  {name:<24} {d.action:<5} {d.reason.value:<22}"
               f" pctOff {fmt(d.my_pct_off, 1)} -> {fmt(d.target_pct_off, 1)}"
-              f"  我 {fmt(f.my_units, 0)} / 对手 {fmt(f.rival_units, 0)}")
+              f"  对手 {fmt(f.rival_units, 0)} 家 / 主力 {fmt(f.ref_units, 0)} 家")
     print("\n全部通过" if not fails else f"\n{fails} 个用例失败")
     return 0 if not fails else 1
 
@@ -151,14 +146,13 @@ def print_dump(report) -> None:
     if not report.rows:
         print("（没有可展示的模型）")
         return
-    hdr = (f"{'模型':<34}{'官方':>9}{'我的价':>9}{'最低价':>9}{'对手/我':>10}"
+    hdr = (f"{'模型':<34}{'官方':>9}{'我的价':>9}{'最低价':>9}{'对手':>7}"
            f"{'次低':>9}{'决策':>28}{'目标pctOff':>11}")
     print(hdr)
     print("-" * 118)
     for r in report.rows:
-        both = f"{r.rival_units if r.rival_units is not None else '-'}/{r.my_units if r.my_units is not None else '-'}"
         print(f"{r.model:<34}{fmt(r.official):>9}{fmt(r.my_price):>9}{fmt(r.floor):>9}"
-              f"{both:>10}"
+              f"{str(r.rival_units if r.rival_units is not None else '-'):>7}"
               f"{fmt(r.second):>9}{r.reason:>28}{fmt(r.target_pct_off, 1):>11}")
 
 

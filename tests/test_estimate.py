@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""估计层测试：在线统计量必须"少样本不乱动、有明显的量才改主意"。
+"""估计层测试：在线统计量必须"少样本不乱动"。
 
-这一层决定"降价到底有没有用"，所以每个算法都要能单独验证：
-分桶 EWMA、UCB 上界、变化点检测、降价试次（延迟反馈 + 双重差分）。
+这一层只解释行情（成交多快 / 份额 / 产能 / 机制变化），**不决定价格**：
+价格意图只有一个来源 —— 用户选的档位（见 control.decide）。
 """
 from __future__ import annotations
 
@@ -13,8 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from inferhub_pricer.estimate import (BAN_PERIOD, TRIAL_WINDOW,       # noqa: E402
-                                      ModelEstimate, start_trial, update)
+from inferhub_pricer.estimate import ModelEstimate, update            # noqa: E402
 from tests.facts import make_facts                                    # noqa: E402
 
 T0 = 1_700_000_000.0
@@ -39,7 +38,7 @@ class TestRateEstimate(unittest.TestCase):
         self.assertEqual(est.samples_at(80.0), 1)
 
     def test_rate_uses_window_average_not_the_burst(self):
-        """补拉流水时一次收到几百笔，不能把速率顶成几百/分钟（会毁掉降价试次基线）。"""
+        """补拉流水时一次收到几百笔，不能把速率顶成几百/分钟。"""
         f = make_facts(my_pct=80.0)
         est = update(None, f, 0, now=T0)
         # 本轮"新增"300 笔，但 30 分钟窗口里其实一共 300 笔 -> 10 笔/分钟
@@ -50,12 +49,12 @@ class TestRateEstimate(unittest.TestCase):
         f = make_facts(my_pct=80.0)
         est = update(None, f, 0, now=T0)
         est = update(est, f, 6, now=T0 + 600)          # 0.6/min
-        est = update(est, f, 60, now=T0 + 1200)        # 下一秒 10 分钟 60 笔 -> 6/min
+        est = update(est, f, 60, now=T0 + 1200)        # 接下来 10 分钟 60 笔 -> 6/min
         self.assertGreater(est.rate, 0.6)
         self.assertLess(est.rate, 6.0)                 # 但不会一步跳到 6
 
     def test_per_price_buckets(self):
-        """不同价位的成交速率分开记（这是学"价格-需求"曲线的最小单位）。"""
+        """不同价位的成交速率分开记（这是"价格-需求"曲线的最小单位）。"""
         f80 = make_facts(my_pct=80.0)
         f90 = make_facts(my_pct=90.0)
         est = update(None, f80, 0, now=T0)
@@ -63,27 +62,6 @@ class TestRateEstimate(unittest.TestCase):
         est = update(est, f90, 30, now=T0 + 1200)      # 90% 处 3/min
         self.assertAlmostEqual(est.rate_at(80.0), 0.6, places=6)
         self.assertGreater(est.rate_at(90.0), 2.0)     # 便宜了卖得更快
-
-    def test_ucb_is_optimistic_when_samples_are_few(self):
-        f = make_facts(my_pct=80.0)
-        est = update(None, f, 0, now=T0)
-        est = update(est, f, 6, now=T0 + 600)
-        self.assertGreater(est.ucb(80.0), est.rate_at(80.0))
-
-    def test_ucb_shrinks_with_more_samples(self):
-        f = make_facts(my_pct=80.0)
-        est = update(None, f, 0, now=T0)
-        est = update(est, f, 6, now=T0 + 600)
-        first = est.ucb(80.0) - est.rate_at(80.0)
-        now = T0 + 600
-        for _ in range(30):
-            now += 600
-            est = update(est, f, 6, now=now)
-        later = est.ucb(80.0) - est.rate_at(80.0)
-        self.assertLess(later, first)
-
-    def test_ucb_unknown_bucket_is_none(self):
-        self.assertIsNone(ModelEstimate(model="cc/m1").ucb(80.0))
 
 
 class TestShareAndCapacity(unittest.TestCase):
@@ -103,115 +81,6 @@ class TestShareAndCapacity(unittest.TestCase):
     def test_util_from_drained_accounts(self):
         est = update(None, make_facts(drained=0.8), 0, now=T0)
         self.assertAlmostEqual(est.util, 0.8, places=6)
-
-
-class TestTrial(unittest.TestCase):
-    """降价试次：延迟反馈 + 前后对比。"""
-
-    def pre(self, my_pct=80.5, sales=6, minutes=10):
-        f = make_facts(my_pct=my_pct)
-        est = update(None, f, 0, now=T0)
-        return update(est, f, sales, now=T0 + minutes * 60)
-
-    def test_both_directions_start_a_trial(self):
-        """涨价和降价都要观察：这是 win-continue / lose-reverse 的两半。"""
-        est = self.pre()
-        cut = start_trial(est, make_facts(my_pct=80.5), 81.0, now=T0 + 600)
-        self.assertEqual(cut.trial["dir"], "cut")
-        raised = start_trial(est, make_facts(my_pct=80.5), 79.0, now=T0 + 600)
-        self.assertEqual(raised.trial["dir"], "raise")
-
-    def test_failed_raise_syncs_to_market_price(self):
-        """涨价后成交掉太多（对手没跟着涨上来）-> 同步到市场价，不是回到更低的价。
-
-        用户："恢复合理价格无效，对手没有恢复，同步到对手价格"。
-        """
-        facts0 = make_facts(my_pct=80.5, book=((2.0, 50),))      # 市场主力价 pctOff 80
-        est = start_trial(self.pre(), facts0, 79.0, now=T0 + 600)
-        later = T0 + 600 + TRIAL_WINDOW + 60
-        est = update(est, make_facts(my_pct=79.0, book=((2.0, 50),)),
-                     new_sales=0, now=later)
-        self.assertAlmostEqual(est.revert_to or 0, 80.0, places=6)   # 80 = 市场主力价
-        self.assertIsNone(est.trial)
-
-    def test_failed_raise_without_market_falls_back_to_old_price(self):
-        """没有对手价可参照时，退回抬价前的价（保守方向）。"""
-        est = start_trial(self.pre(), make_facts(my_pct=80.5, book=()), 79.0, now=T0 + 600)
-        later = T0 + 600 + TRIAL_WINDOW + 60
-        est = update(est, make_facts(my_pct=79.0, book=()), new_sales=0, now=later)
-        self.assertAlmostEqual(est.revert_to or 0, 80.5, places=6)
-
-    def test_raise_that_keeps_sales_stays(self):
-        est = start_trial(self.pre(), make_facts(my_pct=80.5), 79.0, now=T0 + 600)
-        later = T0 + 600 + TRIAL_WINDOW + 60
-        est = update(est, make_facts(my_pct=79.0), new_sales=40, now=later)
-        self.assertIsNone(est.revert_to)
-        self.assertIsNone(est.trial)
-
-    def test_trial_is_pending_until_window_ends(self):
-        est = start_trial(self.pre(), make_facts(my_pct=80.5), 81.0, now=T0 + 600)
-        self.assertTrue(est.trial_pending(T0 + 600 + TRIAL_WINDOW - 10))
-        self.assertFalse(est.trial_pending(T0 + 600 + TRIAL_WINDOW + 10))
-
-    def test_failed_cut_recovers_the_pre_war_price(self):
-        """抢单无效 -> 恢复到"战前能卖动的价格"，不是只回撤一格。"""
-        facts0 = make_facts(my_pct=94.0, book=((0.6, 500),))     # 战前：我在 94%
-        est = start_trial(self.pre(my_pct=94.0), facts0, 96.0, now=T0 + 600)  # 往下试两格
-        self.assertAlmostEqual(est.sellable_pct or 0, 94.0, places=6)
-        later = T0 + 600 + TRIAL_WINDOW + 60
-        est = update(est, make_facts(my_pct=96.0, book=((0.6, 500),)),
-                     new_sales=0, now=later)
-        self.assertTrue(est.rollback)
-        self.assertAlmostEqual(est.recover_to or 0, 94.0, places=6)
-        self.assertGreater(est.ban_until, later)
-
-    def test_effective_cut_moves_the_sellable_price_down(self):
-        """这一格真换来了量 -> 它成为新的合理价格。"""
-        facts0 = make_facts(my_pct=94.0, book=((0.6, 500),), market_volume=100)
-        est = start_trial(self.pre(my_pct=94.0), facts0, 94.5, now=T0 + 600)
-        later = T0 + 600 + TRIAL_WINDOW + 60
-        est = update(est, make_facts(my_pct=94.5, book=((0.6, 500),)),
-                     new_sales=200, now=later)
-        self.assertFalse(est.rollback)
-        self.assertAlmostEqual(est.sellable_pct or 0, 94.5, places=6)
-        self.assertIsNone(est.recover_to)
-
-    def test_no_extra_sales_means_rollback(self):
-        """降价后成交没变多 -> 判定无效，回撤并锁一个周期。"""
-        est = start_trial(self.pre(), make_facts(my_pct=80.5), 81.0, now=T0 + 600)
-        later = T0 + 600 + TRIAL_WINDOW + 60
-        est = update(est, make_facts(my_pct=81.0), new_sales=0, now=later)
-        self.assertTrue(est.rollback)
-        self.assertGreater(est.ban_until, later)
-        self.assertIsNone(est.trial)
-
-    def test_more_sales_means_keep_it(self):
-        est = start_trial(self.pre(), make_facts(my_pct=80.5), 81.0, now=T0 + 600)
-        later = T0 + 600 + TRIAL_WINDOW + 60
-        est = update(est, make_facts(my_pct=81.0), new_sales=60, now=later)
-        self.assertFalse(est.rollback)
-        self.assertEqual(est.ban_until, 0.0)
-
-    def test_ban_expires(self):
-        est = self.pre()
-        est.rollback, est.ban_until = True, T0 + BAN_PERIOD
-        self.assertTrue(est.banned(T0 + 10))
-        self.assertFalse(est.banned(T0 + BAN_PERIOD + 1))
-
-    def test_follow_detected_when_rivals_cut_too(self):
-        """我降价后对手也跟着降 -> follow 上调（控制层据此更不愿意再降）。"""
-        est = start_trial(self.pre(), make_facts(my_pct=80.5, book=((2.0, 30),)), 81.0,
-                          now=T0 + 600)
-        later = T0 + 600 + TRIAL_WINDOW + 60
-        est = update(est, make_facts(my_pct=81.0, book=((1.9, 30),)), new_sales=0, now=later)
-        self.assertAlmostEqual(est.follow, 1.0, places=6)
-
-    def test_no_follow_when_rivals_stand_still(self):
-        est = start_trial(self.pre(), make_facts(my_pct=80.5, book=((2.0, 30),)), 81.0,
-                          now=T0 + 600)
-        later = T0 + 600 + TRIAL_WINDOW + 60
-        est = update(est, make_facts(my_pct=81.0, book=((2.0, 30),)), new_sales=0, now=later)
-        self.assertAlmostEqual(est.follow, 0.0, places=6)
 
 
 class TestChangePoint(unittest.TestCase):
@@ -237,13 +106,11 @@ class TestPersistence(unittest.TestCase):
         f = make_facts(my_pct=80.0, market_volume=50)
         est = update(None, f, 0, now=T0)
         est = update(est, f, 6, window_sales=3, now=T0 + 600)
-        est = start_trial(est, f, 81.0, now=T0 + 700)
         again = ModelEstimate.from_state("cc/m1", est.to_state())
         self.assertEqual(again.model, "cc/m1")
         self.assertAlmostEqual(again.rate, est.rate, places=9)
         self.assertAlmostEqual(again.share, est.share, places=9)
         self.assertEqual(again.samples_at(80.0), est.samples_at(80.0))
-        self.assertEqual(again.trial, est.trial)
 
     def test_empty_state_is_safe(self):
         est = ModelEstimate.from_state("cc/m1", None)
@@ -265,15 +132,23 @@ class TestPersistence(unittest.TestCase):
         est = ModelEstimate(
             model="cc/m1",
             buckets={"943": {"n": 3, "rate": 1.5, "at": 100.0}},
-            rate=1.25, rate_prev=1.0, share=0.375, util=0.5, follow=0.25,
-            cum=42.0, trial={"ts": 100.0, "pct": 94.3, "kind": "cut"}, rollback=True,
-            sellable_pct=94.0, recover_to=94.1, revert_to=94.2,
-            raise_ban_until=200.0, ban_until=300.0,
+            rate=1.25, rate_prev=1.0, share=0.375, util=0.5, cum=42.0,
             ph_mean=0.5, ph_var=0.25, ph_sum=1.5, ph_min=-1.0, ph_max=2.0, ph_n=7,
             shift_ts=150.0, updated=160.0, notes={"why": "test"},
         )
         back = ModelEstimate.from_state("cc/m1", est.to_state())
         self.assertEqual(back, est)
+
+    def test_old_state_keys_are_dropped(self):
+        """老版本的 trial / recover_to / revert_to 读的时候直接忽略（不再有这条链路）。"""
+        old = {"rate": 1.0, "trial": {"p0": 1, "p1": 2}, "rollback": True,
+               "sellable_pct": 94.0, "recover_to": 94.0, "revert_to": 95.0,
+               "ban_until": 1e12, "raise_ban_until": 1e12, "follow": 0.5}
+        est = ModelEstimate.from_state("cc/m1", old)
+        self.assertAlmostEqual(est.rate, 1.0, places=6)
+        for name in ("trial", "rollback", "sellable_pct", "recover_to", "revert_to",
+                     "ban_until", "raise_ban_until", "follow"):
+            self.assertFalse(hasattr(est, name), f"{name} 应该已经删掉了")
 
     def test_zero_rate_reads_back_as_unknown(self):
         """老口径：Optional[float] 的 0 当作"没有"（不能因为一次 0 就把速率钉死）。"""

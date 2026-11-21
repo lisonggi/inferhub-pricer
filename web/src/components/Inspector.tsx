@@ -20,10 +20,6 @@ interface Props {
   onSetSell: (models: string[], enabled: boolean, minutes?: number) => Promise<void>
   onClearHalt: (models: string[]) => Promise<void>
   onClearCap: (models: string[]) => Promise<void>
-  /** 重新实测这几个模型的"我挂出了几家"（会自动还原价格） */
-  onRecalibrate: (models: string[]) => Promise<void>
-  /** 这一格正在校准 */
-  probing?: boolean
   /** 数据超过这个年龄才算"那一轮真迟到了"（秒）；正常轮询间隔内的年龄只是信息 */
   lateAfter?: number
 }
@@ -61,7 +57,7 @@ export function Inspector(props: Props) {
   if (!row) {
     return (
       <aside className="hidden w-[380px] shrink-0 border-l border-border px-4 py-6 text-[12px] text-muted-foreground xl:block">
-        点左边任意一行，这里会摊开它的决策依据：市场主力价、我的供给、为什么不动或动多少。
+        点左边任意一行，这里会摊开它的决策依据：市场主力价、对手几家、为什么不动或动多少。
       </aside>
     )
   }
@@ -102,15 +98,6 @@ export function Inspector(props: Props) {
             {row.slug} · {row.uuid || "—"}
           </div>
         </div>
-        {props.probing && (
-          <span
-            className="flex shrink-0 items-center gap-1 rounded-sm border border-primary/60 bg-primary/10 px-1.5 py-px text-[10px] brass"
-            title="正在校准这一格「我挂出了几家」：临时抬到没人出价的价位，量完自动还原"
-          >
-            <Loader2 aria-hidden="true" className="h-2.5 w-2.5 animate-spin" />
-            校准中
-          </span>
-        )}
         {off && (
           <span className="shrink-0 rounded-sm border border-destructive/50 bg-destructive/[0.12] px-1.5 py-px text-[10px] text-destructive">
             停售中
@@ -242,17 +229,6 @@ export function Inspector(props: Props) {
             解除熔断
           </Button>
         )}
-        <Button
-          size="sm"
-          variant="ghost"
-          className="h-7 px-2 text-[11px]"
-          disabled={busy || working}
-          onClick={() => void run(() => props.onRecalibrate([row.model]))}
-          title="校准这一格「我挂出了几家」：临时抬到一个没人出价的价位（接不到单但不会亏钱），量完自动还原。约 2~8 次请求"
-        >
-          <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
-          校准这一格
-        </Button>
         {upper !== undefined && (
           <Button
             size="sm"
@@ -307,9 +283,10 @@ export function Inspector(props: Props) {
           label="最高折扣"
           value={`${fmtPct(row.maxPctOff)}${row.maxPctOffSource === "model" ? " · 单模型" : " · 全局"}`}
         />
-        <Field label="我的有效供给" value={`${row.myUnits ?? "—"} 家（${row.myUnitsSource}）`} />
-        <Field label="同档对手" value={`${row.rivalUnits ?? "—"} 家${row.rivalOver !== null ? ` · ${row.rivalOver}×` : ""}`} />
-        <Field label="总供给" value={`${row.supply ?? "—"} 家`} />
+        <Field label="最低档对手" value={`${row.rivalUnits ?? "—"} 家`} />
+        <Field label="对手总数" value={`${row.supply ?? "—"} 家`} />
+        <Field label="我这一档" value={`${row.tierUnits ?? "—"} 家（含我）`}
+               title="撮合簿里我这个价位一共几家。平台按账号计数，所以我自己的账号也在里面；算市场主力价时会按能接单账号数把我剔掉" />
         <Field label="主力档家数" value={`${row.refUnits ?? 0} 家`} />
         <Field label="零星更便宜" value={`${row.thinUnits ?? 0} 家`} />
         <Field label="次低价" value={`${fmtPct(row.secondPctOff)} · $${fmtPrice(row.second)}`} />
@@ -324,7 +301,7 @@ export function Inspector(props: Props) {
         <Field
           label="状态"
           value={row.stateLabel || "—"}
-          title="这一行现在处于什么状态（持续的）：已对齐 / 试价中 / 手动锁 / 观察中 / 没货 / 冷却 / 熔断 / 停售 / 防砸价 / 额度用完 / 未上架 / 改价"
+          title="这一行现在处于什么状态（持续的）：已对齐 / 手动锁 / 不领跌 / 冷却 / 熔断 / 停售 / 防砸价 / 号池没货 / 额度用完 / 未上架 / 改价"
         />
         {row.manualUntil !== null && row.manualUntil !== undefined && (
           <Field
@@ -332,13 +309,6 @@ export function Inspector(props: Props) {
             value={`还剩 ${Math.max(0, Math.ceil((row.manualUntil - now / 1000) / 60))} 分钟`}
             tone="text-warning"
             title="这个价是你手动定的：锁定期内引擎不覆盖它。到期自动回到档位；换档位会立刻解锁"
-          />
-        )}
-        {row.trialUntil !== null && row.trialUntil !== undefined && (
-          <Field
-            label="试价到点"
-            value={`${Math.max(0, Math.ceil((row.trialUntil - now / 1000) / 60))} 分钟后结算`}
-            title="刚改过一次价：到点用成交笔数判断这次改价到底有没有用。观察窗内不再往便宜里追"
           />
         )}
         <Field
@@ -349,23 +319,7 @@ export function Inspector(props: Props) {
         <Field label="成交速率" value={row.salesRate === null ? "—" : `${row.salesRate.toFixed(2)} 笔/分`} />
         <Field label="产能" value={row.capacityFull ? "吃满" : row.util === null ? "—" : `${Math.round(row.util * 100)}%`} />
         <Field label="份额" value={row.share === null ? "—" : `${(row.share * 100).toFixed(1)}%`} />
-        <Field label="对手跟降" value={row.follow === null ? "—" : `${Math.round(row.follow * 100)}%`} />
         <Field label="能接单账号" value={`${row.routable ?? "—"} / ${row.myUnitsTotal ?? "—"}`} />
-        <Field
-          label="上次校准"
-          value={
-            row.slotAge === null || row.slotAge === undefined
-              ? "从没测过"
-              : `${ago(row.slotAge)}${row.slotStale ? " · 已过期" : ""}`
-          }
-          tone={row.slotStale ? "text-warning" : undefined}
-          title="上次校准「我挂出了几家」是什么时候。这个数只能靠改价 + 对账算出来（平台没有这个字段）；45 分钟后算过期"
-        />
-        <Field
-          label="校准方式"
-          value={row.slotMethod || "—"}
-          title={`这一格的供给是怎么量出来的（swap=改价前后对账 / probe=校准探针）；slotCount=${row.slotCount} slotAge=${row.slotAge}`}
-        />
       </div>
     </aside>
   )

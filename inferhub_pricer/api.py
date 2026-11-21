@@ -206,7 +206,7 @@ class Hub:
 
         每行有 `model` + `created_at` —— 这是**唯一**能证明"这笔单真的是我出的、
         而且这个模型我现在卖得掉"的证据。累计的 totalTokenRequests 是历史值，
-        卖过 ≠ 现在有额度，不能当有效供给。
+        卖过 ≠ 现在有额度，不能当"现在能接单"。
         """
         return self.request("GET",
                             f"/publisher/earnings/ledger?page={page}&pageSize={page_size}") or {}
