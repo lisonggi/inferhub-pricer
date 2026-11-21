@@ -30,6 +30,13 @@ BOOK_MIN_ROUNDS = 2               # 连续这么多轮"撮合簿里没我"才下
 # 这一行的价和撮合簿是 now 那一刻读的；如果算到要写的时候已经过去这么久，
 # 那就宁可这一轮不动 —— 拿旧数据下单比不动更糟（价格是实时变的东西）。
 DECISION_FRESH_SECONDS = 60
+# 改价之后至少等这么久才允许再改同一个模型。
+# 为什么是内部常数而不是用户参数：公开撮合簿 40~60 秒才刷新一次，**在这个窗口里再决策，
+# 读到的是"我还没搬走"的旧簿** —— 剔自己按下发后的新价剔不到东西，我自己的旧价那一档
+# 就会被当成"比我更便宜的对手"，于是刚抬上去的价格又被自己追回来（v4.7.0 上线当场
+# 在 dry-run 里复现：minimax-m3 81.1 -> 97.5）。正常 5 分钟一轮碰不到，但手点两次
+# 「跑一轮」或停售恢复触发的补跑会。用户设的 cooldown_seconds_per_model 比它大时以用户为准。
+BOOK_SETTLE_SECONDS = 90
 LEDGER_KEEP = 4000                # 流水时间戳最多留这么多条（约 = 最近几千笔）
 # 一轮最多翻几页成交流水（平台一页最多 100 行）。
 # 原来固定 3 页 = 300 行，而实测流量约 111 行/分钟、一轮间隔 5 分钟 ≈ 550 行 —— 必然截断；
@@ -665,7 +672,9 @@ class Engine:
 
         target = d.target_pct_off
         prev = store.model(model_key)
-        left = prev.cooldown_left(now, cooldown) if prev is not None else 0
+        # 冷却取「用户设的」与「撮合簿刷新窗口」的较大者：后者是内部常数（90 秒），
+        # 因为在这个窗口里再决策，读到的是我自己还没搬走的旧簿（见 BOOK_SETTLE_SECONDS）。
+        left = prev.cooldown_left(now, max(cooldown, BOOK_SETTLE_SECONDS)) if prev is not None else 0
         if left:
             self.log.info(f"  {model_key}: 冷却中（{left}s），目标 pctOff {fmt(target, 1)} 顺延")
             # 改了原因，就要连原因文案 / 短词一起改 —— 否则界面会出现
@@ -674,7 +683,9 @@ class Engine:
             result.reason = Reason.HOLD_COOLDOWN.value
             result.reason_text = control.text_for(Reason.HOLD_COOLDOWN)
             result.action_label = control.short_label(Reason.HOLD_COOLDOWN)
-            result.note = _join(result.note, f"冷却中（{left}s），到点后下发 {fmt(target, 1)}%")
+            result.note = _join(result.note,
+                                f"冷却中（还有 {left}s）：撮合簿 40~60 秒才刷新，"
+                                f"等它刷新再下发（目标 {fmt(target, 1)}%）")
             return result
 
         line = (f"  {model_key}: pctOff {fmt(d.my_pct_off, 1)} -> {fmt(target, 1)}"

@@ -2,6 +2,31 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [4.7.1] - 2026-11-22
+
+### 上线后当场发现的两个坑：撮合簿刷新窗口内二次改价、部署残留旧源码
+
+**1. 改价后 90 秒内不许再改同一个模型**（`BOOK_SETTLE_SECONDS`，内部常数）。
+
+公开撮合簿 40~60 秒才刷新一次。在这个窗口里再决策，读到的是"我还没搬走"的旧簿：
+剔自己按下发后的新价剔不到东西，于是自己旧价那一档被当成"比我更便宜的对手"，
+刚抬上去的价又被自己追回来。v4.7.0 上线当天在控制台的 dry-run 里当场复现
+（`minimax-m3` 81.1 → 97.5，`step-5-preview` 81.1 → 98.7）。
+
+正常 5 分钟一轮碰不到；但手点两次「跑一轮」、或停售恢复触发的补跑会碰到。
+所以它是内部常数，不给用户加旋钮；`cooldown_seconds_per_model` 更大时以用户为准。
+回读不一致（`verify_failed`）仍会清零时间戳、下一轮立刻重试，不被它挡住。
+
+**2. 部署脚本先清旧源码再解包**（`deploy/_deploy.sh`）。
+
+`tar -x` 只覆盖同名文件、**不删**仓库里已经删掉的文件。服务器上残留的旧 `.tsx`
+会被 Docker 里的 tsc 一起编译，`npm run build` 直接失败 —— 这次就是
+`MarketTable.tsx` / `ModelTable.tsx` / `PriceDialog.tsx` 还引用着已删除的
+`myUnits` / `follow` / `mineRemoved`。现在解包前按档案里的顶层名字清理旧源码，
+`data` / `Dockerfile.deploy` / `docker-compose.yml` 三个线上权威文件永远不动。
+
+测试：399 → 400 条（`test_book_settle_blocks_a_second_write_even_with_zero_cooldown`）。
+
 ## [4.7.0] - 2026-11-22
 
 ### 有档位就不要「我的有效挂出」：删掉整层供给实测 + 学习层，价格只由档位决定
@@ -56,6 +81,13 @@ revert_raise 93 + recover_price 83 + rollback_ineffective 15 + park_no_supply 12
 6. `state["supply"]` 键名保留（成交流水住在这里，改名会让水位归零、重复计数），
    `Store.prune()` 清掉老版本留下的 `slots/swap/zero/nobook`。
 
+**审计里发现并修掉的冲突（"是否正确"那部分的产出）**
+
+1. **防砸价和"被当成市场的便宜档"自相矛盾**（见上面第 4 条）—— 线上 `glm-5.3`
+   实际触发过：档位说该挂 98.5%，防砸价说 98.5% 是砸价。
+2. **档位语义没写清**：抢单 / 压价 / 清仓只在"市场已经比我便宜"时落地，否则一律
+   「不领跌」。现在 `docs/core-logic.md`、参数提示、按钮 tooltip 三处口径一致。
+3. **行契约的 `depth` 永远是 0**（没人算）—— 改成真实的"比我更便宜的档位数（已剔除我）"。
 **影响**
 
 - 参数没变（还是只有 4 个核心 + 3 个钱的参数）；`model_max_pct_off` 照旧
@@ -65,8 +97,8 @@ revert_raise 93 + recover_price 83 + rollback_ineffective 15 + park_no_supply 12
   `slotMethod` / `slotAge` / `slotStale` / `unlisted` / `unlistedRounds` / `follow` /
   `trial` / `trialUntil`，新增 `tierUnits`（我这一档一共几家，含我）
 - 前端：拆掉校准按钮/徽标/进度、删掉 Inspector 的供给实测与试价字段
-- 测试：479 → 397 条（删掉 `test_auto_probe.py` / `test_probe_tier.py` 与供给/学习层用例），
-  全绿；`--selftest` 22 个用例全过
+- 测试：479 → 399 条（删掉 `test_auto_probe.py` / `test_probe_tier.py` 与供给/学习层用例），
+  全绿；`--selftest` 24 个用例全过
 
 ## [4.6.1] - 2026-11-15
 

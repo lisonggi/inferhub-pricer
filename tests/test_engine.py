@@ -161,6 +161,22 @@ class TestCycle(unittest.TestCase):
         self.assertIn("冷却", r.note)
         self.assertIsNotNone(r.target_pct_off, "冷却中的行也要显示待下发的目标")
 
+    def test_book_settle_blocks_a_second_write_even_with_zero_cooldown(self):
+        """用户把冷却设成 0 也不许在撮合簿刷新窗口（90 秒）里二次改价。
+
+        为什么：那个窗口里读到的是"我还没搬走"的旧簿 —— 剔自己按新价剔不到东西，
+        我自己的旧价那一档会被当成"比我更便宜的对手"，刚抬上去的价又被自己追回来。
+        允许自由改价时（cooldown=0）所以这个保护只能靠内部常数，不能靠参数。
+        """
+        hub = FakeHub(market={}, cards=[card([[1.5, 50]])], pool=pool(), asks=asks(rows=[row()]))
+        c = cfg(cooldown_seconds_per_model=0, verify_writes=False)
+        state: dict = {}
+        ih.Engine(hub, c, state, LOG).run(live=True)
+        self.assertEqual(len(hub.writes), 1)
+        report = ih.Engine(hub, c, state, LOG).run(live=True)
+        self.assertEqual(len(hub.writes), 1, "撮合簿还没刷新，不许第二次改价")
+        self.assertEqual(report.rows[0].reason, "hold_cooldown")
+
     def test_verify_mismatch_triggers_retry(self):
         """平台没收下改价（回读不一致）-> 清掉冷却，下一轮立刻重试，并记下来。"""
         hub = FakeHub(market={}, cards=[card([[1.5, 50]])], pool=pool(), asks=asks(rows=[row()]))

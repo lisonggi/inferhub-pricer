@@ -65,7 +65,7 @@ InferHub（inferhub.dev）的**自动比价 / 调价系统**：
 pctOff ∈ [50.0, 99.9]，步进 0.1（平台最小格）
 ```
 
-当前线上（2026-11-22）：**v4.7.0**，19 个模型，卖法=稳价，实盘，自动跑（5 分钟一轮）。
+当前线上（2026-11-22）：**v4.7.1**，19 个模型，卖法=抢单，实盘，自动跑（5 分钟一轮）。
 细节见 §11。
 
 ---
@@ -296,7 +296,7 @@ git push origin main; git push origin v4.6.1
 - `FakeHub` 必须实现：`market / catalog / pool / upstream_asks / set_ask / ledger / providers / provider_asks`
 - 涉及"改价后行为"的测试，`set_ask` 要**真的把新价写回去**（模拟平台），否则回读校验会判不一致
   （回读不一致会清冷却并让下一轮立刻重试 —— 那是另一条路径，别混着测）
-- 关键不变量：`0.1` 网格、不越 `max_pct_off` / 绝对底价、冷却、**决策不漏发**、
+- 关键不变量：`0.1` 网格、不越 `max_pct_off` / 绝对底价、冷却（≥90 秒，撮合簿刷新窗口）、**决策不漏发**、
   **价格只由档位决定**、**让价必须穿过不领跌**、**换档位解锁手动价**
 - 改定价判定必看 `tests/test_control.py` / `tests/test_sensing.py` / `tests/test_estimate.py`；
   改状态交互必看 `tests/test_state_machine.py`；改流程必看 `tests/test_engine.py`；
@@ -460,12 +460,12 @@ ssh srv "df -h /"                                          # 磁盘（data.bak.*
 
 ---
 
-## 11. 当前线上状态快照（2026-11-22，v4.7.0）
+## 11. 当前线上状态快照（2026-11-22，v4.7.1）
 
 > 权威值永远在服务器的 `data/config.json`；这里只是让你一眼知道"现在是什么姿势"。
 
 ```
-strategy = steady               # 卖法=稳价（与市场主力价并列）
+strategy = fast                 # 卖法=抢单（市场已经更便宜时跟到低一格）
 dry_run = false                 # 实盘
 auto_run = true                 # 自动跑
 interval_seconds = 300          # 5 分钟一轮
@@ -473,7 +473,7 @@ max_pct_off = 99.0              # 最高折扣
 min_price_pct_of_official = 0.1 # 绝对底价（官方价的 0.1%）
 suspicious_price_pct_of_official = 0.05   # 恶意砸价线（很低 = 只挡真正的僵尸挂单）
 model_max_pct_off = {}          # 没有单模型覆盖
-cooldown_seconds_per_model = 0  # 不额外冷却（防抖靠不领跌 + 熔断）
+cooldown_seconds_per_model = 0  # 不额外冷却（另有 90 秒内部下限：撮合簿刷新窗口）
 max_requests_per_minute = 25
 recheck_minutes = 30            # 每 30 分钟让平台重新探测账号
 verify_writes = true

@@ -6,7 +6,7 @@
 | 这里的备份 | 线上真正生效的位置 | 作用 |
 |---|---|---|
 | `Dockerfile.deploy` | `/opt/inferhub-pricer/Dockerfile.deploy` | `docker compose build` 用的 Dockerfile（前端在镜像里 build） |
-| `_deploy.sh` | `/opt/inferhub-pricer/_deploy.sh` | 发版脚本：备份 data → tag prev → 解包 → build → up -d → 自检 |
+| `_deploy.sh` | `/opt/inferhub-pricer/_deploy.sh` | 发版脚本：备份 data → tag prev → **清旧源码** → 解包 → build → up -d → 自检（tar 不删旧文件，残留的 .tsx 会被 tsc 编译）|
 | `docker-compose.yml` | `/opt/inferhub-pricer/docker-compose.yml` | 编排：host 网络、`./data:/data`、`restart: unless-stopped`、健康检查 |
 | `gateway-30-ihub.conf` | `gateway-nginx` 容器内 `/etc/nginx/conf.d/30-ihub.conf` | 公网入口：443 + Basic Auth + SSE 不缓冲 |
 
