@@ -209,6 +209,10 @@ class PublicMarket:
 
             # 公开目录里的挂单是「所有人的」，包含我自己。定价与行情用同一个"扣自己"：
             # k = 我在这个 upstream 的在架账号数（公开接口拿不到时按 1 家算）。
+            #
+            # ⚠ 这个接口**已经是按价位聚合过的**：`asks_in` 里每个价位只出现一次
+            # （实测 532 个模型 / 1521 条，重复价 0 条），拿不到"同一价位有几个卖家"。
+            # 所以这里只能说"有几个价位"，绝不能再叫"家数/卖家数"。
             tiers = market_mod.collapse(asks_in, o_in)
             kept, _removed = market_mod.minus_me(
                 tiers, (my_price,), live.get(item.get("owned_by")))
@@ -223,9 +227,7 @@ class PublicMarket:
                 "floorIn": round(floor, 8),
                 "floorOut": round(asks_out[0], 8) if asks_out else None,
                 "floorPctOff": round(100 * (1 - floor / o_in), 2) if o_in else None,
-                "floorUnits": v.floor_units,
-                "tier": v.floor_units,
-                "sellers": v.sellers,
+                "levels": len(kept),          # 不同价位的个数（不是卖家数）
                 "myPctOff": round(my_pct, 2) if my_pct is not None else None,
                 "second": round(v.second, 8) if v.second else None,
                 "secondPctOff": (round(100 * (1 - v.second / o_in), 2)
@@ -256,7 +258,6 @@ class PublicMarket:
                 "stats": {
                     "models": len(rows),
                     "dump": sum(1 for r in rows if r["flag"]),
-                    "tierGt1": sum(1 for r in rows if r["floorUnits"] > 1),
                 },
                 "rows": rows,
             }

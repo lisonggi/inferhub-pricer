@@ -40,7 +40,9 @@ CATALOG_JSON = {
     "data": [
         {"id": "cc/opus", "owned_by": "cc", "upstream_label": "Claude Code",
          "pricing": {"official_in": 5.0, "official_out": 25.0,
-                     "asks_in": [0.15, 0.15, 0.5, 1.0], "asks_out": [0.75, 0.75, 2.5, 5.0]},
+                     # 真实接口按价位聚合：一个价位只有一个条目，没有重复价
+                     # （实测 532 个模型 / 1521 条，重复价 0 条）
+                     "asks_in": [0.15, 0.5, 1.0], "asks_out": [0.75, 2.5, 5.0]},
          "supports_cache": True, "modality": "text"},
         {"id": "cc/sonnet", "owned_by": "cc", "upstream_label": "Claude Code",
          "pricing": {"official_in": 2.0, "official_out": 10.0,
@@ -772,20 +774,33 @@ class TestPublicMarket(ServerTestBase):
         self.assertEqual(m["stats"]["models"], 2)          # zz/none 没有挂单 -> 排除
         opus = next(r for r in m["rows"] if r["model"] == "cc/opus")
         self.assertAlmostEqual(opus["floorIn"], 0.15)
-        self.assertEqual(opus["sellers"], 4)
-        self.assertEqual(opus["floorUnits"], 2)            # 两个 0.15
+        self.assertEqual(opus["levels"], 3)                # 0.15 / 0.5 / 1.0
         self.assertAlmostEqual(opus["second"], 0.5)
         self.assertAlmostEqual(opus["floorPctOff"], 97.0)
         self.assertAlmostEqual(opus["lastRate"], 0.9)      # 来自 /market
         self.assertEqual(opus["flag"], "")
         sonnet = next(r for r in m["rows"] if r["model"] == "cc/sonnet")
-        self.assertEqual(sonnet["floorUnits"], 1)
+        self.assertEqual(sonnet["levels"], 1)
         self.assertIsNone(sonnet["second"])
 
-    def test_my_supply_is_stripped_from_rivals(self):
-        """公开行情里也有我自己：能定位到我的报价时先摘掉一家，别把自己当对手。
+    def test_public_rows_never_claim_seller_counts(self):
+        """公开目录按价位聚合 -> 它拿不到「同一价位有几个卖家」。
 
-        平台按账号计数，没有按模型的账号数 —— 所以只摘一家（多剔会把对手也当自己）。
+        这一页只许说「档位数」。以前这里叫 floorUnits / sellers，界面上就成了
+        「最低价 1 家 / 卖家 21」这种假数字 —— 用户看到的数与事实不符。
+        """
+        with self._patch():
+            m = self.get("/api/market?force=1")
+        for row in m["rows"]:
+            for fake in ("floorUnits", "tier", "sellers", "supply"):
+                self.assertNotIn(fake, row, f"公开行情不该有 {fake}（那个数拿不到）")
+            self.assertIn("levels", row)
+
+    def test_my_own_price_level_is_stripped(self):
+        """公开行情里也有我自己：能定位到我的报价时，把我那一档摘掉。
+
+        公开目录一个价位只有一个条目（我的所有账号都在同一个价），所以摘掉的那一条
+        就是我自己 —— 摘完之后最低价必须落到对手身上。
         """
         self.console.last = {"rows": [{"model": "cc/opus", "myPctOff": 97.0}]}
         try:
@@ -795,9 +810,9 @@ class TestPublicMarket(ServerTestBase):
             self.console.last = None
         opus = next(r for r in m["rows"] if r["model"] == "cc/opus")
         self.assertEqual(opus["myPctOff"], 97.0)
-        self.assertEqual(opus["floorUnits"], 1)          # 最低价档只剩对手
-        self.assertEqual(opus["sellers"], 3)             # 4 - 我自己那一家
-        self.assertAlmostEqual(opus["floorIn"], 0.15)    # 地板不变（同价还有别人）
+        self.assertEqual(opus["levels"], 2)              # 3 - 我那一档
+        self.assertAlmostEqual(opus["floorIn"], 0.5)     # 我自己不是"市场最低价"
+        self.assertGreater(opus["floorIn"], 0.15)
 
     def test_market_flags_dump(self):
         with self._patch():

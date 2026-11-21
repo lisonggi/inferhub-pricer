@@ -215,11 +215,12 @@ export interface MarketRow {
   floorIn: number
   floorOut: number | null
   floorPctOff: number | null
-  floorUnits: number
-  tier: number
-  /** 撮合簿里的卖家数（已扣掉我、已剔恶意竞价） */
-  sellers: number
-  /** 我的 pctOff（能定位到我的报价时才有；公开行情里已经把我摘掉一家） */
+  /**
+   * 公开目录里**不同价位**的个数（已扣掉我那一档）。
+   * ⚠ 这个接口按价位聚合，不给「同一价位有几个卖家」—— 所以这里没有"家数"。
+   */
+  levels: number
+  /** 我的 pctOff（能定位到我的报价时才有；公开行情里已经把我那一档摘掉） */
   myPctOff: number | null
   second: number | null
   secondPctOff: number | null
@@ -238,7 +239,7 @@ export interface MarketSnapshot {
   error: string
   refreshing?: boolean
   attempts?: number
-  stats: { models: number; dump: number; tierGt1: number }
+  stats: { models: number; dump: number }
   rows: MarketRow[]
 }
 

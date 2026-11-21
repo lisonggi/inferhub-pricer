@@ -1,8 +1,11 @@
 /**
- * 全市场订单簿：公开目录里 200+ 个模型的当前最低价、家数、价差。
+ * 全市场订单簿：公开目录里 200+ 个模型的当前最低价、价位密度、价差。
  *
  * 这里不看「我的决策」，只看市场长什么样 —— 用来核对「我的模型」页里的市场主力价。
  * 数据来自 /v1/models + /market（后端 stale-while-revalidate，前端只管排序与筛选）。
+ *
+ * ⚠ 公开目录**按价位聚合**：一个价位只有一个条目，拿不到"同一价位有几个卖家"。
+ * 所以这一页只有「档位数」，没有「家数」——要看家数请去「我的模型」页（那份来自撮合簿）。
  */
 import { useMemo, useState } from "react"
 import { Loader2, RefreshCw, Search } from "lucide-react"
@@ -17,7 +20,7 @@ interface Props {
   onRefresh: (force?: boolean) => void
 }
 
-type SortKey = "pct" | "model" | "sellers" | "spread" | "rate" | "units"
+type SortKey = "pct" | "model" | "levels" | "spread" | "rate"
 
 export function MarketBook({ market, loading, onRefresh }: Props) {
   const [q, setQ] = useState("")
@@ -34,10 +37,9 @@ export function MarketBook({ market, loading, onRefresh }: Props) {
     const key = {
       pct: (r: (typeof list)[number]) => -(r.floorPctOff ?? 0), // 折扣大的（便宜的）在前
       model: (r: (typeof list)[number]) => r.model,
-      sellers: (r: (typeof list)[number]) => -r.sellers,
+      levels: (r: (typeof list)[number]) => -r.levels,
       spread: (r: (typeof list)[number]) => -(r.spreadX ?? 0),
       rate: (r: (typeof list)[number]) => -(r.lastRate ?? 0),
-      units: (r: (typeof list)[number]) => -r.floorUnits,
     }[sort]
     return [...list].sort((a, b) => {
       const va = key(a)
@@ -96,7 +98,6 @@ export function MarketBook({ market, loading, onRefresh }: Props) {
             <>
               <span>模型 <b className="num text-foreground">{stats.models}</b></span>
               <span className={stats.dump ? "text-warning" : ""}>异常挂单 <b className="num">{stats.dump}</b></span>
-              <span>多档 <b className="num text-foreground">{stats.tierGt1}</b></span>
             </>
           )}
           {market?.age !== null && market?.age !== undefined && (
@@ -126,10 +127,9 @@ export function MarketBook({ market, loading, onRefresh }: Props) {
               {th("model", "模型", "text-left")}
               <th scope="col" className="px-2 py-1.5 text-left font-normal text-muted-foreground">家族</th>
               {th("pct", "最低折扣")}
-              {th("units", "家数")}
+              {th("levels", "档位数")}
               <th scope="col" className="px-2 py-1.5 text-right font-normal text-muted-foreground">最低价</th>
               <th scope="col" className="px-2 py-1.5 text-right font-normal text-muted-foreground">次低</th>
-              {th("sellers", "卖家数")}
               {th("spread", "价差")}
               {th("rate", "最近成交")}
               <th scope="col" className="px-2 py-1.5 text-right font-normal text-muted-foreground">标记</th>
@@ -143,12 +143,13 @@ export function MarketBook({ market, loading, onRefresh }: Props) {
                 <td className="num px-2 py-[6px] text-right font-semibold">
                   {r.floorPctOff === null ? "—" : `${r.floorPctOff.toFixed(1)}%`}
                 </td>
-                <td className="num px-2 py-[6px] text-right">{r.floorUnits}</td>
+                <td className="num px-2 py-[6px] text-right" title="公开目录里不同价位的个数（已扣掉我那一档）">
+                  {r.levels}
+                </td>
                 <td className="num px-2 py-[6px] text-right text-muted-foreground">${fmtPrice(r.floorIn, 4)}</td>
                 <td className="num px-2 py-[6px] text-right text-muted-foreground">
                   {r.secondPctOff === null ? "—" : `${r.secondPctOff.toFixed(1)}%`}
                 </td>
-                <td className="num px-2 py-[6px] text-right">{r.sellers}</td>
                 <td className="num px-2 py-[6px] text-right text-muted-foreground">
                   {r.spreadX === null ? "—" : `${r.spreadX}×`}
                 </td>
@@ -175,7 +176,7 @@ export function MarketBook({ market, loading, onRefresh }: Props) {
             ))}
             {rows.length === 0 && (
               <tr>
-                <td colSpan={10} className="px-3 py-10 text-center text-[12px] text-muted-foreground">
+                <td colSpan={9} className="px-3 py-10 text-center text-[12px] text-muted-foreground">
                   {market?.refreshing || loading ? "正在拉取公开行情…" : "没有匹配的模型"}
                 </td>
               </tr>
@@ -185,7 +186,9 @@ export function MarketBook({ market, loading, onRefresh }: Props) {
       </div>
 
       <div className="border-t border-border px-3 py-1 text-[10px] text-muted-foreground">
-        最低折扣 = 公开目录里最便宜那一档（含零星散户）；家数 = 那一档有几个卖家。异常列的两个判据在
+        最低折扣 = 公开目录里最便宜的那个挂单价（含零星散户）。公开目录**按价位聚合**，
+        拿不到「同一价位有几个卖家」，所以这里只显示<b className="text-foreground">档位数</b>；
+        要看家数去「我的模型」页（那份来自每个 upstream 的撮合簿）。异常列的两个判据在
         <span className="num"> market.py</span> 里，和「我的决策」用的是同一份。
       </div>
     </section>
