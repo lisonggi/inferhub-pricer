@@ -48,6 +48,16 @@ class TestRemoveSelf(unittest.TestCase):
         kept, removed = minus_me(((2.0, 20),), (2.0,), 0)
         self.assertEqual((kept, removed), (((2.0, 19),), 1))
 
+    def test_zero_live_removes_my_whole_account_count(self):
+        """知道我有几个号时，`routable = 0` 就按账号总数扣 —— 那一档整档都是我。"""
+        kept, removed = minus_me(((2.0, 82), (3.0, 10)), (2.0,), 0, my_total=82)
+        self.assertEqual((kept, removed), (((3.0, 10),), 82))
+
+    def test_zero_live_leaves_rivals_in_a_bigger_tier(self):
+        """那一档比我的账号总数还多 -> 里面肯定有对手，只扣我的份额。"""
+        kept, removed = minus_me(((2.0, 200),), (2.0,), 0, my_total=82)
+        self.assertEqual((kept, removed), (((2.0, 118),), 82))
+
     def test_previous_price_is_also_mine(self):
         """簿刷新滞后：旧价那一档里也全是我 —— 总额度要跨两个价位共用，不能各扣一次。"""
         book = ((2.0, 20), (2.5, 30))
@@ -122,7 +132,7 @@ class TestBuild(unittest.TestCase):
         f = make_facts(official=0.086, my_pct=81.1, my_live=0, my_total=82,
                        also_mine=(81.4,),
                        book=((0.016, 82), (0.01634, 40), (0.0172, 30)))
-        self.assertEqual(f.stale, 1)                             # 81.4% 那档是我
+        self.assertEqual(f.removed, 82)                          # 按账号总数扣掉整档
         self.assertAlmostEqual(f.ref_price, 0.01634, places=9)   # 81.0% 那一档
         self.assertNotAlmostEqual(f.ref_price, 0.016, places=6)
 

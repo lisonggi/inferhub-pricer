@@ -143,7 +143,7 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
     # **上次写入的价排在前面**：簿刷新滞后时，那一档里实打实是我的 k 家；而现价可能
     # 还没被平台算进簿里（刚搬过去），先去扣现价会把同价的对手一起扣掉。
     mine = (*(price_of(official, p) for p in also_mine if p is not None), my_ask)
-    rival, removed = market_mod.minus_me(book, mine, my_live)
+    rival, removed = market_mod.minus_me(book, mine, my_live, my_total=my_total)
     # 我的写入还没生效时（额度抽干 / 冷却），簿里某一档其实是我自己 —— 按
     # "最近写过的价 + 家数不超过我的账号总数"认出来并剔掉，否则它会变成主力价。
     rival, stale_mine = market_mod.drop_my_stale(

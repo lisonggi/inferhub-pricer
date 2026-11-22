@@ -97,13 +97,16 @@ def collapse(prices: Iterable[float], official) -> Tiers:
 # ---------------------------------------------------------------------------
 def minus_me(tiers: Sequence[Tuple[float, int]],
              my_prices: Iterable[Optional[float]],
-             live: Optional[int]) -> Tuple[Tiers, int]:
+             live: Optional[int],
+             my_total: Optional[int] = None) -> Tuple[Tiers, int]:
     """把我在撮合簿里占的 `live` 家扣掉。返回 (对手簿, 实际扣掉几家)。
 
     参数
         tiers      撮合簿（含我），升序 ((价位, 家数), ...)
-        my_prices  我的价位：现价 + 上一次写入的价（簿刷新滞后时旧价那一档也是我）
+        my_prices  我的价位：现价 + 最近写过的价（簿刷新滞后时旧价那一档也是我）
         live       我在架账号数（= /publisher/pool 的 routable）
+        my_total   我的账号总数（= /publisher/pool 的 total）。只在 `live <= 0` 时用到：
+                   平台"0 个能接单"不等于"我的挂单不在簿里"，那时按账号总数扣
 
     最少扣 1 家：`live` 读不到、或者平台此刻报 0（额度抽干 / 冷却）都只说明
     "现在能接单的是 0 个"，**不代表我的挂单不在簿里**。真扣 0 家的话，我那一档
@@ -117,7 +120,15 @@ def minus_me(tiers: Sequence[Tuple[float, int]],
     units = [(float(p), int(c)) for p, c in (tiers or ()) if p and int(c or 0) > 0]
     if not units:
         return (), 0
-    budget = max(1, int(live or 0))
+    # 平台报 0 个能接单（额度抽干 / 冷却）时，我的挂单往往还挂在簿里 —— 这时按
+    # **账号总数**扣（实测：簿里 81.4% × 82 家 = 我全部的 82 个号，主力价就成了我自己）。
+    # 认不出来时退回"至少扣 1 家"，方向同样是"宁可多扣"（主力价往上移 = 抬价）。
+    if live is None:
+        budget = 1
+    elif int(live) > 0:
+        budget = int(live)
+    else:
+        budget = max(1, int(my_total or 0))
     removed = 0
     for price in my_prices or ():
         if budget <= 0:
