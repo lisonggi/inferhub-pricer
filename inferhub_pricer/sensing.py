@@ -85,6 +85,7 @@ class ModelFacts:
     market_flag: str = ""                   # "" / dump / outlier（恶意竞价判定）
     market_note: str = ""                   # 判定说明（人话）
     removed: int = 0                        # 从簿里扣掉了几家（我自己；只用于日志）
+    stale: int = 0                          # 剔掉几个"接不了单"的陈旧价位（只用于日志）
     # 市场侧（平台给的公开数据，不参与定价）
     market_min: Optional[float] = None      # 全市场最低成交价
     max_ask_price: Optional[float] = None   # 平台允许的最贵挂单价
@@ -113,13 +114,15 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
           model_key: str, my_live: Optional[int] = None,
           also_mine: Sequence[Optional[float]] = (),
           sus_pct: float = 0.0,
-          sales: Optional[dict] = None) -> Optional[ModelFacts]:
+          sales: Optional[dict] = None,
+          my_total: Optional[int] = None) -> Optional[ModelFacts]:
     """平台行 -> ModelFacts。返回 None 表示这个模型没法定价（官方价缺失）。
 
     参数
         my_live    我在架账号数（= pool.routable）：交给 `market.minus_me` 扣掉
-        also_mine  我上一次写入的价（簿刷新滞后时，旧价那一档里也全是我）
+        also_mine  我最近写入过的价（簿刷新滞后 / 额度抽干时，旧价那一档里还是我）
         sus_pct    绝对砸价线（官方价的百分之几），用于剔恶意竞价
+        my_total   我这个 upstream 的账号总数：用来认出"簿里那一档到底是不是我"
     """
     official = f(row.get("officialInputPerMtok"))
     if official is None or official <= 0:
@@ -141,6 +144,16 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
     # 还没被平台算进簿里（刚搬过去），先去扣现价会把同价的对手一起扣掉。
     mine = (*(price_of(official, p) for p in also_mine if p is not None), my_ask)
     rival, removed = market_mod.minus_me(book, mine, my_live)
+    # 我的写入还没生效时（额度抽干 / 冷却），簿里某一档其实是我自己 —— 按
+    # "最近写过的价 + 家数不超过我的账号总数"认出来并剔掉，否则它会变成主力价。
+    rival, stale_mine = market_mod.drop_my_stale(
+        rival, current=my_ask,
+        recent=(price_of(official, p) for p in also_mine if p is not None),
+        my_total=my_total)
+    # 剔掉接不了单的死挂单（额度抽干 / 冷却）。平台自己报了"最便宜的活跃价"，
+    # 簿里比它便宜 1pp 以上的档全是死挂单 —— 包括我自己抽干后的旧价。
+    rival, stale = market_mod.drop_stale(rival, official, row.get("cheapestActivePct"))
+    stale += stale_mine
     view = market_mod.view(rival, official, sus_pct=sus_pct)   # 「市场价」的唯一算法
 
     depth_below = 0
@@ -169,7 +182,7 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
         ref_price=view.ref_price, ref_units=view.ref_units, thin_units=view.thin_units,
         second=view.second, sellers=view.sellers, depth_below=depth_below,
         market_flag=view.flag, market_note=view.note,
-        removed=removed,
+        removed=removed, stale=stale,
         market_min=f((market_row or {}).get("minAskIn")),
         max_ask_price=f(row.get("maxAskIn")),
         my_sales=my_sales,

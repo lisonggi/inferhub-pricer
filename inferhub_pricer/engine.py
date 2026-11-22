@@ -140,6 +140,7 @@ class RowContext(NamedTuple):
     by_upid: dict
     market: dict
     my_live: Optional[int]           # 我在架账号数（只用于把自己从撮合簿里扣掉）
+    my_total: Optional[int]          # 我的账号总数（用来认出簿里那一档是不是我）
     report: "CycleReport"
     written: dict
     cooldown: float
@@ -354,6 +355,7 @@ class Engine:
                 "prefix": prefixes.get(slug) or u.get("upstreamPrefix") or slug,
                 # 我在架账号数：只用于把自己从撮合簿里扣掉（见 market.minus_me）
                 "my_live": u.get("routable"),
+                "my_total": u.get("total"),
                 "quota": u.get("avgRemainingPct"),
             }
         for slug in (self.cfg.get("upstreams") or []):
@@ -363,6 +365,7 @@ class Engine:
                          if u.get("upstreamSlug") == slug), None) or {}
             out[slug] = {"prefix": prefixes.get(slug) or meta.get("upstreamPrefix") or slug,
                          "my_live": meta.get("routable"),
+                         "my_total": meta.get("total"),
                          "quota": meta.get("avgRemainingPct")}
         if not out:
             self.log.warn("没有探测到任何 publisher upstream（/publisher/pool 为空或没配 upstreams）")
@@ -445,13 +448,15 @@ class Engine:
                 continue
             quota = meta.get("quota")
             my_live = meta.get("my_live")
+            my_total = meta.get("my_total")
             self.log.info(f"[{slug}] 模型 {len(rows)} 行"
                           + (f"，额度剩余 {fmt(quota, 1)}%" if quota is not None else ""))
 
             for row in rows:
                 ctx = RowContext(
                     slug=slug, prefix=prefix, by_uuid=by_uuid, by_upid=by_upid,
-                    market=market, my_live=my_live, report=report, written=written,
+                    market=market, my_live=my_live, my_total=my_total,
+                    report=report, written=written,
                     cooldown=cooldown, live=live,
                     sales=sales, store=store)
                 result = self._handle_row(row, ctx)
@@ -497,6 +502,7 @@ class Engine:
         """
         (slug, prefix, by_uuid, by_upid) = (ctx.slug, ctx.prefix, ctx.by_uuid, ctx.by_upid)
         (market, my_live, report) = (ctx.market, ctx.my_live, ctx.report)
+        my_total = ctx.my_total
         (written, cooldown, live) = (ctx.written, ctx.cooldown, ctx.live)
         (sales, store) = (ctx.sales, ctx.store)
         upid, uuid = row.get("upstreamModelId"), row.get("upstreamCatalogModelId")
@@ -550,9 +556,11 @@ class Engine:
         # 上一个写入的价也要拿去扣自己：撮合簿 40~60 秒才刷新，补跑时旧价那一档
         # 里还是我的账号，只按现价扣会漏掉 → 市场主力价落到我自己的旧价上。
         prev_rec = store.model(model_key)
-        also_mine = (prev_rec.pct_off,) if prev_rec is not None else ()
+        # 最近写入过的几个价都算"我的"：额度抽干 / 冷却时平台不发布新价，簿里还是
+        # 我上一轮那一档 —— 只带最后一个价认不出来（见 market.drop_my_stale）。
+        also_mine = ((prev_rec.pct_off, *prev_rec.prev_pcts) if prev_rec is not None else ())
         facts = sensing.build(row, card, market.get(model_key), model_key,
-                              my_live=my_live, also_mine=also_mine,
+                              my_live=my_live, also_mine=also_mine, my_total=my_total,
                               sus_pct=float(p.get("suspicious_price_pct_of_official") or 0.0),
                               sales=sales)
         if facts is None:
@@ -622,6 +630,7 @@ class Engine:
             "target_pct_off": d.target_pct_off, "target_price": d.target_price,
             "anchor_pct_off": d.anchor_pct_off, "strategy": d.strategy,
             "sales_rate": est.rate, "removed_mine": facts.removed,
+            "stale_dropped": facts.stale,
             "safety_blocked": blocked or None,
             "dry_run": not live,
         })
@@ -690,8 +699,14 @@ class Engine:
 
         store.put_estimate(model_key, est.to_state())
 
+        # 记下"我刚刚离开的那个价"：额度抽干 / 冷却时平台不发布新价，
+        # 簿里那一档就是这个价 —— 只记"上次写的价"会漏掉它（见 market.drop_my_stale）。
+        recent = ((d.my_pct_off, prev.pct_off, *prev.prev_pcts) if prev is not None
+                  else (d.my_pct_off,))
+        keep = tuple(x for x in recent if x is not None and abs(float(x) - float(target)) > 1e-9)[:4]
         store.put_model(ModelRecord(model_key, pct_off=target, price=d.target_price,
-                                    since=now, reason=d.reason.value, slug=slug, uuid=uuid))
+                                    since=now, reason=d.reason.value, slug=slug, uuid=uuid,
+                                    prev_pcts=keep))
         self.log.info(line + "   [已下发]", sse=False)
         return result
 

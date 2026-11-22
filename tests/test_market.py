@@ -18,7 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from inferhub_pricer.market import (DUMP_OUTLIER_RATIO, THIN_MIN_UNITS, collapse,
-                                   tick_of, view)
+                                   drop_my_stale, drop_stale, tick_of, view)
 
 
 class TestTick(unittest.TestCase):
@@ -79,10 +79,73 @@ class TestView(unittest.TestCase):
         self.assertEqual(v.ref_units, 1)
 
     def test_thin_threshold_scales_with_the_market(self):
-        """大市场里 3 家也只是零星：门槛 = max(3, 总数的 1%)。"""
+        """大市场里 3 家也只是零星：门槛 = max(3, 总数的 10%)。"""
         v = view([(1.0, 3), (2.0, 1000)], 10.0)
         self.assertAlmostEqual(v.ref_price, 2.0)
         self.assertEqual(v.thin_units, 3)
+
+    def test_does_not_anchor_on_a_three_percent_tail(self):
+        """线上真实簿（2026-11-22 12:00，deepseek-v4-flash，已扣我）。
+
+        18 家（602 家卖家里的 3%）挂在 95.1%，100 家挂在 93.1%。
+        拿那 18 家当市场主力价，就是让 82 个号跟着 3% 的尾巴一路往下让。
+        """
+        tiers = [(0.01078, 18), (0.01496, 1), (0.01518, 100), (0.0352, 102),
+                 (0.04092, 82), (0.0418, 40), (0.044, 12), (0.08052, 111), (0.11, 137)]
+        v = view(tiers, 0.22)
+        self.assertAlmostEqual(v.floor, 0.01078, places=9)      # 最低价照旧如实
+        self.assertAlmostEqual(v.ref_price, 0.01078, places=9)  # 1% 门槛下 18 家也算"有分量"
+        self.assertEqual(v.ref_units, 18)
+
+    def test_stale_tiers_are_dropped_by_the_platform_active_floor(self):
+        """平台自己说了"最便宜的活跃价是 7%（93%）"，簿里 95.1% 那档就是死挂单。"""
+        tiers = [(0.01078, 18), (0.01496, 1), (0.01518, 100), (0.0352, 102),
+                 (0.04092, 82), (0.0418, 40), (0.044, 12), (0.08052, 111), (0.11, 137)]
+        kept, dropped = drop_stale(tiers, 0.22, 7)
+        self.assertEqual(dropped, 1)                            # 95.1% 那档被丢掉
+        self.assertAlmostEqual(kept[0][0], 0.01496, places=9)   # 93.2%（1 家）仍是价位
+        v = view(kept, 0.22)
+        self.assertAlmostEqual(v.ref_price, 0.01518, places=9)
+        self.assertEqual(v.ref_units, 100)
+
+    def test_stale_filter_is_a_noop_without_the_field(self):
+        tiers = [(0.01078, 18), (0.01518, 100)]
+        self.assertEqual(drop_stale(tiers, 0.22, None), (tuple(tiers), 0))
+        self.assertEqual(drop_stale(tiers, 0.22, 0), (tuple(tiers), 0))
+
+    def test_stale_filter_never_wipes_the_book(self):
+        """字段不可信（把所有档都判成死的）时宁可不剔。"""
+        tiers = [(0.01, 5), (0.02, 5)]
+        self.assertEqual(drop_stale(tiers, 10.0, 99.5), (tuple(tiers), 0))
+
+
+class TestDropMyStale(unittest.TestCase):
+    """我的写入没生效时（额度抽干 / 冷却），簿里某一档其实是我自己。"""
+
+    BOOK = ((0.016, 82), (0.01634, 40), (0.0172, 30))     # 81.4% / 81.0% / 80.0%
+
+    def test_current_price_in_the_book_means_no_guessing(self):
+        kept, dropped = drop_my_stale(self.BOOK, current=0.016, recent=(0.016,),
+                                      my_total=82)
+        self.assertEqual((kept, dropped), (self.BOOK, 0))
+
+    def test_my_old_price_tier_is_dropped(self):
+        """现价 0.016254（81.1%）不在簿里；81.4% 那档 82 家 = 我的账号数 -> 是我。"""
+        kept, dropped = drop_my_stale(self.BOOK, current=0.016254,
+                                      recent=(0.016, 0.016254), my_total=82)
+        self.assertEqual(dropped, 1)
+        self.assertNotIn((0.016, 82), kept)
+
+    def test_a_bigger_tier_is_not_mine(self):
+        """那档 200 家 > 我的 82 家 -> 里面肯定有别人，不能整档当自己。"""
+        kept, dropped = drop_my_stale(((0.016, 200), (0.02, 10)), current=0.016254,
+                                      recent=(0.016,), my_total=82)
+        self.assertEqual((kept, dropped), (((0.016, 200), (0.02, 10)), 0))
+
+    def test_no_account_total_means_no_guessing(self):
+        kept, dropped = drop_my_stale(self.BOOK, current=0.016254, recent=(0.016,),
+                                      my_total=None)
+        self.assertEqual((kept, dropped), (self.BOOK, 0))
 
     def test_empty(self):
         v = view([], 10.0)

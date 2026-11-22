@@ -14,7 +14,8 @@ from inferhub_pricer.price import price_of
 def make_facts(official: float = 10.0, my_pct=80.0, book=((2.0, 30),),
                my_live=None, not_priced: bool = False,
                sales=None, model: str = "cc/m1", max_ask=None, listed: int = 10,
-               also_mine=(), sus_pct: float = 0.0):
+               also_mine=(), sus_pct: float = 0.0, active_pct=None,
+               my_total=None):
     """book = [(价位, 该档卖家数)]（含我自己）；my_live = 我在架账号数（只做减法）。
 
     "扣掉我"用的是 `market.minus_me`：从簿里扣掉 my_live 家（读不到就按 1 家）。
@@ -29,10 +30,11 @@ def make_facts(official: float = 10.0, my_pct=80.0, book=((2.0, 30),),
         "enabledProviderCount": listed,
         "planBlockedProviderCount": 0,
         "maxAskIn": None if max_ask is None else str(max_ask),
+        "cheapestActivePct": active_pct,
     }
     card = {"pricePointsIn": [[p, c] for p, c in book]}
     return sensing.build(row, card, {}, model, my_live=my_live, also_mine=also_mine,
-                         sus_pct=sus_pct, sales=sales)
+                         sus_pct=sus_pct, sales=sales, my_total=my_total)
 
 
 def make_est(model: str = "cc/m1", **kw) -> ModelEstimate:

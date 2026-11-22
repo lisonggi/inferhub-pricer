@@ -36,6 +36,15 @@ class TestModelRecord(unittest.TestCase):
                           reason="manual", slug="cc", uuid="u-1")
         self.assertIsNone(ModelRecord.from_dict("cc/m1", rec.to_dict()).price)
 
+    def test_recent_prices_survive_a_roundtrip(self):
+        """额度抽干时簿里还是我上一轮的价 —— 要记住最近几个价才认得出那一档。"""
+        rec = ModelRecord(model="cc/m1", pct_off=94.3, price=0.57, since=NOW,
+                          reason="match", slug="cc", uuid="u-1",
+                          prev_pcts=(81.4, 81.1))
+        back = ModelRecord.from_dict("cc/m1", rec.to_dict())
+        self.assertEqual(back.prev_pcts, (81.4, 81.1))
+        self.assertEqual(back, rec)
+
     def test_cooldown(self):
         rec = ModelRecord(model="cc/m1", pct_off=94.3, price=0.57, since=NOW,
                           reason="match", slug="cc", uuid="u-1")

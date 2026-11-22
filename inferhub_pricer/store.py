@@ -22,7 +22,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 MANUAL_LOCK_SECONDS = 15 * 60   # 手动改价的锁定时长：这段时间引擎不覆盖你定的价
 LEDGER_STATE_KEY = "supply"     # 历史键名（成交流水住在这里），不要改
@@ -69,6 +69,9 @@ class ModelRecord:
     slug: str = ""
     uuid: str = ""
     verify_fail: Optional[float] = None      # 回读不一致的时间（有值 = 上次没生效）
+    # 最近写入过的价（新的在前，最多 4 个）。额度抽干 / 冷却时平台不发布新价，
+    # 簿里还留着我**上一轮**的价 —— 只记住最后一个价是认不出那一档的。
+    prev_pcts: Tuple[float, ...] = ()
 
     def cooldown_left(self, now: float, cooldown: float) -> int:
         """冷却还剩几秒（0 = 已经可以改价）。"""
@@ -82,6 +85,8 @@ class ModelRecord:
                "reason": self.reason, "slug": self.slug, "uuid": self.uuid}
         if self.verify_fail is not None:
             out["verify_fail"] = self.verify_fail
+        if self.prev_pcts:
+            out["prev_pcts"] = list(self.prev_pcts)
         return out
 
     @classmethod
@@ -89,10 +94,16 @@ class ModelRecord:
         d = _dict(d)
         if not d:
             return None
+        recent = []
+        for item in (d.get("prev_pcts") or []):
+            value = _f(item)
+            if value is not None:
+                recent.append(float(value))
         return cls(model=model, pct_off=_f(d.get("pct_off")), price=_f(d.get("price")),
                    since=float(_f(d.get("ts")) or 0.0), reason=str(d.get("reason") or ""),
                    slug=str(d.get("slug") or ""), uuid=str(d.get("uuid") or ""),
-                   verify_fail=_f(d.get("verify_fail")))
+                   verify_fail=_f(d.get("verify_fail")),
+                   prev_pcts=tuple(recent[:4]))
 
 
 @dataclass(frozen=True)

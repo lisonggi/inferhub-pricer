@@ -40,6 +40,14 @@ class TestRemoveSelf(unittest.TestCase):
         kept, removed = minus_me(((2.0, 20),), (2.0,), None)
         self.assertEqual((kept, removed), (((2.0, 19),), 1))
 
+    def test_zero_live_still_removes_one(self):
+        """`routable = 0` 只说明"现在没额度能接单"，不代表挂单不在簿里。
+
+        真扣 0 家的话，我那一档就会被当成市场主力价 —— 策略就会跟自己的挂单同价。
+        """
+        kept, removed = minus_me(((2.0, 20),), (2.0,), 0)
+        self.assertEqual((kept, removed), (((2.0, 19),), 1))
+
     def test_previous_price_is_also_mine(self):
         """簿刷新滞后：旧价那一档里也全是我 —— 总额度要跨两个价位共用，不能各扣一次。"""
         book = ((2.0, 20), (2.5, 30))
@@ -83,6 +91,40 @@ class TestBuild(unittest.TestCase):
                        book=((0.4, 1), (0.5, 2), (2.0, 300)))
         self.assertAlmostEqual(f.ref_price, 2.0, places=9)
         self.assertEqual(f.ref_units, 300)
+
+    def test_three_percent_tail_does_not_set_the_reference(self):
+        """线上真实故障：18 家（3%）挂在 95.1%，把我们一路拖到 95%。
+
+        扣掉我之后，主力价必须是 100 家那一档（93.1%），不是那 18 家的尾巴。
+        """
+        f = make_facts(official=0.22, my_pct=94.8, my_live=39, active_pct=7, book=(
+            (0.01078, 18), (0.01144, 39), (0.01496, 1), (0.01518, 100),
+            (0.0352, 102), (0.04092, 82), (0.11, 137)))
+        self.assertEqual(f.removed, 39)
+        self.assertEqual(f.stale, 1)                       # 95.1% 是死挂单
+        self.assertAlmostEqual(f.ref_price, 0.01518, places=9)
+        self.assertEqual(f.ref_units, 100)
+
+    def test_zero_live_never_leaves_my_own_tier_untouched(self):
+        """routable=0 时也要扣 1 家，否则我那一档就是"市场主力价"。"""
+        f = make_facts(my_pct=80.0, my_live=0, book=((2.0, 40), (3.0, 10)))
+        self.assertEqual(f.removed, 1)
+        self.assertEqual(f.floor_units, 39)
+
+    def test_my_own_stale_listing_is_not_the_reference(self):
+        """额度抽干时：`asks` 还是我最后写的价，簿里却还是**旧价**那一档（= 我自己）。
+
+        实测（2026-11-22 12:13，hy4flash-free）：我写 81.1%，簿里最便宜那档是
+        81.4% × 82 家 —— 82 正好是我的账号数。只看价格永远对不上，于是那一档
+        成了市场主力价，策略就跟自己的影子同价。
+        平台给的 `cheapestActivePct`（20% = 80% 折扣）能把这档判成"接不了单的死挂单"。
+        """
+        f = make_facts(official=0.086, my_pct=81.1, my_live=0, my_total=82,
+                       also_mine=(81.4,),
+                       book=((0.016, 82), (0.01634, 40), (0.0172, 30)))
+        self.assertEqual(f.stale, 1)                             # 81.4% 那档是我
+        self.assertAlmostEqual(f.ref_price, 0.01634, places=9)   # 81.0% 那一档
+        self.assertNotAlmostEqual(f.ref_price, 0.016, places=6)
 
     def test_rival_floor_pct(self):
         f = make_facts(my_pct=80.0, book=((2.0, 30),), my_live=12)

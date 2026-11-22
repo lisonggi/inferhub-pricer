@@ -428,6 +428,41 @@ class TestCycleMore(unittest.TestCase):
         self.assertEqual(report.examined, 0)
 
 
+class TestStaleOwnListing(unittest.TestCase):
+    """额度抽干时平台不发布我的新价：`asks` 是新价，撮合簿还是旧价那一档（= 我自己）。
+
+    线上真实故障（2026-11-22）：82 个号挂在 81.4%，我写了 81.1%，平台没发布；
+    簿里最便宜那档还是 81.4% × 82 家 —— 正好是我。于是"主力价"就是我自己，
+    策略一直跟自己的影子同价。
+    """
+
+    def test_my_old_price_is_not_the_reference(self):
+        def up(routable):
+            return {"upstreams": [{"upstreamSlug": "cc", "upstreamPrefix": "cc",
+                                   "total": 40, "routable": routable,
+                                   "avgRemainingPct": 70.0}]}
+
+        # 我 60%（4.0）40 家；对手 100 家挂在 55%（4.5）
+        hub = FakeHub(market={}, cards=[card([[4.0, 40], [4.5, 100]])],
+                      pool=up(40), asks=asks(rows=[row(pct=60.0)]))
+        state: dict = {}
+        c = cfg(dry_run=False, strategy="shy")
+        rep1 = ih.Engine(hub, c, state, LOG).run(live=True)
+        target = rep1.rows[0].target_pct_off
+        self.assertIsNotNone(target)
+        self.assertAlmostEqual(target, 54.7, places=1)      # 55 - 0.3
+
+        # 额度抽干：平台把新价写进"我的报价"，但簿里还是旧价那一档（40 家 = 我）
+        hub.pool_data = up(0)
+        hub.asks_data["cc"]["asks"][0]["pctOff"] = target
+        hub.asks_data["cc"]["asks"][0]["askInputPerMtok"] = str(
+            10.0 * (1 - target / 100.0))          # 平台把新价写进了"我的报价"
+        r2 = ih.Engine(hub, c, state, LOG).run(live=False).rows[0]
+        self.assertAlmostEqual(r2.ref_price, 4.5, places=6)      # 对手那一档（55%）
+        self.assertGreater(r2.ref_price, 4.0)                    # 绝不是我自己的旧价（4.0）
+        self.assertAlmostEqual(r2.anchor_pct_off, 54.7, places=1)
+
+
 class TestConvergence(unittest.TestCase):
     def _cfg(self, **kw):
         base = dict(cfg(), dry_run=False, deadband_pct=0.1, dump_outlier_ratio=0.0,

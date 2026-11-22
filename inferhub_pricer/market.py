@@ -43,12 +43,17 @@ import math
 from dataclasses import dataclass
 from typing import Iterable, Optional, Sequence, Tuple
 
-from .price import TICK_PP, close_price
+from .price import TICK_PP, close_price, pct_of
 
 # ---- 判据常数（内部常数，不是用户设置）------------------------------------
 TICK_SHARE = 0.5          # 同价带：半格以内算同一个价（平台改价后尾数会飘）
 THIN_MIN_UNITS = 3        # 一档至少这么多家才算"有分量"
-THIN_SHARE = 0.01         # 且不少于卖家总数的这个比例（大市场里 3 家也只是零星）
+# 一档还要占到卖家总数的这个比例才算"市场"（大市场里 3 家也只是零星）
+THIN_SHARE = 0.01
+# 比平台自己报的「最便宜的活跃价」还便宜 1pp 以上的档，是额度抽干的陈旧挂单
+# （platform 的 `cheapestActivePct`，实测 2026-11-22：簿里有人挂在 95.1%，
+#   但平台说最便宜的活跃价是 93% —— 那 2pp 的差距全是接不了单的死挂单，包括我自己）
+STALE_TOLERANCE_PP = 1.0
 DUMP_OUTLIER_RATIO = 4.0  # 最低价比次低便宜超过这么多倍 -> 僵尸挂单/恶意砸价
 MAD_SIGMA = 5.0           # 中位数 ± 这个倍数的稳健标准差以外 -> 离群
 
@@ -98,7 +103,13 @@ def minus_me(tiers: Sequence[Tuple[float, int]],
     参数
         tiers      撮合簿（含我），升序 ((价位, 家数), ...)
         my_prices  我的价位：现价 + 上一次写入的价（簿刷新滞后时旧价那一档也是我）
-        live       我在架账号数（= /publisher/pool 的 routable）。读不到 -> 只扣 1 家
+        live       我在架账号数（= /publisher/pool 的 routable）
+
+    最少扣 1 家：`live` 读不到、或者平台此刻报 0（额度抽干 / 冷却）都只说明
+    "现在能接单的是 0 个"，**不代表我的挂单不在簿里**。真扣 0 家的话，我那一档
+    就会被当成市场主力价 —— 策略就会"跟主力保持同价"甚至跟着自己往下让。
+    宁可多扣 1 家（方向是让市场主力价往上移 = 抬价，不亏钱），也不能把自己的挂单
+    当成对手。
 
     为什么总额度跨价位共用：不管是现价还是旧价，我的账号总数就是 `live`；
     按价位分别扣 `live` 会把对手一起扣掉，市场主力价被推到更贵的地方。
@@ -106,7 +117,7 @@ def minus_me(tiers: Sequence[Tuple[float, int]],
     units = [(float(p), int(c)) for p, c in (tiers or ()) if p and int(c or 0) > 0]
     if not units:
         return (), 0
-    budget = 1 if live is None else max(0, int(live))
+    budget = max(1, int(live or 0))
     removed = 0
     for price in my_prices or ():
         if budget <= 0:
@@ -198,12 +209,89 @@ def _mad_outlier(tiers: Tiers, floor: float) -> str:
     return ""
 
 
+def drop_my_stale(tiers: Sequence[Tuple[float, int]], current=None,
+                  recent: Iterable[Optional[float]] = (),
+                  my_total=None) -> Tuple[Tiers, int]:
+    """我的写入还没生效时，簿里某一档其实是我自己。返回 (剩下的簿, 丢了几个价位)。
+
+    什么时候会发生（2026-11-22 实测）：额度抽干 / 冷却中，平台**不发布**我的新价 ——
+    `asks` 返回我刚写的 81.1%，撮合簿里却还是**上一轮**的 81.4%（82 家，正好是我全部账号）。
+    只按价格"扣自己"永远对不上，于是那一档就成了市场主力价，策略跟自己的影子同价。
+
+    认出"那一档是我"的两个条件（都要满足）：
+
+        1. 我的**现价不在簿里**（现价在簿里 = 正常情况，交给 `minus_me` 按家数扣）
+        2. 某一档的价 = 我最近写过的价，且**家数不超过我的账号总数**
+           （家数比我还多 -> 那档里肯定有别人，不能整档当自己）
+
+    方向是保守的：只可能把主力价往贵的一侧推，绝不会让我们更便宜。
+    """
+    units = [(float(p), int(c)) for p, c in (tiers or ()) if p and int(c or 0) > 0]
+    if not units:
+        return (), 0
+    try:
+        cap = int(my_total or 0)
+    except (TypeError, ValueError):
+        cap = 0
+    if cap <= 0:
+        return tuple(units), 0
+    if current is not None and any(close_price(p, current) for p, _ in units):
+        return tuple(units), 0        # 现价在簿里：正常路径，不猜
+    dropped = 0
+    for price in recent or ():
+        if price is None:
+            continue
+        for i, (p, count) in enumerate(units):
+            if close_price(p, price) and count <= cap:
+                units.pop(i)
+                dropped += 1
+                break
+    return tuple(units), dropped
+
+
 def _median(values: Sequence[float]) -> float:
     n = len(values)
     if not n:
         return 0.0
     mid = n // 2
     return values[mid] if n % 2 else (values[mid - 1] + values[mid]) / 2.0
+
+
+# ---------------------------------------------------------------------------
+# 剔掉"接不了单"的陈旧挂单
+# ---------------------------------------------------------------------------
+def drop_stale(tiers: Sequence[Tuple[float, int]], official=None,
+               active_pct=None, tolerance: float = STALE_TOLERANCE_PP) -> Tuple[Tiers, int]:
+    """剔掉额度抽干 / 冷却中的陈旧挂单。返回 (剩下的簿, 丢了几个价位)。
+
+    平台在同一个 asks 行里给了 `cheapestActivePct`（**最便宜的、还在接单的**挂单价，
+    换算成"官方价的百分之几"）。撮合簿 `pricePointsIn` 却**不区分**能不能接单 ——
+    它的最便宜那档经常是**死挂单**：
+
+        2026-11-22 12:00 实测 `deepseek-v4-flash`：簿里 95.1%（18 家），
+        平台说最便宜的活跃价是 7%（= 93%）→ 那 2pp 里全是接不了单的挂单。
+
+    我自己的挂单在额度抽干时也是这种死挂单（`asks` 还返回我最后写的价，簿里却是旧价），
+    于是"扣自己"按价对不上 → 我那一档就成了市场主力价 → 策略跟自己的影子同价。
+    所以：**比平台报的活跃价还便宜 `tolerance` pp 以上的档，一律不算市场**。
+
+    方向是保守的（只可能把主力价往贵的一侧推），读不到这个字段就什么都不做。
+    """
+    units = [(float(p), int(c)) for p, c in (tiers or ()) if p and int(c or 0) > 0]
+    if not units:
+        return (), 0
+    try:
+        pct_value = float(active_pct or 0.0)
+        off = float(official or 0.0)
+    except (TypeError, ValueError):
+        return tuple(units), 0
+    if pct_value <= 0 or off <= 0:
+        return tuple(units), 0
+    limit = (100.0 - pct_value) + abs(float(tolerance or 0.0))
+    kept = [(p, c) for p, c in units if pct_of(off, p) <= limit]
+    if not kept:                     # 全被剔掉说明这个字段不可信：宁可不剔
+        return tuple(units), 0
+    return tuple(kept), len(units) - len(kept)
 
 
 def _join(*parts) -> str:
