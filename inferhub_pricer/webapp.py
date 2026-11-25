@@ -813,8 +813,11 @@ class Console:
             }
             self.last = payload
             if report.income_mark:
-                self.state["income"] = dict(report.income_mark)   # 落盘，重启后接着算
-            if live:
+                # 每一次读数都推进起点（刷新也算），所以也要落盘 ——
+                # 否则重启（每次部署）后第一次刷新又会显示 —。
+                # 只动这一个键：定价记忆（改价记录 / 手动锁 / 成交流水）演练时仍然零副作用。
+                self.state["income"] = dict(report.income_mark)
+            if live or report.income_mark:
                 self.save_state()
             self.bump()                  # 新快照已就绪：立刻推给前端
             return payload

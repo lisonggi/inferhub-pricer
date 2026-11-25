@@ -278,8 +278,16 @@ class TestRun(ServerTestBase):
         self.wait_job()
         summary = self.get("/api/snapshot")["summary"]
         self.assertAlmostEqual(summary["incomeUsd"], 0.02, places=6)
-        self.assertAlmostEqual(summary["incomeSpan"], 600.0, places=0)
+        # 跨度是"上一次读数到现在"的真实秒数，整套测试跑起来会慢一点 -> 给点余量
+        self.assertAlmostEqual(summary["incomeSpan"], 600.0, delta=30.0)
         self.assertGreater(summary["incomePerSecond"], 0)
+
+        # 起点必须落盘：否则重启（每次部署）后第一次刷新又变回 `—`。
+        saved = json.loads(Path(self.console.cfg["state_file"]).read_text(encoding="utf-8"))
+        self.assertIn("income", saved)
+        self.assertAlmostEqual(saved["income"]["total"],
+                               summary["incomeTotal"], places=6)
+        self.assertTrue(saved["income"]["at"])
         self.put("/api/config", {"dry_run": True})
 
     def test_concurrent_run_is_rejected(self):
