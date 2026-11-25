@@ -26,6 +26,7 @@ from . import ladder as ladder_map
 from .sensing import f as _f, i as _i
 
 SALES_WINDOW = 30 * 60            # 成交流水窗口：最近这么久内有这个模型的成交才算"卖得掉"
+INCOME_MIN_SPAN = 30.0          # 两次运行至少隔这么久才算收入速率（连点刷新别除出离谱的数）
 BOOK_MIN_ROUNDS = 2               # 连续这么多轮"撮合簿里没我"才下结论（躲开改价后的目录延迟）
 # 这一行的价和撮合簿是 now 那一刻读的；如果算到要写的时候已经过去这么久，
 # 那就宁可这一轮不动 —— 拿旧数据下单比不动更糟（价格是实时变的东西）。
@@ -160,6 +161,12 @@ class CycleReport:
     duration: float = 0.0
     dry_run: bool = True
     sales_window: int = 0    # 我最近窗口内一共成交多少笔（所有模型合计，给页脚用）
+    # 收入速率：上一次运行（自动跑 / 刷新）到现在，平均每秒赚多少 USD
+    income_usd: Optional[float] = None      # 这一段赚了多少
+    income_total: Optional[float] = None    # 平台累计收入（余额口径）
+    income_second: Optional[float] = None   # 每秒平均（None = 还没有可比的起点）
+    income_span: float = 0.0                # 这一段有多长（秒）
+    income_at: Optional[float] = None       # 上一次运行的时刻
     verify: Dict[str, Any] = field(default_factory=dict)
     upstreams: List[str] = field(default_factory=list)
 
@@ -179,6 +186,13 @@ class CycleReport:
             "verified": self.verify.get("ok", 0),
             "mismatch": len(self.verify.get("mismatch") or []),
             "salesWindow": self.sales_window,
+            "incomeUsd": round(self.income_usd, 6) if self.income_usd is not None else None,
+            "incomeTotal": (round(self.income_total, 6)
+                            if self.income_total is not None else None),
+            "incomePerSecond": (self.income_second
+                                if self.income_second is not None else None),
+            "incomeSpan": round(self.income_span, 1),
+            "incomeAt": self.income_at,
         }
 
 
@@ -315,6 +329,63 @@ class Engine:
                 "window_by_model": window_by_model, "window_sales": window_total,
                 "farm": window_total, "window": float(SALES_WINDOW), "now": now}
 
+    # -- 收入速率：上一次运行（自动跑 / 刷新）到现在 -------------------------
+    def _income_delta(self, store: Store, pool: dict, sales: dict,
+                      live: bool, report: CycleReport) -> None:
+        """算"上一次运行到现在"的平均每秒收入，并（实盘时）把起点推到此刻。
+
+        口径
+
+            收入   = `/publisher/pool` 的 `balances.publisherEarningsUsdc`（平台累计，权威）
+                     读不到时退回成交流水累加（自本机开始记录）
+            这一段 = 上一次自动跑 / 手动刷新 -> 现在
+            速率   = (这一次累计 − 上一次累计) ÷ 这一段秒数
+
+        为什么用"差值"而不是固定窗口：用户要的是"这一轮赚了多少、花了多久"。
+        固定 30 分钟窗口会把上一轮的成交一直摊在里面，看不出这一轮到底怎么样。
+
+        演练 / 刷新不改跨轮状态，所以只读不写；间隔太短（连点刷新）时不动起点，
+        沿用上一次算出来的速率 —— 否则会拿几秒钟去除，得到一个离谱的数。
+        """
+        now = time.time()
+        balance = _f((pool.get("balances") or {}).get("publisherEarningsUsdc"))
+        if balance is not None:
+            total, source = float(balance), "balance"
+        else:
+            amounts = sales.get("amount_by_model") or {}
+            total = round(sum(float(v or 0.0) for v in amounts.values()), 6)
+            source = "ledger"
+        mark = store.income_mark()
+        if mark and str(mark.get("source") or "") != source:
+            mark = {}                        # 换了口径就别相减（余额 vs 流水累加）
+
+        prev_usd = _f(mark.get("usd"))
+        prev_at = _f(mark.get("at"))
+        out = {"total": round(total, 6), "source": source,
+               "usd": prev_usd, "at": prev_at,
+               "span": float(_f(mark.get("span")) or 0.0),
+               "perSecond": _f(mark.get("perSecond"))}
+
+        span = (now - prev_at) if prev_at else 0.0
+        measured = False
+        if prev_usd is None:
+            out.update({"usd": round(total, 6), "at": now, "span": 0.0})   # 第一次：只记起点
+        elif span >= INCOME_MIN_SPAN:
+            delta = total - prev_usd
+            measured = True
+            out.update({"usd": round(total, 6), "at": now, "span": span,
+                        "perSecond": delta / span})
+
+        report.income_total = total
+        # 没测出来（第一次 / 间隔太短）就不给"这一段赚了多少"，界面显示 — 而不是 0
+        report.income_usd = (round(total - prev_usd, 6) if measured and prev_usd is not None
+                             else None)
+        report.income_second = out.get("perSecond")
+        report.income_span = float(out.get("span") or 0.0)
+        report.income_at = out.get("at")
+        if live:
+            store.put_income(out)
+
     # -- 换档位：旧的手动锁作废 ---------------------------------------------
     def _adopt_strategy(self, store: Store) -> None:
         """换档位 = 一条新指令：解锁上一档留下的手动价。
@@ -426,6 +497,8 @@ class Engine:
         by_uuid, by_upid = self._card_index(cards)
         report = CycleReport(dry_run=not live, upstreams=sorted(upstreams),
                              sales_window=int(sales.get("window_sales") or 0))
+        # 收入速率：上一次运行（自动跑 / 刷新）到现在，平均每秒赚多少
+        self._income_delta(store, pool, sales, live, report)
         written: Dict[str, Dict[str, Tuple[str, float]]] = {}
         cooldown = float(cfg.get("cooldown_seconds_per_model") or 0)
 

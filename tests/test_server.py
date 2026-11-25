@@ -257,6 +257,9 @@ class TestRun(ServerTestBase):
         self.assertEqual(snap["mode"], "live")
         self.assertGreaterEqual(snap["summary"]["changed"], 1)
         self.assertEqual(snap["summary"]["mismatch"], 0)
+        # 收入速率：第一轮没有可比起点，只要求字段在（值可以是 None）
+        for key in ("incomePerSecond", "incomeTotal", "incomeSpan", "incomeUsd"):
+            self.assertIn(key, snap["summary"])
         self.put("/api/config", {"dry_run": True})
 
     def test_concurrent_run_is_rejected(self):

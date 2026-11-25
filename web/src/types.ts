@@ -45,6 +45,16 @@ export interface Summary {
   mismatch?: number
   /** 我最近窗口内一共成交多少笔（所有模型合计） */
   salesWindow?: number
+  /** 上一次运行（自动跑 / 刷新）到现在赚了多少 USD（没有可比起点时为 null） */
+  incomeUsd?: number | null
+  /** 平台累计收入（余额口径，USD） */
+  incomeTotal?: number | null
+  /** 这一段的平均每秒收入（USD/秒）；null = 还没有可比的起点 */
+  incomePerSecond?: number | null
+  /** 这一段有多长（秒） */
+  incomeSpan?: number
+  /** 上一次运行的时刻（unix 秒） */
+  incomeAt?: number | null
 }
 
 /** 一行决策。价格字段都附带对应的折扣百分比（*PctOff），界面以折扣为主、价格为辅。 */

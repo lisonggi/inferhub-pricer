@@ -30,6 +30,8 @@ LEDGER_STATE_KEY = "supply"     # 历史键名（成交流水住在这里），�
 DEAD_SUPPLY_KEYS = ("slots", "swap", "zero", "nobook")
 LEDGER_KEYS = ("sales", "sales_count", "sales_recent", "sales_watermark",
                "sales_last_id", "sales_amounts", "sales_since")
+# 收入速率的起点：上一次运行时的累计收入 + 时刻（见 engine._income_delta）
+INCOME_STATE_KEY = "income"
 
 
 def _f(value) -> Optional[float]:
@@ -330,6 +332,14 @@ class Store:
 
     def put_ledger(self, ledger: "Ledger") -> None:
         self._write(LEDGER_STATE_KEY).update(ledger.to_dict())
+
+    # -- 收入速率的起点（上一次运行时的累计收入 + 时刻）---------------------
+    def income_mark(self) -> dict:
+        """上一次运行留下的"那一刻累计赚了多少"（形状只有 engine 关心）。"""
+        return dict(self._read(INCOME_STATE_KEY))
+
+    def put_income(self, mark: dict) -> None:
+        self.state[INCOME_STATE_KEY] = dict(mark)
 
     # -- 手动锁（用户亲手定的价）-------------------------------------------
     def manual(self, model: str, now: float) -> Optional[ManualRecord]:

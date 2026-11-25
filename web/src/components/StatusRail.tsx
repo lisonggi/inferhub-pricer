@@ -8,7 +8,7 @@ import { useEffect, useState } from "react"
 import { CircleDot, Loader2, Moon, Play, RefreshCw, Sun, Wallet } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { cn, timeAgo } from "@/lib/utils"
+import { cn, fmtUsd, timeAgo } from "@/lib/utils"
 import { resolveTheme, type Theme } from "@/lib/theme"
 import type { Snapshot, Status } from "@/types"
 
@@ -87,6 +87,98 @@ function Counter({
         )}
       >
         {value}
+      </span>
+    </span>
+  )
+}
+
+/** 收入速率的单位：秒 / 分 / 时（选择记在 localStorage，刷新后还在）。 */
+const INCOME_UNITS = [
+  ["s", "秒", 1],
+  ["m", "分", 60],
+  ["h", "时", 3600],
+] as const
+
+type IncomeUnit = (typeof INCOME_UNITS)[number][0]
+
+function useIncomeUnit(): [IncomeUnit, (u: IncomeUnit) => void] {
+  const [unit, setUnit] = useState<IncomeUnit>(() => {
+    const saved = localStorage.getItem("ih_income_unit")
+    return INCOME_UNITS.some(([k]) => k === saved) ? (saved as IncomeUnit) : "s"
+  })
+  const pick = (u: IncomeUnit) => {
+    setUnit(u)
+    localStorage.setItem("ih_income_unit", u)
+  }
+  return [unit, pick]
+}
+
+/** 太小/太大的数都按量级选小数位，别出现 "0.00" 或者一长串 0。 */
+function fmtRate(value: number): string {
+  const dp = value >= 1 ? 2 : value >= 0.01 ? 4 : 6
+  return fmtUsd(value, dp)
+}
+
+/** 一段时长（秒）-> 「42 秒 / 10 分 0 秒 / 1 小时 5 分」。timeAgo 是"多久以前"，这里不能用。 */
+function fmtSpan(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds))
+  if (s < 60) return `${s} 秒`
+  const m = Math.floor(s / 60)
+  if (m < 60) return `${m} 分 ${s % 60} 秒`
+  const h = Math.floor(m / 60)
+  return `${h} 小时 ${m % 60} 分`
+}
+
+/**
+ * 收入速率：**上一次运行（自动跑 / 手动刷新）到现在**，平均多久赚多少。
+ *
+ * 口径来自平台的累计收入（`balances.publisherEarningsUsdc`）差值 ÷ 间隔秒数 ——
+ * 不是固定窗口，所以"这一轮赚了多少"看得见。单位可切 秒 / 分 / 时。
+ */
+function IncomeMeter({ perSecond, usd, span }: {
+  perSecond?: number | null
+  usd?: number | null
+  span?: number
+}) {
+  const [unit, pick] = useIncomeUnit()
+  const found = INCOME_UNITS.find(([k]) => k === unit) ?? INCOME_UNITS[0]
+  const factor = found[2]
+  const label = found[1]
+  const rate = typeof perSecond === "number" ? perSecond * factor : null
+  const since = typeof span === "number" && span >= 60 ? fmtSpan(span) : null
+  const title = rate === null
+    ? "还没有可比的起点：下一轮（或下一次刷新）之后就会显示"
+    : `上一次运行（自动跑 / 刷新）到现在：赚了 $${fmtUsd(usd ?? 0)}`
+      + (since ? `，历时 ${since}` : "")
+      + ` → 平均 $${fmtRate(perSecond as number)}/秒`
+      + `（= $${fmtRate((perSecond as number) * 60)}/分 · $${fmtRate((perSecond as number) * 3600)}/时）`
+
+  return (
+    <span className="flex items-baseline gap-1" title={title}>
+      <span className="text-[10px] uppercase tracking-wide text-muted-foreground">收入</span>
+      <span className="num text-[13px] font-semibold brass">
+        {rate === null ? "—" : `$${fmtRate(rate)}`}
+      </span>
+      <span className="text-[10px] text-muted-foreground">/ {label}</span>
+      <span className="ml-0.5 flex overflow-hidden rounded-sm border border-border"
+            role="group" aria-label="收入速率的单位">
+        {INCOME_UNITS.map(([key, name]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => pick(key)}
+            aria-pressed={unit === key}
+            title={`按${name}显示`}
+            className={cn(
+              "px-1 text-[10px] leading-4",
+              unit === key
+                ? "bg-accent text-foreground"
+                : "text-muted-foreground hover:text-foreground"
+            )}
+          >
+            {name}
+          </button>
+        ))}
       </span>
     </span>
   )
@@ -204,6 +296,8 @@ export function StatusRail(props: Props) {
             tone={(sum?.mismatch ?? 0) > 0 ? "down" : "up"}
             title={`回读校验通过 ${sum?.verified ?? 0} 个${sum?.mismatch ? `，不一致 ${sum.mismatch} 个` : ""}`}
           />
+          <IncomeMeter perSecond={sum?.incomePerSecond} usd={sum?.incomeUsd}
+                       span={sum?.incomeSpan} />
           {halted > 0 && (
             <Counter
               label="熔断"

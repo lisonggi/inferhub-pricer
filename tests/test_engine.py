@@ -463,6 +463,67 @@ class TestStaleOwnListing(unittest.TestCase):
         self.assertAlmostEqual(r2.anchor_pct_off, 54.7, places=1)
 
 
+class TestIncomeRate(unittest.TestCase):
+    """收入速率：上一次运行（自动跑 / 刷新）到现在，平均每秒赚多少。
+
+    口径是**差值**，不是固定窗口 —— 用户要的是"这一轮赚了多少、花了多久"。
+    """
+
+    def _pool(self, balance, routable=3):
+        return {"upstreams": [{"upstreamSlug": "cc", "upstreamPrefix": "cc",
+                               "total": 3, "routable": routable,
+                               "avgRemainingPct": 70.0}],
+                "balances": {"publisherEarningsUsdc": f"{balance:.6f}"}}
+
+    def _run(self, hub, state, now, live=True):
+        with mock.patch.object(ih_engine.time, "time", return_value=now):
+            return ih.Engine(hub, cfg(dry_run=False), state, LOG).run(live=live)
+
+    def _hub(self, balance):
+        return FakeHub(market={}, cards=[card([[2.0, 30]])],
+                       pool=self._pool(balance), asks=asks(rows=[row(pct=80.0)]))
+
+    def test_first_run_only_records_the_start(self):
+        """第一次跑没有"上一次"，只能记起点 —— 不许凭空给出一个速率。"""
+        state: dict = {}
+        rep = self._run(self._hub(7.0), state, 1000.0)
+        self.assertAlmostEqual(rep.income_total, 7.0, places=6)
+        self.assertIsNone(rep.income_second)
+        self.assertEqual(rep.income_span, 0.0)
+        self.assertAlmostEqual(state["income"]["usd"], 7.0, places=6)
+
+    def test_second_run_reports_the_delta_over_the_elapsed_time(self):
+        state: dict = {}
+        self._run(self._hub(7.0), state, 1000.0)
+        rep = self._run(self._hub(7.06), state, 1600.0)      # 10 分钟赚了 0.06
+        self.assertAlmostEqual(rep.income_usd, 0.06, places=6)
+        self.assertAlmostEqual(rep.income_span, 600.0, places=3)
+        self.assertAlmostEqual(rep.income_second, 0.06 / 600.0, places=9)
+        self.assertAlmostEqual(rep.income_total, 7.06, places=6)
+        # 界面拿的是 summary()，字段必须一路带出去
+        summary = rep.summary()
+        self.assertAlmostEqual(summary["incomeUsd"], 0.06, places=6)
+        self.assertAlmostEqual(summary["incomeSpan"], 600.0, places=1)
+        self.assertAlmostEqual(summary["incomePerSecond"], 0.06 / 600.0, places=9)
+
+    def test_too_short_an_interval_keeps_the_previous_rate(self):
+        """连点刷新：不能拿几秒钟去除，得沿用上一次算出来的速率。"""
+        state: dict = {}
+        self._run(self._hub(7.0), state, 1000.0)
+        self._run(self._hub(7.06), state, 1600.0)
+        rep = self._run(self._hub(7.07), state, 1610.0)      # 只隔了 10 秒
+        self.assertAlmostEqual(rep.income_second, 0.06 / 600.0, places=9)
+        self.assertAlmostEqual(rep.income_span, 600.0, places=3)
+
+    def test_dry_run_never_advances_the_mark(self):
+        """刷新 / 演练零副作用：看完不许把起点挪走，否则下一轮就少算一段。"""
+        state: dict = {}
+        self._run(self._hub(7.0), state, 1000.0)
+        before = dict(state["income"])
+        self._run(self._hub(9.0), state, 1600.0, live=False)
+        self.assertEqual(state["income"], before)
+
+
 class TestConvergence(unittest.TestCase):
     def _cfg(self, **kw):
         base = dict(cfg(), dry_run=False, deadband_pct=0.1, dump_outlier_ratio=0.0,
