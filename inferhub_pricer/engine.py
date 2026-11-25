@@ -167,6 +167,7 @@ class CycleReport:
     income_second: Optional[float] = None   # 每秒平均（None = 还没有可比的起点）
     income_span: float = 0.0                # 这一段有多长（秒）
     income_at: Optional[float] = None       # 上一次运行的时刻
+    income_mark: Dict[str, Any] = field(default_factory=dict)   # 本次"读到余额"的观测（交给调用方保存）
     verify: Dict[str, Any] = field(default_factory=dict)
     upstreams: List[str] = field(default_factory=list)
 
@@ -212,11 +213,17 @@ class Engine:
     """
 
     def __init__(self, hub: Hub, cfg: dict, state: Optional[dict] = None,
-                 log: Optional[Log] = None, on_progress=None):
+                 log: Optional[Log] = None, on_progress=None,
+                 income_mark: Optional[dict] = None):
         self.hub = hub
         self.cfg = cfg
         self.state = state if state is not None else {}
         self.log = log or Log(None, verbose=False)
+        # 上一次"读到余额"的时刻 + 累计值。由调用方持有并跨轮传递 —— 因为
+        # **演练 / 刷新也算一次读数**（用户只要"两次读数之间"的平均收入，
+        # 不需要真的改过价）。传 None 时退回读 state。
+        self.income_mark = dict(income_mark if income_mark is not None
+                                else Store(self.state).income_mark())
         self.on_progress = on_progress          # 每处理完一个模型就回调一次（前端实时刷新）
 
     # -- 我最近真的卖掉了什么（成交是"我还卖得动"的唯一硬证据）----------------
@@ -344,8 +351,10 @@ class Engine:
         为什么用"差值"而不是固定窗口：用户要的是"这一轮赚了多少、花了多久"。
         固定 30 分钟窗口会把上一轮的成交一直摊在里面，看不出这一轮到底怎么样。
 
-        演练 / 刷新不改跨轮状态，所以只读不写；间隔太短（连点刷新）时不动起点，
-        沿用上一次算出来的速率 —— 否则会拿几秒钟去除，得到一个离谱的数。
+        **"读一次余额"就算一次观测**：自动跑、跑一轮、刷新都算。所以这个数不需要
+        真的改过价才有 —— 刷新一次就看到"上次读数到现在"的平均收入。
+        间隔太短（连点刷新）时不动起点，沿用上一次算出来的速率 —— 否则会拿几秒钟
+        去除，得到一个离谱的数。
         """
         now = time.time()
         balance = _f((pool.get("balances") or {}).get("publisherEarningsUsdc"))
@@ -355,7 +364,7 @@ class Engine:
             amounts = sales.get("amount_by_model") or {}
             total = round(sum(float(v or 0.0) for v in amounts.values()), 6)
             source = "ledger"
-        mark = store.income_mark()
+        mark = dict(self.income_mark or {})
         if mark and str(mark.get("source") or "") != source:
             mark = {}                        # 换了口径就别相减（余额 vs 流水累加）
 
@@ -383,8 +392,10 @@ class Engine:
         report.income_second = out.get("perSecond")
         report.income_span = float(out.get("span") or 0.0)
         report.income_at = out.get("at")
-        if live:
-            store.put_income(out)
+        # 观测交给调用方（webapp 存内存 + 实盘时落盘）；这里不改 state ——
+        # 演练 / 刷新对**定价记忆**仍然是零副作用，只有这一个展示口径在推进。
+        self.income_mark = dict(out)
+        report.income_mark = dict(out)
 
     # -- 换档位：旧的手动锁作废 ---------------------------------------------
     def _adopt_strategy(self, store: Store) -> None:

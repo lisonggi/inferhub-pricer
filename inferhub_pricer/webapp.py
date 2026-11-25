@@ -306,6 +306,8 @@ class Console:
         self.hub = None
         self._hub_sig = None
         self._verify: tuple[float, dict] | None = None
+        # 收入速率：上一次"读到余额"的时刻 + 累计值（演练 / 刷新也算一次读数）
+        self._income: dict = dict((self.state or {}).get("income") or {})
         self._live: dict = {}
         self._live_ts = 0.0
         self.public = PublicMarket(mine=self._my_positions, live=self._my_live)
@@ -793,8 +795,12 @@ class Console:
             t0 = time.time()
             self._partial_ts = 0.0
             engine = Engine(self.get_hub(), self.cfg, self.state, self.log,
-                            on_progress=lambda rows, rep: self._publish_partial(rows, rep, live))
+                            on_progress=lambda rows, rep: self._publish_partial(rows, rep, live),
+                            income_mark=self._income)
             report = engine.run(live=live)
+            if report.income_mark:
+                # 每一次读数都推进起点（演练也算）：这个数就是"两次读数之间"的平均收入。
+                self._income = dict(report.income_mark)
             payload = {
                 "ts": time.time(),
                 "mode": "live" if live else "dry",
@@ -806,6 +812,8 @@ class Console:
                 "partial": False,
             }
             self.last = payload
+            if report.income_mark:
+                self.state["income"] = dict(report.income_mark)   # 落盘，重启后接着算
             if live:
                 self.save_state()
             self.bump()                  # 新快照已就绪：立刻推给前端

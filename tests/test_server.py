@@ -260,6 +260,26 @@ class TestRun(ServerTestBase):
         # 收入速率：第一轮没有可比起点，只要求字段在（值可以是 None）
         for key in ("incomePerSecond", "incomeTotal", "incomeSpan", "incomeUsd"):
             self.assertIn(key, snap["summary"])
+
+    def test_refresh_counts_as_a_reading_and_reports_the_rate(self):
+        """**用户要的口径**：上一次读到余额到现在 —— 刷新也算一次读数，不必实盘。
+
+        这里把上一次观测往回拨 10 分钟、累计收入调低 0.02（模拟"这 10 分钟赚了 0.02"），
+        再刷新一次，快照里就该出现 0.02 / 600 秒 的平均收入。
+        """
+        self.put("/api/config", {"dry_run": True})
+        self.post("/api/run", {"dry": True})
+        self.wait_job()
+        mark = dict(self.console._income)
+        self.assertTrue(mark.get("at"), "第一次读数要留下起点")
+        self.console._income = dict(mark, at=float(mark["at"]) - 600.0,
+                                    usd=float(mark.get("usd") or 0.0) - 0.02)
+        self.post("/api/run", {"dry": True})
+        self.wait_job()
+        summary = self.get("/api/snapshot")["summary"]
+        self.assertAlmostEqual(summary["incomeUsd"], 0.02, places=6)
+        self.assertAlmostEqual(summary["incomeSpan"], 600.0, places=0)
+        self.assertGreater(summary["incomePerSecond"], 0)
         self.put("/api/config", {"dry_run": True})
 
     def test_concurrent_run_is_rejected(self):

@@ -130,7 +130,7 @@ function fmtSpan(seconds: number): string {
 }
 
 /**
- * 收入速率：**上一次实盘跑（自动跑 / 跑一轮）到现在**，平均多久赚多少。
+ * 收入速率：**上一次读到余额到现在**，平均多久赚多少。自动跑 / 跑一轮 / 刷新都算一次读数。
  *
  * 口径来自平台的累计收入（`balances.publisherEarningsUsdc`）差值 ÷ 间隔秒数 ——
  * 不是固定窗口，所以"这一轮赚了多少"看得见。单位可切 秒 / 分 / 时。
@@ -147,8 +147,8 @@ function IncomeMeter({ perSecond, usd, span }: {
   const rate = typeof perSecond === "number" ? perSecond * factor : null
   const since = typeof span === "number" && span >= 60 ? fmtSpan(span) : null
   const title = rate === null
-    ? "还没有可比的起点：跑一轮（实盘）之后，这里就按「上一轮到现在」一直更新"
-    : `上一次实盘跑（自动跑 / 跑一轮）到现在：赚了 $${fmtUsd(usd ?? 0)}`
+    ? "还没有上一次读数：跑一轮或刷新一次之后，这里就按「上次读数到现在」一直更新"
+    : `上一次读到余额（自动跑 / 刷新）到现在：赚了 $${fmtUsd(usd ?? 0)}`
       + (since ? `，历时 ${since}` : "")
       + ` → 平均 $${fmtRate(perSecond as number)}/秒`
       + `（= $${fmtRate((perSecond as number) * 60)}/分 · $${fmtRate((perSecond as number) * 3600)}/时）`

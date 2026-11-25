@@ -464,9 +464,10 @@ class TestStaleOwnListing(unittest.TestCase):
 
 
 class TestIncomeRate(unittest.TestCase):
-    """收入速率：上一次运行（自动跑 / 刷新）到现在，平均每秒赚多少。
+    """收入速率：**上一次"读到余额"到现在**的平均每秒收入。
 
-    口径是**差值**，不是固定窗口 —— 用户要的是"这一轮赚了多少、花了多久"。
+    口径是"两次读数之间的差值"，不是固定窗口；观测由调用方跨轮传递，
+    所以演练 / 刷新也算一次读数（用户要的就是这个，不需要真的改过价）。
     """
 
     def _pool(self, balance, routable=3):
@@ -475,32 +476,30 @@ class TestIncomeRate(unittest.TestCase):
                                "avgRemainingPct": 70.0}],
                 "balances": {"publisherEarningsUsdc": f"{balance:.6f}"}}
 
-    def _run(self, hub, state, now, live=True):
-        with mock.patch.object(ih_engine.time, "time", return_value=now):
-            return ih.Engine(hub, cfg(dry_run=False), state, LOG).run(live=live)
-
     def _hub(self, balance):
         return FakeHub(market={}, cards=[card([[2.0, 30]])],
                        pool=self._pool(balance), asks=asks(rows=[row(pct=80.0)]))
 
-    def test_first_run_only_records_the_start(self):
-        """第一次跑没有"上一次"，只能记起点 —— 不许凭空给出一个速率。"""
-        state: dict = {}
-        rep = self._run(self._hub(7.0), state, 1000.0)
+    def _run(self, hub, now, mark=None, live=True):
+        with mock.patch.object(ih_engine.time, "time", return_value=now):
+            return ih.Engine(hub, cfg(dry_run=False), {}, LOG,
+                             income_mark=mark).run(live=live)
+
+    def test_first_read_only_records_the_baseline(self):
+        """第一次读数没有"上一次"，只能记起点 —— 不许凭空给出一个速率。"""
+        rep = self._run(self._hub(7.0), 1000.0)
         self.assertAlmostEqual(rep.income_total, 7.0, places=6)
         self.assertIsNone(rep.income_second)
         self.assertEqual(rep.income_span, 0.0)
-        self.assertAlmostEqual(state["income"]["usd"], 7.0, places=6)
+        self.assertAlmostEqual(rep.income_mark["usd"], 7.0, places=6)
 
-    def test_second_run_reports_the_delta_over_the_elapsed_time(self):
-        state: dict = {}
-        self._run(self._hub(7.0), state, 1000.0)
-        rep = self._run(self._hub(7.06), state, 1600.0)      # 10 分钟赚了 0.06
+    def test_second_read_reports_the_delta_over_the_elapsed_time(self):
+        first = self._run(self._hub(7.0), 1000.0)
+        rep = self._run(self._hub(7.06), 1600.0, mark=first.income_mark)  # 10 分钟赚 0.06
         self.assertAlmostEqual(rep.income_usd, 0.06, places=6)
         self.assertAlmostEqual(rep.income_span, 600.0, places=3)
         self.assertAlmostEqual(rep.income_second, 0.06 / 600.0, places=9)
         self.assertAlmostEqual(rep.income_total, 7.06, places=6)
-        # 界面拿的是 summary()，字段必须一路带出去
         summary = rep.summary()
         self.assertAlmostEqual(summary["incomeUsd"], 0.06, places=6)
         self.assertAlmostEqual(summary["incomeSpan"], 600.0, places=1)
@@ -508,20 +507,24 @@ class TestIncomeRate(unittest.TestCase):
 
     def test_too_short_an_interval_keeps_the_previous_rate(self):
         """连点刷新：不能拿几秒钟去除，得沿用上一次算出来的速率。"""
-        state: dict = {}
-        self._run(self._hub(7.0), state, 1000.0)
-        self._run(self._hub(7.06), state, 1600.0)
-        rep = self._run(self._hub(7.07), state, 1610.0)      # 只隔了 10 秒
+        first = self._run(self._hub(7.0), 1000.0)
+        second = self._run(self._hub(7.06), 1600.0, mark=first.income_mark)
+        rep = self._run(self._hub(7.07), 1610.0, mark=second.income_mark)   # 只隔 10 秒
         self.assertAlmostEqual(rep.income_second, 0.06 / 600.0, places=9)
         self.assertAlmostEqual(rep.income_span, 600.0, places=3)
 
-    def test_dry_run_never_advances_the_mark(self):
-        """刷新 / 演练零副作用：看完不许把起点挪走，否则下一轮就少算一段。"""
+    def test_a_refresh_counts_as_a_reading(self):
+        """演练 / 刷新也算一次读数：跑完给出观测，调用方存起来即可 —— 不用真的改价。"""
+        first = self._run(self._hub(7.0), 1000.0, live=True)
+        dry = self._run(self._hub(7.06), 1600.0, mark=first.income_mark, live=False)
+        self.assertAlmostEqual(dry.income_second, 0.06 / 600.0, places=9)
+        self.assertAlmostEqual(dry.income_mark["usd"], 7.06, places=6)
+
+    def test_engine_never_touches_pricing_state(self):
+        """收入观测不写 state：定价记忆（改价记录 / 手动锁 / 流水）仍由引擎/调用方各管各的。"""
         state: dict = {}
-        self._run(self._hub(7.0), state, 1000.0)
-        before = dict(state["income"])
-        self._run(self._hub(9.0), state, 1600.0, live=False)
-        self.assertEqual(state["income"], before)
+        self._run(self._hub(7.0), 1000.0)
+        self.assertEqual(state, {})
 
 
 class TestConvergence(unittest.TestCase):
