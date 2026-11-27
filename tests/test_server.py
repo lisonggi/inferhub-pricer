@@ -233,6 +233,20 @@ class TestRun(ServerTestBase):
         finally:
             self.console.demo = True
 
+    def test_changing_the_rate_limit_rebuilds_the_hub(self):
+        """界面上把限速调大要立刻生效（以前只比 api_key/base_url，调了等于没调）。"""
+        c = self.console
+        old = (c.demo, c.hub, c._hub_sig)
+        c.demo, c.hub, c._hub_sig = False, None, None      # 逼它建真 Hub（不发请求）
+        try:
+            c.cfg["max_requests_per_minute"] = 100
+            self.assertEqual(c.get_hub().limiter.per_minute, 100)
+            c.cfg["max_requests_per_minute"] = 20
+            self.assertEqual(c.get_hub().limiter.per_minute, 20)
+        finally:
+            c.cfg["max_requests_per_minute"] = 90
+            c.demo, c.hub, c._hub_sig = old
+
     def test_dry_run_produces_rows_without_writes(self):
         self.put("/api/config", {"dry_run": True})
         out = self.post("/api/run", {})

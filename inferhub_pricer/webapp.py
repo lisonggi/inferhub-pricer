@@ -465,7 +465,12 @@ class Console:
     def get_hub(self):
         if self.demo and self.hub is not None:
             return self.hub
-        sig = (self.cfg.get("api_key"), self.cfg.get("base_url"))
+        # 配置里任何会影响"怎么连"的项变了都要重建 hub（尤其是限速：
+        # 以前只比 api_key / base_url，用户在界面上把限速从 25 调到 90 根本不生效）
+        sig = (self.cfg.get("api_key"), self.cfg.get("base_url"),
+               int(self.cfg.get("max_requests_per_minute") or 90),
+               str(self.cfg.get("transport") or "auto"),
+               bool(self.cfg.get("insecure_tls")))
         if self.hub is None or sig != self._hub_sig:
             self.hub = Hub(
                 self.cfg.get("base_url") or "https://inferhub.dev/api",
