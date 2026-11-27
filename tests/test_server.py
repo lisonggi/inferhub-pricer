@@ -799,6 +799,10 @@ class TestPublicMarket(ServerTestBase):
 
         return mock.patch.object(srv, "get_public_json", side_effect=fake_get)
 
+    def test_public_rows_are_never_older_than_the_platform_snapshot(self):
+        """行情面板最多跟平台一样旧（30 秒一帧）：以前缓存 120 秒 = 白白多陈旧 90 秒。"""
+        self.assertLessEqual(srv.PUBLIC_TTL, 35.0)
+
     def test_market_rows(self):
         with self._patch():
             m = self.get("/api/market?force=1")

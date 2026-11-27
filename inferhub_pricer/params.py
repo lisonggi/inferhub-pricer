@@ -105,9 +105,10 @@ SPECS: Tuple[Spec, ...] = (
          '有的模型本来就该打到 99.9，一刀切会把它们卡死卖不出去'),
     Spec("cooldown_seconds_per_model", 180, INT, "advanced", "单模型冷却",
          "同一模型两次改价的最小间隔", minimum=0, maximum=86400, step=30, suffix="秒"),
-    Spec("max_requests_per_minute", 25, INT, "advanced", "请求限速",
-         "平台硬限制 30 次/分钟（与 MCP 共享），留点余量",
-         minimum=5, maximum=30, step=1, suffix="次/分"),
+    Spec("max_requests_per_minute", 90, INT, "advanced", "请求限速",
+         "平台硬限制 100 次/分钟（与 MCP 共用一个桶），90 留一点余量。"
+         "调小只会让自己排队干等，不会让平台更快",
+         minimum=5, maximum=100, step=5, suffix="次/分"),
     Spec("verify_writes", True, BOOL, "advanced", "改价后回读校验",
          "每个写过的 upstream 多 1 次请求，确认平台真的收下了新价"),
     Spec("recheck_minutes", 30, INT, "advanced", "多久让平台重新检查账号",

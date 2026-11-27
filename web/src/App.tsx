@@ -223,7 +223,7 @@ export default function App() {
   useEffect(() => {
     void loadAll()
     // 状态靠 SSE 推送；这里兜底：漏事件、页面被挂起后恢复、SSE 断线期间。
-    // 每 2 秒问一次 status（几百字节）；rev 一变就拉整份快照 ——
+    // 每 1 秒问一次 status（几百字节）；rev 一变就拉整份快照 ——
     // 不管 SSE 有没有被代理挡住，界面最多 2 秒就同步（"操作完立刻能看到"的兜底）
     const t = setInterval(async () => {
       try {
@@ -236,7 +236,7 @@ export default function App() {
       } catch {
         /* 后端可能正在重启 */
       }
-    }, 2000)
+    }, 1000)
     const onWake = () => {
       if (document.visibilityState === "visible") void refreshLive(true)
     }

@@ -527,6 +527,90 @@ class TestIncomeRate(unittest.TestCase):
         self.assertEqual(state, {})
 
 
+class TestParallelRound(unittest.TestCase):
+    """一轮里的读和写都是**并发**的（真 Hub 8 条线程）。
+
+    这里把假 Hub 的 read_workers / write_workers 打开，走的就是线上那条路径：
+    先把决策全部算完，再一次性并发 PUT。要求：一条都不漏，失败只影响它自己。
+    """
+
+    def _hub(self, n=6, workers=4):
+        rows = [row(upid=f"m{i}", uuid=f"cc-m{i}") for i in range(n)]
+        cards = [card([[2.0, 1], [3.0, 1]], upid=f"m{i}", uuid=f"cc-m{i}") for i in range(n)]
+        hub = FakeHub(market={}, cards=cards, pool=pool(), asks=asks(rows=rows))
+        hub.read_workers = workers
+        hub.write_workers = workers
+        return hub, rows
+
+    def test_gather_runs_tasks_concurrently(self):
+        """用 Barrier 证明是真并发：串行执行会让两边互相等死。"""
+        import threading
+        barrier = threading.Barrier(2, timeout=5)
+
+        def a():
+            barrier.wait()
+            return "a"
+
+        def b():
+            barrier.wait()
+            return "b"
+
+        self.assertEqual(ih_engine._gather({"a": a, "b": b}, workers=2),
+                         {"a": "a", "b": "b"})
+
+    def test_gather_isolates_failures(self):
+        out = ih_engine._gather({"ok": lambda: 1, "boom": lambda: 1 / 0}, workers=2)
+        self.assertEqual(out["ok"], 1)
+        self.assertIsInstance(out["boom"], ZeroDivisionError)
+
+    def test_every_decision_is_written_once(self):
+        hub, rows = self._hub(n=6)
+
+        def set_ask(slug, uuid, pct):
+            hub.writes.append((slug, uuid, round(float(pct), 1)))
+            for r in rows:
+                if r["upstreamCatalogModelId"] == uuid:
+                    r["pctOff"] = round(float(pct), 1)
+            return True
+
+        hub.set_ask = set_ask
+        state: dict = {}
+        report = ih.Engine(hub, cfg(), state, LOG).run(live=True)
+        self.assertEqual(len(hub.writes), 6, "6 个模型都要下发，一条都不能漏")
+        self.assertEqual({w[1] for w in hub.writes}, {f"cc-m{i}" for i in range(6)})
+        self.assertEqual(report.changed, 6)
+        self.assertEqual(report.writes, 6)
+        self.assertEqual(len(state["models"]), 6, "每条成功的写入都要记进跨轮记忆")
+        for r in report.rows:
+            self.assertTrue(r.written)
+            self.assertIsNotNone(r.prev_pct_off)
+
+    def test_one_failure_does_not_block_the_others(self):
+        hub, _rows = self._hub(n=4)
+
+        def set_ask(slug, uuid, pct):
+            if uuid == "cc-m2":
+                raise RuntimeError("boom")
+            hub.writes.append((slug, uuid, pct))
+            return True
+
+        hub.set_ask = set_ask
+        state: dict = {}
+        report = ih.Engine(hub, cfg(), state, LOG).run(live=True)
+        self.assertEqual(len(hub.writes), 3)
+        self.assertEqual(report.changed, 3)
+        bad = [r for r in report.rows if r.write_error]
+        self.assertEqual([r.model for r in bad], ["cc/m2"])
+        self.assertFalse(bad[0].written)
+        self.assertNotIn("cc/m2", state["models"])
+
+    def test_dry_run_never_queues_a_write(self):
+        hub, _rows = self._hub(n=3)
+        report = ih.Engine(hub, cfg(), {}, LOG).run(live=False)
+        self.assertEqual(hub.writes, [])
+        self.assertEqual(report.summary()["would_change"], 3)
+
+
 class TestConvergence(unittest.TestCase):
     def _cfg(self, **kw):
         base = dict(cfg(), dry_run=False, deadband_pct=0.1, dump_outlier_ratio=0.0,

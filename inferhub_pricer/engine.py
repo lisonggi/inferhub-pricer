@@ -11,6 +11,7 @@ import copy
 import json
 import math
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
@@ -67,6 +68,51 @@ def _ts(value) -> Optional[float]:
 
 def _join(*parts) -> str:
     return "；".join(str(p) for p in parts if p)
+
+
+def _gather(tasks: Dict[str, Any], workers: int = 1) -> Dict[str, Any]:
+    """把一组互不依赖的读一次并发打完：{name: () -> 结果} -> {name: 结果或异常}。
+
+    为什么：每读一次都要一次 HTTP 往返（新建连接 ~0.3s，keep-alive ~0.2s）。
+    /catalog、/publisher/pool、/market、成交流水彼此不依赖，串行就是白等，
+    并发只等最慢的那条。workers<=1 时按串行跑（测试用的假 Hub 就是这样，
+    免得让假平台的多线程竞争把测试搞成偶发失败）。
+    """
+    todo = {k: v for k, v in (tasks or {}).items() if callable(v)}
+    out: Dict[str, Any] = {}
+    if not todo:
+        return out
+    if workers <= 1 or len(todo) == 1:
+        for name, fn in todo.items():
+            try:
+                out[name] = fn()
+            except Exception as e:  # noqa: BLE001
+                out[name] = e
+        return out
+    with ThreadPoolExecutor(max_workers=min(workers, len(todo))) as ex:
+        futs = {name: ex.submit(fn) for name, fn in todo.items()}
+        for name, fut in futs.items():
+            try:
+                out[name] = fut.result()
+            except Exception as e:  # noqa: BLE001
+                out[name] = e
+    return out
+
+
+@dataclass
+class _Write:
+    """一条待下发的改价（决策算完了，价还没发出去）。"""
+
+    slug: str
+    uuid: str
+    target: float
+    target_price: Optional[float]
+    model_key: str
+    result: "ModelResult"
+    line: str            # 日志那一行（下发成功后打出来）
+    prev_pcts: tuple     # 我最近写过的价（给 market.drop_my_stale 认自己）
+    reason: str
+    now: float
 
 
 @dataclass
@@ -148,6 +194,7 @@ class RowContext(NamedTuple):
     live: bool
     sales: dict
     store: Store
+    pending: list          # 这一轮要下发的改价（决策全部算完后再并发打）
 
 
 @dataclass
@@ -466,28 +513,38 @@ class Engine:
         cfg = self.cfg
         self._adopt_strategy(store)        # 换档位 = 一条新指令：解锁旧档位留下的手动价
 
-        # /market 只用于展示（最低价 / 最近成交），不参与定价核心
-        # -> 每 3 轮取一次就够（省 2/3 的调用），拿不到也不影响决策。
+        # ---- 采集：互不依赖的读**一次并发打完** ------------------------------
+        # 以前一条一条串行读，每读一次还新建一条 TLS 连接（实测 ~0.3s）。一轮 6 次读
+        # 就有 2 秒纯等握手；现在 /catalog、/publisher/pool、/market、成交流水同时发，
+        # 整体只等最慢的那条（~0.4s）。
         round_no = store.bump_round()
         market = store.market_cache()
-        if round_no % 3 == 1 or not market:
-            try:
-                market = self.hub.market() or {}
-                store.put_market_cache(market)
-            except Exception as e:  # noqa: BLE001
-                self.log.warn(f"拉取 /market 失败（继续，只用目录卡里的挂单）: {e}")
-                market = {}
-        try:
-            cards = self.hub.catalog()
-        except Exception as e:  # noqa: BLE001
-            self.log.err(f"拉取 /catalog 失败: {e}")
+        want_market = bool(round_no % 3 == 1 or not market)   # 只用于展示，3 轮一次
+        got = _gather({"catalog": self.hub.catalog,
+                       "pool": self.hub.pool,
+                       "market": self.hub.market if want_market else None,
+                       "sales": self._refresh_sales},
+                      self._read_workers())
+        cards = got.get("catalog")
+        if isinstance(cards, Exception) or cards is None:
+            self.log.err(f"拉取 /catalog 失败: {got.get('catalog')}")
             return CycleReport(duration=time.time() - t0, dry_run=not live,
                                calls=self.hub.calls - calls0)
-        pool = {}
-        try:
-            pool = self.hub.pool()
-        except Exception as e:  # noqa: BLE001
-            self.log.warn(f"拉取 /publisher/pool 失败（继续，只是少了能接单账号数）: {e}")
+        if want_market:
+            market = got.get("market")
+            if isinstance(market, Exception) or market is None:
+                self.log.warn(f"拉取 /market 失败（继续，只用目录卡里的挂单）: {market}")
+                market = {}
+            else:
+                store.put_market_cache(market)
+        pool = got.get("pool")
+        if isinstance(pool, Exception) or pool is None:
+            self.log.warn(f"拉取 /publisher/pool 失败（继续，只是少了能接单账号数）: {pool}")
+            pool = {}
+        sales = got.get("sales")
+        if isinstance(sales, Exception) or sales is None:
+            self.log.warn(f"成交流水读取失败（成交统计降级）: {sales}")
+            sales = {}
 
         # 账号 token/额度更新后平台不会自己重探 -> 定期让平台重新检查一遍，
         # 否则新额度永远不生效（我这边会一直显示"没有可路由账号"）。只动探测，不改价。
@@ -504,27 +561,30 @@ class Engine:
             return CycleReport(duration=time.time() - t0, dry_run=not live,
                                calls=self.hub.calls - calls0)
         reads = self.hub.calls - calls0         # 采集阶段已用掉的请求（与模型数无关）
-        sales = self._refresh_sales()           # 1 次请求：我最近的成交流水
         by_uuid, by_upid = self._card_index(cards)
         report = CycleReport(dry_run=not live, upstreams=sorted(upstreams),
                              sales_window=int(sales.get("window_sales") or 0))
         # 收入速率：上一次运行（自动跑 / 刷新）到现在，平均每秒赚多少
         self._income_delta(store, pool, sales, live, report)
         written: Dict[str, Dict[str, Tuple[str, float]]] = {}
+        pending: List[_Write] = []              # 决策算完的改价，最后一次性并发下发
         cooldown = float(cfg.get("cooldown_seconds_per_model") or 0)
 
         # 本轮要改几个价，完全由决策决定，没有任何"这一轮最多改 N 个"的人为闸门：
         # 平台限流由 RateLimiter.wait() 自己阻塞等待，算好的决策一律当轮下发，绝不顺延。
 
+        # 每个 upstream 一次读，**全部并发**：有 20 个 upstream 时就是 4 秒 vs 0.3 秒。
+        tabs = _gather({s: (lambda s=s: self.hub.upstream_asks(s))
+                        for s, m in upstreams.items() if m.get("prefix")},
+                       self._read_workers())
         for slug, meta in upstreams.items():
             prefix = meta.get("prefix")
             if not prefix:
                 self.log.warn(f"upstream {slug} 缺少 prefix，跳过")
                 continue
-            try:
-                tab = self.hub.upstream_asks(slug)
-            except Exception as e:  # noqa: BLE001
-                self.log.err(f"[{slug}] 读取报价失败: {e}")
+            tab = tabs.get(slug)
+            if isinstance(tab, Exception) or tab is None:
+                self.log.err(f"[{slug}] 读取报价失败: {tab}")
                 continue
             rows = tab.get("asks") or []
             if not rows and (tab.get("providerCount") or 0) == 0:
@@ -542,12 +602,15 @@ class Engine:
                     market=market, my_live=my_live, my_total=my_total,
                     report=report, written=written,
                     cooldown=cooldown, live=live,
-                    sales=sales, store=store)
+                    sales=sales, store=store, pending=pending)
                 result = self._handle_row(row, ctx)
                 if result is not None:
                     report.rows.append(result)
                     self._progress(report)
 
+        if pending:
+            self._flush_writes(pending, written, store)
+            self._progress(report)                 # 写完再推一次，界面立刻看到新价
         dropped = store.prune(time.time())        # 过期记录集中在这里清，状态文件不会越滚越大
         if dropped:
             self.log.info(f"清掉 {dropped} 条过期的跨轮记录（过期手动锁 / 老版本残留）")
@@ -673,7 +736,11 @@ class Engine:
         # ---- 安全层（动作屏蔽 + 熔断）-------------------------------------
         # 试算（dry-run）用一份状态副本：只读地告诉你"会不会被拦"，绝不记账、
         # 也绝不触发熔断 —— 否则用户点几次「试算」就把当天额度烧光、把模型熔断。
-        safety_state = self.state if live else copy.deepcopy(self.state)
+        # **只复制 safety 那一小片**：screen() 只碰 state["safety"]，而整份 state 深拷贝
+        # 一次要 60~70ms（实测 0.6MB），每轮 20 多个模型就是 1.5 秒纯浪费 ——
+        # 这段本该花在网络上的时间，全花在给自己抄一份账本上了。
+        safety_state = (self.state if live else
+                        {"safety": copy.deepcopy(self.state.get("safety") or {})})
         d, blocked = safety.screen(d, safety_state, now)
         if blocked:
             # 只有"连续同向改价"那个持续状态才叫熔断；其余是这一轮被拒绝，不是熔断。
@@ -768,31 +835,61 @@ class Engine:
         if not live:
             self.log.info(line + "   [dry-run]", sse=False)
             return result
-        try:
-            self.hub.set_ask(slug, uuid, target)
-        except Exception as e:  # noqa: BLE001
-            self.log.err(f"  {model_key}: 改价失败 {e}")
-            result.write_error = str(e)
-            return result
-        result.written = True
-        # 下发成功后，"我的出价"就是新价 —— 快照必须立刻反映，否则界面要等下一轮才更新
-        result.prev_pct_off = result.my_pct_off
-        result.my_pct_off = target
-        result.my_price = d.target_price
-        written.setdefault(slug, {})[uuid] = (model_key, target)
-
-        store.put_estimate(model_key, est.to_state())
-
+        # 决策是纯计算，**下发留给这一轮的最后一次并发**（_flush_writes）：
+        # 逐个串行写 24 个模型 = 24 × 0.2s ≈ 5 秒，并发 8 条 ≈ 0.7 秒。
         # 记下"我刚刚离开的那个价"：额度抽干 / 冷却时平台不发布新价，
         # 簿里那一档就是这个价 —— 只记"上次写的价"会漏掉它（见 market.drop_my_stale）。
         recent = ((d.my_pct_off, prev.pct_off, *prev.prev_pcts) if prev is not None
                   else (d.my_pct_off,))
         keep = tuple(x for x in recent if x is not None and abs(float(x) - float(target)) > 1e-9)[:4]
-        store.put_model(ModelRecord(model_key, pct_off=target, price=d.target_price,
-                                    since=now, reason=d.reason.value, slug=slug, uuid=uuid,
-                                    prev_pcts=keep))
-        self.log.info(line + "   [已下发]", sse=False)
+        ctx.pending.append(_Write(slug=slug, uuid=uuid, target=target,
+                                  target_price=d.target_price, model_key=model_key,
+                                  result=result, line=line, prev_pcts=keep,
+                                  reason=d.reason.value, now=now))
         return result
+
+    # -- 并发下发 + 记账 -----------------------------------------------------
+    def _flush_writes(self, pending: List["_Write"], written: dict, store: Store) -> None:
+        """把这一轮的改价一次并发下发。
+
+        每条改价互相独立（一个 (upstream, model) 一个 PUT），所以顺序无关；
+        平台限流由 RateLimiter 自己排队（100/分钟），不会因为并发而超限。
+        """
+        workers = max(1, int(getattr(self.hub, "write_workers", 1) or 1))
+
+        def one(item: "_Write"):
+            try:
+                self.hub.set_ask(item.slug, item.uuid, item.target)
+                return True, None
+            except Exception as e:  # noqa: BLE001
+                return False, e
+
+        if workers <= 1 or len(pending) <= 1:
+            outs = [one(p) for p in pending]
+        else:
+            with ThreadPoolExecutor(max_workers=min(workers, len(pending))) as ex:
+                outs = list(ex.map(one, pending))
+
+        for item, (ok, err) in zip(pending, outs):
+            if not ok:
+                self.log.err(f"  {item.model_key}: 改价失败 {err}")
+                item.result.write_error = str(err)
+                continue
+            item.result.written = True
+            # 下发成功后，"我的出价"就是新价 —— 快照必须立刻反映
+            item.result.prev_pct_off = item.result.my_pct_off
+            item.result.my_pct_off = item.target
+            item.result.my_price = item.target_price
+            written.setdefault(item.slug, {})[item.uuid] = (item.model_key, item.target)
+            store.put_model(ModelRecord(item.model_key, pct_off=item.target,
+                                        price=item.target_price, since=item.now,
+                                        reason=item.reason, slug=item.slug,
+                                        uuid=item.uuid, prev_pcts=item.prev_pcts))
+            self.log.info(item.line + "   [已下发]", sse=False)
+
+    def _read_workers(self) -> int:
+        """这个 hub 允许几条并发读（真 Hub 8；测试用的假 Hub 1 = 串行）。"""
+        return max(1, int(getattr(self.hub, "read_workers", 1) or 1))
 
     def _verify(self, written: dict, live: bool) -> dict:
         store = Store(self.state)
@@ -800,11 +897,12 @@ class Engine:
         if not live or not written or not self.cfg.get("verify_writes", True):
             return out
         out["skipped"] = False
+        tabs = _gather({s: (lambda s=s: self.hub.upstream_asks(s)) for s in written},
+                       self._read_workers())
         for slug, models in written.items():
-            try:
-                tab = self.hub.upstream_asks(slug)
-            except Exception as e:  # noqa: BLE001
-                self.log.warn(f"[{slug}] 回读校验失败: {e}")
+            tab = tabs.get(slug)
+            if isinstance(tab, Exception) or tab is None:
+                self.log.warn(f"[{slug}] 回读校验失败: {tab}")
                 continue
             live_pct = {r.get("upstreamCatalogModelId"): r.get("pctOff")
                         for r in (tab.get("asks") or []) if r.get("upstreamCatalogModelId")}

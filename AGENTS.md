@@ -200,12 +200,22 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 
 ### 2.3 平台限制（写代码时必须尊重）
 
-- 管理 API **30 次/分钟/账号**（与 MCP 共享一个桶），默认按 `max_requests_per_minute=25` 跑
-- **没有批量改价接口**：写只能一个一个 PUT；读接口全是批量的
+- 管理 API **100 次/分钟/账号**（与 MCP 共享一个桶，`/openapi.json` 口径），
+  默认 `max_requests_per_minute=90`（留一点余量给控制台 / MCP）。
+  **不要再用早年的 30/25**：那只是把自己卡在窗口里干等，平台并不会因此更快
+- **没有批量改价接口**：写只能一个一个 PUT；但各条写入互相独立 -> **并发下发**
+  （`engine._flush_writes`，默认 8 条线程）；读接口全是批量的，互不依赖的读一律并发
+- 连接必须复用：`Hub` 的每个请求都走 keep-alive（`transport._via_session`，
+  线程本地连接）。实测新建 TLS 0.30~0.35s、复用 0.19s；一轮十几次请求光握手就是 2 秒
 - 读预算：`/market` 1 + `/catalog` 1 + `/publisher/pool` 1 + `ledger` 1~3 + `asks` 1/upstream
   —— **与模型数无关**，不要写出"每个模型一次读"的代码
-- **写入不设本轮上限**：算出来的决策一律当轮下发。平台限流由 `RateLimiter.wait()` 自己阻塞等待，
+- **写入不设本轮上限**：算出来的决策一律当轮下发。平台限流由 `RateLimiter.wait(n)` 自己阻塞等待，
   绝不允许写"这一轮最多改 N 个"、"剩余预算不足就顺延"这类逻辑（用户明确否掉过，见 `hold_write_cap` 已删除）
+- 平台侧的天花板（改不了，别在这上面优化）：新报价 ~30 秒才被路由；公开撮合簿 40~60 秒刷新一次；
+  同一模型两次改价之间 90 秒冷却（`BOOK_SETTLE_SECONDS`）
+- 实测延迟基线（同一台服务器，2026-11-28）：一轮演练 **0.9s**（旧版 3.2s），
+  24 个模型全量改价 **~1s**（旧版 ~6s）。改完这一块务必重新量，别让本地 CPU 空转回来
+  （踩过的坑：演练逐行 `copy.deepcopy(整份 state)`，一行 67ms，24 行就是 1.5 秒）
 
 ### 2.4 凭据与数据
 
@@ -229,9 +239,9 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 | `docs/core-logic.md` | **决策链 + 状态机的唯一权威**：六道门、市场算法（扣自己/剔恶意）、状态表、矩阵、不变量、踩过的坑 | 改决策顺序/状态语义先改这里，再改代码 |
 | `inferhub_pricer/params.py` | **参数单一真源** `SPECS`、`prune()`、`fill_defaults()`、`schema()`、`validate_patch()` | 加/删参数只在这里改；前端参数面板由 `/api/schema` 驱动 |
 | `inferhub_pricer/control.py` | **决策链** `decide()`（六道门，含不领跌）、`Reason`（原因码＝状态词）、卖法五档 + `anchor_pct()` | **不许有 IO**；加分支必须排在正确的门上；价格意图只能来自档位 |
-| `inferhub_pricer/engine.py` | 一轮流程：采集 → 决策 → 下发 → 回读；换档位解锁手动价；数据新鲜度闸 | 状态只放 `state`，引擎本身无状态 |
+| `inferhub_pricer/engine.py` | 一轮流程：采集（并发读）→ 决策 → 下发（并发 PUT）→ 回读；换档位解锁手动价；数据新鲜度闸 | 状态只放 `state`，引擎本身无状态；`_gather` 并发读、`_flush_writes` 并发写 |
 | `inferhub_pricer/api.py` | 管理 API 封装（限速/重试/传输回退） | 端点语义写在 docstring，别凭字段名猜 |
-| `inferhub_pricer/transport.py` | urllib/curl 双通道 + `RateLimiter` | `wait()` 自己阻塞等额度；**不许**用 `remaining()` 去砍本轮改价数量 |
+| `inferhub_pricer/transport.py` | keep-alive 会话池（`_via_session`，每线程一条）+ urllib/curl 回退 + `RateLimiter` | `wait(n)` 自己阻塞等额度；**不许**用 `remaining()` 去砍本轮改价数量；被 TLS 拦截时自动退回一次性请求 |
 | `inferhub_pricer/ladder.py` | 撮合簿解析 `[(价位, 卖家数)]`（`build_ladder` 只是 `market.minus_me` 的包装） | **不能去重**：最低价那档的家数才是"货多不多" |
 | `inferhub_pricer/price.py` | pctOff ↔ 价格、0.1 格取整、`finalize_pct`（夹进区间 + 吸附） | 所有价格必须落回 0.1 网格 |
 | `inferhub_pricer/pause.py` | 停售：`PauseRecord`/`PauseStore`/`should_resume`/`status_text`/`row_fields` | **「回升一格就恢复」只此一份**；引擎与控制台都只调它 |

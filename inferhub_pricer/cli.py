@@ -191,7 +191,7 @@ def main(argv: Optional[list] = None) -> int:
 
     log = Log(cfg.get("log_file") or "pricing.log.jsonl")
     hub = Hub(cfg.get("base_url") or DEFAULT_BASE, cfg["api_key"],
-              RateLimiter(int(cfg.get("max_requests_per_minute") or 25)), log,
+              RateLimiter(int(cfg.get("max_requests_per_minute") or 90)), log,
               transport=cfg.get("transport", "auto"),
               insecure_tls=bool(cfg.get("insecure_tls", False)))
     state_path = cfg.get("state_file") or "state.json"

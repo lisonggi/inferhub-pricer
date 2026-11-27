@@ -65,7 +65,7 @@ def _resolve_web_dist() -> Path:
 
 
 WEB_DIST = _resolve_web_dist()
-PUBLIC_TTL = 120.0            # 公开行情缓存秒数
+PUBLIC_TTL = 30.0             # 公开行情缓存（秒）：平台快照本身就是 30 秒一帧，别再多存 90 秒
 PUBLIC_RETRY = 15.0           # 拉取失败后的重试间隔
 PUBLIC_TIMEOUT = 45.0         # 公开接口超时（/v1/models 实测最慢 25s+）
 
@@ -470,7 +470,7 @@ class Console:
             self.hub = Hub(
                 self.cfg.get("base_url") or "https://inferhub.dev/api",
                 self.cfg.get("api_key"),
-                RateLimiter(int(self.cfg.get("max_requests_per_minute") or 25)),
+                RateLimiter(int(self.cfg.get("max_requests_per_minute") or 90)),
                 self.log,
                 transport=self.cfg.get("transport", "auto"),
                 insecure_tls=bool(self.cfg.get("insecure_tls", False)))
@@ -521,7 +521,8 @@ class Console:
         """
         now = time.time()
         with self.lock:
-            if self._live_ts and now - self._live_ts < 300:
+            # 60 秒：撮合簿 30 秒一帧、平台 pool 侧缓存 15 秒，5 分钟太旧了
+            if self._live_ts and now - self._live_ts < 60:
                 return dict(self._live)
         out: dict = {}
         try:

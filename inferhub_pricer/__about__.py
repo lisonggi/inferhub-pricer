@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """版本与元信息（单一真源，pyproject 从这里读版本号）。"""
 
-__version__ = "5.1.3"
+__version__ = "5.2.0"
 __author__ = "lisonggi"
 __license__ = "MIT"
