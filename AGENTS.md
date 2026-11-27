@@ -482,30 +482,30 @@ ssh srv "df -h /"                                          # 磁盘（data.bak.*
 
 ---
 
-## 11. 当前线上状态快照（2026-11-22，v5.0.1）
+## 11. 当前线上状态快照（2026-11-28，v5.2.1）
 
 > 权威值永远在服务器的 `data/config.json`；这里只是让你一眼知道"现在是什么姿势"。
 
 ```
-strategy = shy                  # 卖法=惜售（比市场主力价贵 0.3pp）
+strategy = steady               # 卖法=稳价（跟到市场主力价就停）
 dry_run = false                 # 实盘
 auto_run = true                 # 自动跑
-interval_seconds = 300          # 5 分钟一轮
+interval_seconds = 60           # 1 分钟一轮（平台的撮合簿 30 秒一帧；同模型另有 90 秒冷却）
 max_pct_off = 99.0              # 最高折扣
 min_price_pct_of_official = 0.1 # 绝对底价（官方价的 0.1%）
 suspicious_price_pct_of_official = 0.05   # 恶意砸价线（很低 = 只挡真正的僵尸挂单）
 model_max_pct_off = {}          # 没有单模型覆盖
 cooldown_seconds_per_model = 0  # 不额外冷却（另有 90 秒内部下限：撮合簿刷新窗口）
-max_requests_per_minute = 25
+max_requests_per_minute = 90    # 平台上限 100/分钟
 recheck_minutes = 30            # 每 30 分钟让平台重新探测账号
 verify_writes = true
 base_url = "https://inferhub.dev/api"
 transport = "auto"
 ```
 
-23 行模型，全部在比价（没有停售行）。实测 `pool.routable ≈ 39~40`（= 撮合簿里我这一档的家数）；
-公共挂单是一个多家机器人互砍的战场（两个卖家每 30 秒各降 0.1pp），所以"跟跌"是常态：
-典型一轮是 `改价 16 / 已对齐 7`，市场回升时会出现 `raise_market`（抬价永远放行）。
+22 行模型，全部在比价（没有停售行）。实测 `pool.routable ≈ 20`（= 撮合簿里我这一档的家数）；
+公共挂单是一个多家机器人互砍的战场（两个卖家每 30 秒各降 0.1pp），所以"跟跌"是常态。
+**一轮耗时 0.7~0.9s**（v5.2 起；以前 3.2~4s），端到端「刷新」约 1.0s。
 
 典型状态分布：`改价 / 已对齐 / 不领跌 / 防砸价 / 封顶 / 停售`。
 
