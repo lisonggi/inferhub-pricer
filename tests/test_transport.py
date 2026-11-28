@@ -2,6 +2,7 @@
 """传输层（urllib -> curl 回退）、日志、限速的测试。"""
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import sys
@@ -205,6 +206,25 @@ class TestKeepAliveSession(unittest.TestCase):
                 mock.patch.object(transport, "_via_urllib", return_value=ok):
             transport.http_request("GET", "https://x.test/api/market")
         sess.assert_not_called()
+
+
+class TestGzip(unittest.TestCase):
+    """响应体 gzip：行情要高频轮询，不压就只敢把节奏调粗。"""
+
+    def test_plain_body_is_left_alone(self):
+        self.assertEqual(transport._ungzip(b'{"a":1}', {}), b'{"a":1}')
+
+    def test_gzip_body_is_decoded(self):
+        body = gzip.compress(b'{"a":1}')
+        self.assertEqual(transport._ungzip(body, {"Content-Encoding": "gzip"}), b'{"a":1}')
+
+    def test_gzip_bytes_without_the_header_are_not_touched(self):
+        body = gzip.compress(b'{"a":1}')
+        self.assertEqual(transport._ungzip(body, {}), body)
+
+    def test_broken_gzip_falls_back_to_raw(self):
+        self.assertEqual(transport._ungzip(b"\x1f\x8bgarbage", {"content-encoding": "gzip"}),
+                         b"\x1f\x8bgarbage")
 
 
 class TestRateLimiter(unittest.TestCase):

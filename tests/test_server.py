@@ -818,57 +818,45 @@ class TestPublicMarket(ServerTestBase):
         """行情面板最多跟平台一样旧（30 秒一帧）：以前缓存 120 秒 = 白白多陈旧 90 秒。"""
         self.assertLessEqual(srv.PUBLIC_TTL, 35.0)
 
-    def test_pushed_snapshot_shows_up_immediately(self):
-        """平台推来一帧：**不发请求**就用缓存目录重算，行立刻变，rev 也跟着涨。"""
-        with self._patch():
-            self.get("/api/market?force=1")            # 先有目录缓存（真实路径）
-        before = self.get("/api/market")
-        rev0 = self.console.rev
-        payload = copy.deepcopy(MARKET_JSON)
-        payload["ts"] = 1234567890
-        for m in payload["models"]:
-            if m["slug"] == "cc/opus":
-                m["lastRate"] = 0.33
-        # 只测"推送本身立刻生效"：先占住 _refreshing，免得后台补拉把这一帧盖回去
-        self.console.public._refreshing = True
-        try:
-            self.assertTrue(self.console.public.push_market(payload, self.console.cfg))
-        finally:
-            self.console.public._refreshing = False
-        after = self.get("/api/market")
-        opus = next(r for r in after["rows"] if r["model"] == "cc/opus")
-        self.assertAlmostEqual(opus["lastRate"], 0.33)   # 推送的那一帧立刻可见
-        self.assertGreater(self.console.rev, rev0, "新行情要把 rev 推上去，浏览器才会来取")
-
-    def test_tick_picks_up_a_new_frame_and_skips_the_same_one(self):
-        """3 秒一次的轻量探活：平台换帧就认，没换就什么都不做（不重建、不推）。"""
+    def test_rev_only_moves_when_the_market_actually_changed(self):
+        """5 秒刷一次不等于每 5 秒推一次：内容没变就不该动 rev（否则界面白闪）。"""
         with self._patch():
             self.get("/api/market?force=1")
-        payload = copy.deepcopy(MARKET_JSON)
-        payload["ts"] = 777
-        self.console.public._refreshing = True        # 只测探活，不测后台补拉
-        try:
-            with mock.patch.object(srv, "get_public_json", return_value=payload):
-                self.assertTrue(self.console.public.tick(self.console.cfg))
-                self.assertFalse(self.console.public.tick(self.console.cfg))
-        finally:
-            self.console.public._refreshing = False
+        rev1 = self.console.rev
+        with self._patch():
+            self.get("/api/market?force=1")            # 同一份数据：不该再推
+        self.assertEqual(self.console.rev, rev1)
+
+        market2 = copy.deepcopy(MARKET_JSON)
+        for m in market2["models"]:
+            if m["slug"] == "cc/opus":
+                m["lastRate"] = 0.37
+
+        def fake_get(url, timeout=45.0, transport="auto", insecure_tls=False):
+            return copy.deepcopy(market2 if url.endswith("/market") else CATALOG_JSON)
+
+        with mock.patch.object(srv, "get_public_json", side_effect=fake_get):
+            self.get("/api/market?force=1")            # 新一帧：必须推
+        self.assertGreater(self.console.rev, rev1)
+        opus = next(r for r in self.get("/api/market")["rows"] if r["model"] == "cc/opus")
+        self.assertAlmostEqual(opus["lastRate"], 0.37)
+
+    def test_book_signature_ignores_everything_but_the_book(self):
+        """簿指纹只认 pricePointsIn：官方价 / 说明变了不算"簿变了"，不该白跑一轮。"""
+        a = [{"slug": "cc", "label": "x", "models": [
+            {"upstreamModelId": "m1", "officialIn": "1", "pricePointsIn": [[1.0, 2], [2.0, 1]]}]}]
+        b = copy.deepcopy(a)
+        b[0]["label"] = "renamed"                       # 与簿无关的字段
+        b[0]["models"][0]["officialIn"] = "999"
+        self.assertEqual(srv._book_sig(a), srv._book_sig(b))
+
+        b[0]["models"][0]["pricePointsIn"] = [[0.5, 1]]   # 真的换了一格挂单
+        self.assertNotEqual(srv._book_sig(a), srv._book_sig(b))
 
     def test_market_poll_is_fast_enough(self):
-        """平台 30~60 秒一帧；探活必须比它快得多，否者面板又会迟到。"""
-        self.assertLessEqual(srv.MARKET_POLL, 5.0)
-
-    def test_the_same_frame_is_not_pushed_twice(self):
-        with self._patch():
-            self.get("/api/market?force=1")
-            payload = copy.deepcopy(MARKET_JSON)
-            payload["ts"] = 42
-            self.console.public._refreshing = True
-            try:
-                self.assertTrue(self.console.public.push_market(payload, self.console.cfg))
-                self.assertFalse(self.console.public.push_market(payload, self.console.cfg))
-            finally:
-                self.console.public._refreshing = False
+        """挂单约 4 秒一变、簿约 35 秒一变；探活节奏必须比它们快。"""
+        self.assertLessEqual(srv.MARKET_POLL, 6.0)
+        self.assertLessEqual(srv.BOOK_POLL, 15.0)
 
     def test_market_rows(self):
         with self._patch():

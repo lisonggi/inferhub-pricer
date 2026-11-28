@@ -62,7 +62,8 @@ class Hub:
 
     # -- 底层 ---------------------------------------------------------------
     def _raw(self, method: str, url: str, body=None, auth: bool = True):
-        headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
+        headers = {"Accept": "application/json", "User-Agent": USER_AGENT,
+                   "Accept-Encoding": "gzip"}
         data = None
         if body is not None:
             data = json.dumps(body).encode("utf-8")
@@ -278,7 +279,8 @@ class Hub:
     def public_models(timeout: float = 45.0, transport: str = "auto",
                       insecure_tls: bool = False) -> list:
         data = http_json("GET", PUBLIC_CATALOG_URL,
-                         headers={"Accept": "application/json", "User-Agent": USER_AGENT},
+                         headers={"Accept": "application/json", "User-Agent": USER_AGENT,
+                                  "Accept-Encoding": "gzip"},
                          timeout=timeout, transport=transport, insecure_tls=insecure_tls,
                          session=True) or {}
         return data.get("data") or []
@@ -288,6 +290,7 @@ def get_public_json(url: str, timeout: float = 45.0, transport: str = "auto",
                     insecure_tls: bool = False):
     """任意公开 JSON（Web 控制台拉行情用）。"""
     return http_json("GET", url,
-                     headers={"Accept": "application/json", "User-Agent": USER_AGENT},
+                     headers={"Accept": "application/json", "User-Agent": USER_AGENT,
+                              "Accept-Encoding": "gzip"},
                      timeout=timeout, transport=transport, insecure_tls=insecure_tls,
                      session=True)

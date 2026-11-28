@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import gzip
 import http.client
 import json
 import random
@@ -35,6 +36,26 @@ def is_tls_error(err) -> bool:
         return False
     msg = str(err).lower()
     return any(k in msg for k in ("ssl", "handshake", "certificate", "tls"))
+
+
+def _ungzip(body: bytes, headers) -> bytes:
+    """响应体是 gzip 就解开。
+
+    为什么值得：/catalog 原始 252KB、/v1/models 164KB，JSON 压完只剩几十分之一。
+    行情要"细粒度高频率轮询"，流量是唯一的约束 —— 不开 gzip 就只能把轮询调粗。
+    """
+    if not body or len(body) < 2 or body[:2] != b"\x1f\x8b":
+        return body
+    enc = ""
+    for k, v in (headers or {}).items():
+        if str(k).lower() == "content-encoding":
+            enc = str(v).lower()
+    if "gzip" not in enc:
+        return body
+    try:
+        return gzip.decompress(body)
+    except Exception:  # noqa: BLE001  坏数据就按原样返回，别让解压把整轮弄挂
+        return body
 
 
 def _urllib_context(insecure: bool):
@@ -188,21 +209,24 @@ def http_request(method: str, url: str, headers=None, data=None, timeout: float 
     """
     headers = dict(headers or {})
     transport = (transport or "auto").lower()
+    def done(res: Result) -> Result:
+        return res[0], _ungzip(res[1], res[2]), res[2], res[3]
+
     first = None
     if session and transport in ("auto", "urllib"):
         try:
-            return _via_session(method, url, headers, data, timeout, insecure_tls)
+            return done(_via_session(method, url, headers, data, timeout, insecure_tls))
         except Exception:  # noqa: BLE001  复用失败 / TLS 被拦 -> 走一次性请求
             pass
     if transport in ("auto", "urllib"):
         first = _via_urllib(method, url, headers, data, timeout, insecure_tls)
         if first[0] or transport == "urllib" or not is_tls_error(first[3]):
-            return first
+            return done(first)
     if transport in ("auto", "curl"):
         got = _via_curl(method, url, headers, data, timeout, insecure_tls)
         if got[0] or transport == "curl" or first is None:
-            return got
-    return first if first is not None else (0, b"", {}, RuntimeError("no transport"))
+            return done(got)
+    return done(first) if first is not None else (0, b"", {}, RuntimeError("no transport"))
 
 
 def http_json(method: str, url: str, headers=None, data=None, timeout: float = HTTP_TIMEOUT,
