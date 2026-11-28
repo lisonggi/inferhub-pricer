@@ -840,6 +840,24 @@ class TestPublicMarket(ServerTestBase):
         self.assertAlmostEqual(opus["lastRate"], 0.33)   # 推送的那一帧立刻可见
         self.assertGreater(self.console.rev, rev0, "新行情要把 rev 推上去，浏览器才会来取")
 
+    def test_tick_picks_up_a_new_frame_and_skips_the_same_one(self):
+        """3 秒一次的轻量探活：平台换帧就认，没换就什么都不做（不重建、不推）。"""
+        with self._patch():
+            self.get("/api/market?force=1")
+        payload = copy.deepcopy(MARKET_JSON)
+        payload["ts"] = 777
+        self.console.public._refreshing = True        # 只测探活，不测后台补拉
+        try:
+            with mock.patch.object(srv, "get_public_json", return_value=payload):
+                self.assertTrue(self.console.public.tick(self.console.cfg))
+                self.assertFalse(self.console.public.tick(self.console.cfg))
+        finally:
+            self.console.public._refreshing = False
+
+    def test_market_poll_is_fast_enough(self):
+        """平台 30~60 秒一帧；探活必须比它快得多，否者面板又会迟到。"""
+        self.assertLessEqual(srv.MARKET_POLL, 5.0)
+
     def test_the_same_frame_is_not_pushed_twice(self):
         with self._patch():
             self.get("/api/market?force=1")

@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Optional
 
 from .__about__ import __version__ as VERSION
-from .api import PUBLIC_CATALOG_URL, ApiError, Hub, get_public_json, market_stream
+from .api import PUBLIC_CATALOG_URL, ApiError, Hub, get_public_json
 from . import bounds as bounds_mod
 from . import control, ladder, market as market_mod, rowview, sensing
 from .store import MANUAL_LOCK_SECONDS, ManualRecord, ModelRecord, Store
@@ -67,6 +67,8 @@ def _resolve_web_dist() -> Path:
 WEB_DIST = _resolve_web_dist()
 PUBLIC_TTL = 30.0             # 公开行情缓存（秒）：平台快照本身就是 30 秒一帧，别再多存 90 秒
 PUBLIC_RETRY = 15.0           # 拉取失败后的重试间隔
+MARKET_POLL = 3.0             # 行情探活节奏（秒）：平台 30~60 秒一帧，3 秒足够"它一换我们就知道"
+LEVELS_MIN_GAP = 5.0          # 挂单阶梯（/v1/models）最短补拉间隔
 PUBLIC_TIMEOUT = 45.0         # 公开接口超时（/v1/models 实测最慢 25s+）
 
 
@@ -97,7 +99,9 @@ class PublicMarket:
         self._last_try = 0.0
         self._attempts = 0
         self._last_rates: dict[str, float] = {}
-        self._catalog = None      # 最近一次 /v1/models（挂单阶梯）：推来新行情时用它就地重算
+        self._catalog = None      # 最近一次 /v1/models（挂单阶梯）：来新行情时用它就地重算
+        self._catalog_ts = 0.0    # 目录是什么时候拉的（补拉节流）
+        self._market = None       # 最近一帧 /market（重算时和目录一起用）
         self._market_ts = None    # 平台那一帧的时间戳（去重：同一帧不重复推）
         self._on_update = on_update   # 有新行情时通知上层（推给浏览器）
         self.mine = mine          # () -> {模型: 我的 pctOff}，用于把"我自己"从公开挂单里剔掉
@@ -134,6 +138,22 @@ class PublicMarket:
             self._last_try = time.time()
         threading.Thread(target=self._refresh, args=(dict(cfg),), daemon=True).start()
 
+    # -- 探活：轻量轮询 /market，只有平台换帧了才重建 -------------------------
+    def tick(self, cfg: dict) -> bool:
+        """探一次 /market（~60KB / 0.2s）。平台换了新帧就就地重算并通知，返回 True。
+
+        为什么用轮询而不是平台的 `/market/stream`：实测同一帧，REST 这边已经能看到
+        12~30 秒之后 SSE 才推过来（那条流比 REST 更旧）。/market 本身很便宜，
+        3 秒一次 = 20 次/分钟，远低于 100/分钟的额度。
+        """
+        base = (cfg.get("base_url") or "https://inferhub.dev/api").rstrip("/")
+        market = get_public_json(f"{base}/market", timeout=PUBLIC_TIMEOUT,
+                                 transport=cfg.get("transport", "auto"),
+                                 insecure_tls=bool(cfg.get("insecure_tls", False)))
+        if not isinstance(market, dict):
+            raise RuntimeError("行情接口返回的不是 JSON 对象")
+        return self.push_market(market, cfg)
+
     # -- 推送：平台一发布就重算（纯内存，不发请求）--------------------------
     def push_market(self, payload, cfg: dict) -> bool:
         """收到平台推来的一帧行情：立刻用缓存里的目录重算一遍，再补拉目录。
@@ -149,6 +169,7 @@ class PublicMarket:
             if ts is not None and ts == self._market_ts:
                 return False                      # 同一帧，别重复推
             self._market_ts = ts
+            self._market = payload
             catalog = self._catalog
         rows, err = [], ""
         if isinstance(catalog, dict):
@@ -162,7 +183,10 @@ class PublicMarket:
             if rows:
                 self.rows = rows
                 self.ts = time.time()
-        self._start(cfg)                          # 补拉目录（价位档要跟着刷新）
+        # 挂单阶梯（价位档）在公开目录里，隔几秒补拉一次即可；行情这一帧已经拿到了，
+        # 不必再去 /market 拉一遍（见 _refresh_catalog）。
+        if time.time() - self._catalog_ts >= LEVELS_MIN_GAP:
+            self._start_levels(cfg)
         if self._on_update:
             try:
                 self._on_update()
@@ -193,6 +217,10 @@ class PublicMarket:
         if isinstance(catalog, dict):
             with self.lock:
                 self._catalog = catalog       # 给 push_market 就地重算用
+                self._catalog_ts = time.time()
+        if isinstance(parts.get("market"), dict):
+            with self.lock:
+                self._market = parts["market"]
         try:
             rows, err = self._build(cfg, parts)
         except Exception as e:  # noqa: BLE001
@@ -204,6 +232,49 @@ class PublicMarket:
             if rows:
                 self.rows = rows
                 self.ts = time.time()
+
+    def _start_levels(self, cfg: dict) -> None:
+        """只补拉公开目录（挂单阶梯）——行情那一帧已经在手上了，别再拉一次。"""
+        with self.lock:
+            if self._refreshing:
+                return
+            self._refreshing = True
+            self._last_try = time.time()
+        threading.Thread(target=self._refresh_catalog, args=(dict(cfg),), daemon=True).start()
+
+    def _refresh_catalog(self, cfg: dict) -> None:
+        catalog = None
+        try:
+            catalog = get_public_json(
+                PUBLIC_CATALOG_URL, timeout=PUBLIC_TIMEOUT,
+                transport=cfg.get("transport", "auto"),
+                insecure_tls=bool(cfg.get("insecure_tls", False)))
+        except Exception as e:  # noqa: BLE001
+            err = f"目录接口失败: {type(e).__name__}: {e}"
+        else:
+            err = ""
+        rows, build_err = [], ""
+        if isinstance(catalog, dict):
+            with self.lock:
+                self._catalog = catalog
+                self._catalog_ts = time.time()
+                market = self._market
+            try:
+                rows, build_err = self._build(cfg, {"market": market, "catalog": catalog})
+            except Exception as e:  # noqa: BLE001
+                build_err = f"行情组装失败: {type(e).__name__}: {e}"
+        with self.lock:
+            self._refreshing = False
+            self._attempts += 1
+            self.error = err or build_err or self.error
+            if rows:
+                self.rows = rows
+                self.ts = time.time()
+        if rows and self._on_update:
+            try:
+                self._on_update()
+            except Exception:  # noqa: BLE001
+                pass
 
     def _build(self, cfg: dict, parts: dict):
         err = ""
@@ -1007,13 +1078,12 @@ class Console:
                 self.last = {**self.last, "rows": rows, "ts": time.time()}
             return
 
-    # ---------- 行情推送（SSE）--------------------------------------------
+    # ---------- 行情探活（高频轻量轮询）------------------------------------
     def _market_loop(self) -> None:
-        """行情：优先用平台的 `/market/stream`（一发布就到），断了退回轮询。
+        """每 MARKET_POLL 秒探一次 /market：平台换了新帧就重建 + 推给浏览器。
 
-        平台自己的快照是 30~60 秒一帧（实测），这就是"实时"的上限；但以前我们是
-        "缓存过期了才去拉"，发布之后最长再等 30 秒才看到 —— 现在是它一发就到。
-        流断了先轮询兜底一次，再按退避重连，面板不会停在旧数据上。
+        平台自己的快照是 30~60 秒一帧（实测），这就是"实时"的上限；以前我们是
+        "缓存过期了才去拉"，发布之后最长再等 30 秒才看到。现在最多 3 秒就发现它换了。
         """
         fails = 0
         while not self._market_stop.is_set():
@@ -1022,21 +1092,13 @@ class Console:
                 self._market_stop.wait(10.0)
                 continue
             try:
-                for payload in market_stream(cfg.get("base_url"), cfg.get("api_key"),
-                                             insecure_tls=bool(cfg.get("insecure_tls"))):
-                    if self._market_stop.is_set():
-                        return
-                    fails = 0
-                    self.public.push_market(payload, cfg)
+                self.public.tick(cfg)
+                fails = 0
             except Exception as e:  # noqa: BLE001
                 fails += 1
                 if fails == 1:
-                    self.log.warn(f"行情推送断开（{type(e).__name__}: {e}），先按轮询兜底")
-            try:
-                self.public.snapshot(cfg, force=True, wait=3.0)
-            except Exception:  # noqa: BLE001
-                pass
-            self._market_stop.wait(min(30.0, 2.0 ** min(max(fails, 1), 5)))
+                    self.log.warn(f"行情探活失败（{type(e).__name__}: {e}），继续重试")
+            self._market_stop.wait(min(30.0, MARKET_POLL * min(fails + 1, 5)))
 
     # ---------- 后台自动 ----------
     def _auto_loop(self) -> None:

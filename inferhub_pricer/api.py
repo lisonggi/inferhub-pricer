@@ -22,7 +22,7 @@ from typing import Any, Optional
 
 from .__about__ import __version__ as VERSION
 from .log import Log
-from .transport import RateLimiter, http_json, http_request, sse_json
+from .transport import RateLimiter, http_json, http_request
 
 USER_AGENT = f"inferhub-pricing-bot/{VERSION}"
 PUBLIC_CATALOG_URL = "https://api.inferhub.dev/v1/models"
@@ -282,22 +282,6 @@ class Hub:
                          timeout=timeout, transport=transport, insecure_tls=insecure_tls,
                          session=True) or {}
         return data.get("data") or []
-
-
-def market_stream(base_url: Optional[str], api_key: Optional[str],
-                  insecure_tls: bool = False, idle_timeout: float = 180.0):
-    """平台的实时行情流：每发布一帧新快照就 yield 一份 /market 形状的 JSON。
-
-    口径（/openapi.json）：`GET /market/stream` 是 `/market` 的 SSE 版本。实测平台
-    自己也是 30~60 秒发布一帧 —— 这是"实时"的上限，但**推送**让我们在它发布的那一刻
-    就拿到，而不是等自己的缓存过期再去拉。
-    """
-    url = ((base_url or "https://inferhub.dev/api").rstrip("/")) + "/market/stream"
-    headers = {"User-Agent": USER_AGENT}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-    return sse_json(url, headers=headers, idle_timeout=idle_timeout,
-                    insecure_tls=insecure_tls)
 
 
 def get_public_json(url: str, timeout: float = 45.0, transport: str = "auto",
