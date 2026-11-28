@@ -190,6 +190,8 @@ export interface Row {
   pauseNeedPp: number | null
   /** 回升够了没 —— 阈值由后端 pause 模块决定，前端不再自己比 0.1 */
   pauseReady: boolean | null
+  /** 非空 = 平台永久拒绝自动恢复（如「本账号套餐不提供这个模型」），只能手动点「立即恢复」 */
+  pauseBlocked: string | null
   note: string
   targetPctOff: number | null
   targetPrice: number | null

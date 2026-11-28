@@ -356,6 +356,25 @@ class TestPauseResume(unittest.TestCase):
         ih.Engine(hub, cfg(), state, LOG).run(live=True)
         self.assertIn(("cc", "cc-m1", True), hub.toggles)
 
+    def test_not_served_is_marked_and_not_retried(self):
+        """平台 404「不在本套餐里」：记进 blocked，下一轮不再打接口（别每轮刷 error）。"""
+        from inferhub_pricer.api import ApiError
+        hub = self._hub(0.50)
+        hub.fail_model_enabled = ApiError(
+            404, "not_found",
+            "m1 is not served on a mistral medium only plan account. "
+            "Every other model on this account is unaffected.")
+        state = self._state(95.0, until_delta=-1)      # 到点了 -> 本来会尝试恢复
+        report = ih.Engine(hub, cfg(), state, LOG).run(live=True)
+        self.assertEqual(report.rows[0].reason, "hold_paused")
+        self.assertIn("套餐", report.rows[0].reason_text)
+        self.assertIn("blocked", state["paused"]["cc/m1"])
+        self.assertEqual(hub.enable_attempts, 1)
+        self.assertEqual(hub.toggles, [])
+        # 第二轮：blocked 让 should_resume 直接 False，一次接口都不打
+        ih.Engine(hub, cfg(), state, LOG).run(live=True)
+        self.assertEqual(hub.enable_attempts, 1)
+
     def test_manual_stop_without_a_record_still_opens_the_switch(self):
         """别处手动关掉的模型：没有停售记录也要补一条，而且到点后真的打开平台开关。"""
         hub = self._hub(0.50)

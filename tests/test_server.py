@@ -590,9 +590,11 @@ class TestPauseProbe(ServerTestBase):
     """停售期间主动探测：价一回来就立刻恢复，不等下一轮。"""
 
     class _Hub:
-        def __init__(self, price):
+        def __init__(self, price, fail=None):
             self.price = price
+            self.fail = fail
             self.toggles = []
+            self.attempts = 0
 
         def catalog(self):
             return [{"id": "c1", "slug": "cc", "prefix": "cc", "models": [
@@ -600,6 +602,9 @@ class TestPauseProbe(ServerTestBase):
                  "pricePointsIn": [[self.price, 400]]}]}]
 
         def set_model_enabled(self, slug, uuid, enabled):   # noqa: N802
+            self.attempts += 1
+            if self.fail is not None:
+                raise self.fail
             self.toggles.append((slug, uuid, bool(enabled)))
             return True
 
@@ -657,6 +662,30 @@ class TestPauseProbe(ServerTestBase):
     def test_market_flat_keeps_waiting(self):
         hub, out, _ = self._probe(0.25)                    # 95% -> 95%，一点没动
         self.assertEqual(out["resumed"], [])
+
+    def test_not_served_marks_blocked_and_does_not_retry(self):
+        """平台 404「不在本套餐里」：记进 blocked，之后每 20 秒的探测不再打接口。"""
+        from inferhub_pricer.api import ApiError
+        err = ApiError(404, "not_found",
+                       "opus is not served on a mistral medium only plan account. "
+                       "Every other model on this account is unaffected.")
+        hub = self._Hub(0.35, fail=err)                    # 市场已回升 -> 本来会尝试恢复
+        self.console.get_hub = lambda: hub                 # type: ignore[method-assign]
+        with mock.patch.object(self.console, "start_run"):
+            out = self.console.probe_paused()
+        self.assertEqual(out["blocked"], ["cc/opus"])
+        self.assertEqual(out["resumed"], [])
+        rec = self.console.state["paused"]["cc/opus"]
+        self.assertTrue(rec.get("blocked"))
+        self.assertEqual(hub.attempts, 1)
+
+        hub2 = self._Hub(0.35, fail=err)                   # 第二次探测：应该一次都不打
+        self.console.get_hub = lambda: hub2                # type: ignore[method-assign]
+        with mock.patch.object(self.console, "start_run"):
+            out2 = self.console.probe_paused()
+        self.assertEqual(out2["blocked"], [])
+        self.assertEqual(out2["resumed"], [])
+        self.assertEqual(hub2.attempts, 0)
 
 
 class TestLiveAfterAction(ServerTestBase):

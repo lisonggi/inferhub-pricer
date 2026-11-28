@@ -117,6 +117,7 @@ function Num({ children, strong, tone }: { children: React.ReactNode; strong?: b
 }
 
 function PauseCell({ r, onResume, busy }: { r: Row; onResume: () => void; busy: boolean }) {  const now = useNow()
+  const blocked = (r.pauseBlocked ?? "").trim()
   const left = r.pauseUntil ? Math.max(0, Math.round(r.pauseUntil - now / 1000)) : null
   const gained = r.pauseGainedPp
   const ready = r.pauseReady === true
@@ -125,26 +126,36 @@ function PauseCell({ r, onResume, busy }: { r: Row; onResume: () => void; busy: 
       <span className="rounded-sm border border-destructive/50 bg-destructive/[0.12] px-1 py-px text-[10px] text-destructive">
         停售
       </span>
-      <span className={cn("num", ready ? "text-up" : "text-muted-foreground")}>
-        {gained === null
-          ? "等行情"
-          : ready
-            ? `回升 ${gained.toFixed(1)}pp · 恢复中`
-            : gained > 0
-              ? `回升 ${gained.toFixed(1)}pp · 还差 ${(r.pauseNeedPp ?? 0).toFixed(1)}pp`
-              : gained < 0
-                ? `又跌 ${Math.abs(gained).toFixed(1)}pp`
-                : "没动"}
-      </span>
-      <span className="num text-muted-foreground">
-        {left === null ? "一直停" : `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`}
-      </span>
+      {blocked ? (
+        // 平台永久拒绝（如"本账号套餐不提供"）：不再显示 0:00 的倒计时（那看起来像卡住了），
+        // 直接说清楚为什么不会自己回来；「立即恢复」仍保留（换套餐后可手动试）。
+        <span className="text-muted-foreground" title={blocked}>
+          套餐不提供 · 不会自动恢复
+        </span>
+      ) : (
+        <>
+          <span className={cn("num", ready ? "text-up" : "text-muted-foreground")}>
+            {gained === null
+              ? "等行情"
+              : ready
+                ? `回升 ${gained.toFixed(1)}pp · 恢复中`
+                : gained > 0
+                  ? `回升 ${gained.toFixed(1)}pp · 还差 ${(r.pauseNeedPp ?? 0).toFixed(1)}pp`
+                  : gained < 0
+                    ? `又跌 ${Math.abs(gained).toFixed(1)}pp`
+                    : "没动"}
+          </span>
+          <span className="num text-muted-foreground">
+            {left === null ? "一直停" : `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`}
+          </span>
+        </>
+      )}
       <button
         type="button"
         onClick={onResume}
         disabled={busy}
         className="rounded-sm border border-border px-1.5 py-px text-[10px] text-muted-foreground hover:border-primary/60 hover:text-primary disabled:opacity-50"
-        title="立刻恢复竞价（下一轮按当前市场重新定价）"
+        title={blocked ? `${blocked}\n换套餐后点这里手动恢复` : "立刻恢复竞价（下一轮按当前市场重新定价）"}
       >
         立即恢复
       </button>

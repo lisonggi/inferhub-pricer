@@ -12,11 +12,14 @@
     row_fields(rec, ref_pct)         # 停售行要显示的数据
     status_text(rec, ref_pct, now)   # 停售行那一句说明
 
+「平台说这个模型不在本套餐里」（404 not served）是永久条件：`mark_not_served()` 记进
+`rec.blocked`，之后 `should_resume()` 永远返回 False —— 不再每轮重试，只保留手动恢复。
+
 阈值（RECOVER_PP）也归这里，界面上不再自己写 0.1。
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from .price import fmt
@@ -24,6 +27,11 @@ from .price import fmt
 # ---- 规则常数（不是用户设置；用户只选"停多久"）---------------------------
 RECOVER_PP = 0.1        # 市场主力价往回抬一格（0.1pp）就算回升 —— 折扣的步进就是 0.1
 DEFAULT_PAUSE_MINUTES = 3   # 没指定时长时停多久（分钟）。until=0 = 一直停，只能手动恢复
+
+# 平台说「这个模型不在本套餐里」（404 not served）时的说明。
+# 这是永久状态：自动恢复会一直失败（实测每 20 秒刷 4 条 error、记录永远删不掉），
+# 所以记进 blocked，只保留「手动恢复」这一条路（换套餐后点一下就行）。
+BLOCKED_NOT_SERVED = "本账号套餐不提供这个模型（平台 404 not served），已停止自动恢复"
 
 
 @dataclass(frozen=True)
@@ -36,11 +44,15 @@ class PauseRecord:
     since: float                  # 什么时候停的
     until: float                  # 什么时候自动恢复；0 = 一直停（等我手动恢复）
     ref_pct: Optional[float]      # 停售那一刻的市场主力价（折扣 %）
+    blocked: str = ""             # 非空 = 自动恢复被平台永久拒绝（如"不在本套餐里"），只能手动恢复
 
     # -- 序列化 ----------------------------------------------------------
     def to_dict(self) -> dict:
-        return {"ts": self.since, "until": self.until, "refPct": self.ref_pct,
-                "slug": self.slug, "uuid": self.uuid}
+        out = {"ts": self.since, "until": self.until, "refPct": self.ref_pct,
+               "slug": self.slug, "uuid": self.uuid}
+        if self.blocked:
+            out["blocked"] = self.blocked
+        return out
 
     @classmethod
     def from_dict(cls, model: str, d: Optional[dict]) -> Optional["PauseRecord"]:
@@ -51,7 +63,8 @@ class PauseRecord:
                    uuid=str(d.get("uuid") or ""),
                    since=float(d.get("ts") or 0.0),
                    until=float(d.get("until") or 0.0),
-                   ref_pct=None if d.get("refPct") is None else float(d["refPct"]))
+                   ref_pct=None if d.get("refPct") is None else float(d["refPct"]),
+                   blocked=str(d.get("blocked") or ""))
 
     # -- 读 --------------------------------------------------------------
     def expired(self, now: float) -> bool:
@@ -95,9 +108,12 @@ def should_resume(rec: Optional[PauseRecord], ref_pct: Optional[float],
       1) 市场主力价往回抬了（对手的自动程序把价抬回去了）
       2) 停售时长到了（市场没回来也总比一直不卖好）
     「一直停」（until=0）只认第 1 条。
+    「平台说本账号不提供这个模型」（rec.blocked）**一条都不认** —— 重试只会一直失败。
     """
     if rec is None:
         return False, "没有停售记录"
+    if rec.blocked:
+        return False, rec.blocked
     if rec.ready(ref_pct):
         return True, (f"市场主力价从 {fmt(float(rec.ref_pct), 1)}% 回到 "
                       f"{fmt(float(ref_pct), 1)}%（对手抬回去了 "
@@ -110,8 +126,18 @@ def should_resume(rec: Optional[PauseRecord], ref_pct: Optional[float],
                    f"{_gain_phrase(float(rec.gained_pp(ref_pct) or 0.0))}")
 
 
+def mark_not_served(rec: PauseRecord) -> PauseRecord:
+    """平台说这个模型不在本套餐里：记下来，停止自动恢复（文案只此一份）。
+
+    返回新记录（dataclass 是 frozen 的）；调用方负责 store.put(...) 落盘。
+    """
+    return replace(rec, blocked=BLOCKED_NOT_SERVED)
+
+
 def status_text(rec: PauseRecord, ref_pct: Optional[float], now: float) -> str:
     """停售行上那句人话（带倒计时与恢复进度）。"""
+    if rec.blocked:
+        return f"已停售 · {rec.blocked}"
     if rec.ready(ref_pct):
         return "市场回升了，正在恢复竞价"
     if rec.until:
@@ -133,13 +159,14 @@ def row_fields(rec: PauseRecord, ref_pct: Optional[float]) -> dict:
         "pauseGainedPp": _round(rec.gained_pp(ref_pct)),
         "pauseNeedPp": _round(rec.need_pp(ref_pct)),
         "pauseReady": rec.ready(ref_pct),
+        "pauseBlocked": rec.blocked or None,
     }
 
 
 def cleared_fields() -> dict:
     """恢复竞价后要把停售字段清空 —— 同一份清单，别在两处各写一遍。"""
     return {"pauseUntil": None, "pauseRefPct": None, "pauseGainedPp": None,
-            "pauseNeedPp": None, "pauseReady": None}
+            "pauseNeedPp": None, "pauseReady": None, "pauseBlocked": None}
 
 
 def _round(v: Optional[float]) -> Optional[float]:

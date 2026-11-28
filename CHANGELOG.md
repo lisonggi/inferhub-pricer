@@ -2,6 +2,33 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [5.9.3] - 2026-11-28
+
+### 修：平台说「不在本套餐里」的模型被当临时错误，每轮刷 error、停售行卡在 0:00
+
+线上日志（22:20 起，每 20 秒 4 条）：
+
+```
+停售探测：恢复 mv/deepseek-v4-1-flash-1017 失败 HTTP 404 not_found:
+deepseek-v4-1-flash-1017 is not served on a mistral medium only plan account.
+```
+
+账号是 mistral medium only，这 4 个模型本来就不在套餐里。但 `set_model_enabled`
+把它们当普通失败：记录不删、下一轮再试 —— 引擎每轮、控制台探测每 20 秒各打一次，
+`until` 又早已过期，于是永远「自动恢复失败」。界面上停售行一直显示 `0:00`，
+看起来就是卡住了。
+
+- `api.is_not_served(err)` 只认 **404 + "not served"**（不是所有 404）。
+- `pause.PauseRecord.blocked` + `mark_not_served()`：第一次失败就记下来并落盘，
+  `should_resume()` 之后永远返回 False —— 不再重试，只留「立即恢复」。
+- 两条重试路径（引擎 `_resume_decision`、控制台 `probe_paused`）都改成记 blocked +
+  一条 warn，不再每轮 err。
+- 行上带 `pauseBlocked`：停售行显示「套餐不提供 · 不会自动恢复」，
+  不再显示误导性的 `0:00` 倒计时（「立即恢复」保留，换套餐后可手动开）。
+- 老 state 没有 `blocked` 键 → 默认空串，行为不变（有测试钉住）。
+
+测试 475 → 481（pause 4 + engine 1 + server 1）。
+
 ## [5.9.2] - 2026-11-28
 
 ### 修两处：收入"涨了不变红"、数字滚动把整行顶得左右跳

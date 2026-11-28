@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
-from .api import Hub
+from .api import Hub, is_not_served
 from . import bounds as bounds_mod
 from . import control, estimate, income, market as market_mod, pause as pause_mod, rowview, safety, sensing
 from .store import ManualRecord, ModelRecord, RecheckRecord, Store
@@ -156,6 +156,7 @@ class ModelResult:
     pause_gained_pp: Optional[float] = None # 市场回来多少 pp（>0 = 涨回去了 = 好事）
     pause_need_pp: Optional[float] = None   # 还差多少 pp 才算恢复
     pause_ready: Optional[bool] = None      # 回升够了没（界面不再自己比 0.1）
+    pause_blocked: Optional[str] = None     # 非空 = 平台不让恢复（如"本账号套餐不提供"），只能手动恢复
     reason_text: str = ""                   # 决策原因的中文整句（界面只显示这个）
     note: str = ""
     written: bool = False
@@ -654,6 +655,9 @@ class Engine:
             resume, why = self._resume_decision(rec, model_key, slug, uuid,
                                                 ref_pct, now, live)
             if not resume:
+                # 这一步可能刚把记录标成 blocked（平台说不在本套餐里）—— 重新读一次，
+                # 否则行上还会显示「还有 0 分 0 秒」的旧文案（看起来像卡住了）。
+                rec = pause_store.get(model_key) or rec
                 note = (control.text_for(Reason.HOLD_PAUSED) if rec is None
                         else pause_mod.status_text(rec, ref_pct, now))
                 fields = ({} if rec is None else pause_mod.row_fields(rec, ref_pct))
@@ -672,6 +676,7 @@ class Engine:
                     pause_gained_pp=fields.get("pauseGainedPp"),
                     pause_need_pp=fields.get("pauseNeedPp"),
                     pause_ready=fields.get("pauseReady"),
+                    pause_blocked=fields.get("pauseBlocked"),
                     data_at=now, action_label="停售",
                     halted=safety.halted_until(self.state, model_key, now) is not None)
             row = dict(row)
@@ -1011,6 +1016,14 @@ class Engine:
             try:
                 self.hub.set_model_enabled(rec.slug, rec.uuid, True)
             except Exception as e:          # noqa: BLE001
+                # 平台明确的「不在本套餐里」是永久条件：记进 blocked，别再每轮重试
+                # （以前每轮刷一条 error、记录永远删不掉，模型一直卡在「停售 · 0:00」）。
+                if is_not_served(e):
+                    blocked = pause_mod.mark_not_served(rec)
+                    pause_mod.PauseStore(self.state).put(blocked)
+                    self.log.warn(f"  {model_key}: 平台说这个模型不在本账号套餐里，"
+                                  f"已停止自动恢复（换套餐后手动点「立即恢复」）")
+                    return False, blocked.blocked
                 self.log.err(f"  {model_key}: 自动恢复失败 {e}")
                 return False, f"自动恢复失败：{e}"
             self.log.info(f"  {model_key}: 自动恢复竞价 —— {why}")

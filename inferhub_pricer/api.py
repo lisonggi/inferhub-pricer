@@ -37,6 +37,23 @@ class ApiError(Exception):
         self.body = body
 
 
+def is_not_served(err: BaseException) -> bool:
+    """平台明确说「这个模型不在你的套餐里」吗？
+
+    `PATCH /publisher/upstreams/{slug}/models/{uuid}/enabled` 对不在套餐里的模型回：
+
+        404 not_found: <model> is not served on a <plan> only plan account.
+        Every other model on this account is unaffected.
+
+    这是**永久**条件（换套餐才变）。当成临时错误每轮重试的实测后果：
+    4 个模型每 20 秒刷 4 条 error、停售记录永远删不掉（模型一直卡在「停售 · 0:00」）。
+    所以调用方要把它记成「不再自动恢复」，只留手动恢复这一条路。
+    """
+    if not isinstance(err, ApiError) or err.status != 404:
+        return False
+    return "not served" in str(err.message or "").lower()
+
+
 class Hub:
     """一个带限速、带重试、可切换传输方式的客户端。"""
 

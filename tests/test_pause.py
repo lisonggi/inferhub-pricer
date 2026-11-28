@@ -2,11 +2,12 @@
 """停售（pause）模块的测试 —— 只在这个模块的接口上测。
 
 接口（seam）：
-    PauseRecord(model, slug, uuid, since, until, ref_pct)
+    PauseRecord(model, slug, uuid, since, until, ref_pct, blocked="")
     should_resume(rec, ref_pct, now) -> (bool, why)
     PauseStore(state)  · get / put / drop / models
     status_text(rec, ref_pct, now) -> str        # 界面上那一句人话
     row_fields(rec, ref_pct) -> dict             # 停售行要带的数据
+    mark_not_served(rec) -> PauseRecord          # 平台说"不在本套餐里"：永久挡住自动恢复
 
 这些用例是**唯一**一份"什么时候恢复竞价"的规格：runner 与 console 都只调它。
 """
@@ -18,9 +19,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from inferhub_pricer.pause import (DEFAULT_PAUSE_MINUTES, RECOVER_PP, PauseRecord,
-                                   PauseStore, row_fields, should_resume,
-                                   status_text)
+from inferhub_pricer.pause import (BLOCKED_NOT_SERVED, DEFAULT_PAUSE_MINUTES, RECOVER_PP,
+                                   PauseRecord, PauseStore, cleared_fields, mark_not_served,
+                                   row_fields, should_resume, status_text)
 
 NOW = 1_700_000_000.0
 
@@ -64,6 +65,31 @@ class TestShouldResume(unittest.TestCase):
 
     def test_threshold_is_one_tick(self):
         self.assertAlmostEqual(RECOVER_PP, 0.1, places=9)
+
+    def test_not_served_never_resumes(self):
+        """平台说「不在本套餐里」是永久条件：到点、市场回升都不许再自动恢复。
+
+        线上实测（2026-11-28）：4 个模型每 20 秒各刷一条 404 error，记录永远删不掉。
+        """
+        blocked = mark_not_served(rec(ref_pct=95.0, minutes=0))
+        ok, why = should_resume(blocked, 94.0, NOW + 86400)   # 市场回升 + 早早到点
+        self.assertFalse(ok)
+        self.assertEqual(why, BLOCKED_NOT_SERVED)
+        self.assertFalse(should_resume(blocked, 95.0, NOW)[0])
+
+    def test_not_served_survives_roundtrip(self):
+        """blocked 要落盘：重启之后仍然不许自动重试。"""
+        blocked = mark_not_served(rec(ref_pct=95.0))
+        again = PauseRecord.from_dict("cc/m1", blocked.to_dict())
+        self.assertEqual(again, blocked)
+        self.assertFalse(should_resume(again, 94.0, NOW + 86400)[0])
+
+    def test_legacy_record_without_blocked_still_works(self):
+        """老 state 里没有 blocked 键：默认空串，行为与以前完全一致。"""
+        r = PauseRecord.from_dict("cc/m1", {"ts": NOW, "until": NOW + 300,
+                                            "refPct": 95.0, "slug": "cc", "uuid": "u-1"})
+        self.assertEqual(r.blocked, "")
+        self.assertTrue(should_resume(r, 94.0, NOW)[0])
 
 
 class TestRecord(unittest.TestCase):
@@ -137,6 +163,19 @@ class TestRowShape(unittest.TestCase):
         self.assertIn("4 分", text)              # 还有 4 分多
         ready = status_text(rec(ref_pct=95.2), 95.0, NOW)
         self.assertIn("恢复", ready)
+
+    def test_status_text_and_row_fields_say_blocked(self):
+        """停售行要能解释「为什么不会自己回来」，而不是显示 0:00 像卡住了。"""
+        blocked = mark_not_served(rec(ref_pct=95.0, minutes=5))
+        text = status_text(blocked, 95.0, NOW + 3600)
+        self.assertIn("停售", text)
+        self.assertIn("套餐", text)
+        f = row_fields(blocked, 95.0)
+        self.assertEqual(f["pauseBlocked"], BLOCKED_NOT_SERVED)
+        # 恢复之后要把这个标记一起清掉，否则行上会一直挂着"套餐不提供"
+        self.assertIn("pauseBlocked", cleared_fields())
+        self.assertIsNone(cleared_fields()["pauseBlocked"])
+        self.assertIsNone(row_fields(rec(ref_pct=95.0), 95.0)["pauseBlocked"])
 
 
 if __name__ == "__main__":

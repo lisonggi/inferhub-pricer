@@ -51,6 +51,7 @@ class FakeHub:
         self.source = source
         self.writes: List[tuple] = []
         self.toggles: List[tuple] = []                  # 停售/恢复（slug, uuid, enabled）
+        self.enable_attempts = 0                       # set_model_enabled 被调用几次（含失败）
         self.ledger_rows = ledger or []                # 成交流水行（{"model", "created_at"}）
         self.accounts_data = accounts or []            # 兼容旧测试
         self.provider_asks_data = provider_asks or {}   # 兼容旧测试
@@ -58,6 +59,7 @@ class FakeHub:
         self.fail_catalog: Optional[Exception] = None
         self.fail_pool: Optional[Exception] = None
         self.fail_asks: Optional[Exception] = None
+        self.fail_model_enabled: Optional[Exception] = None
 
     def _snap(self) -> dict:
         return self.source.snapshot() if self.source else {
@@ -98,6 +100,9 @@ class FakeHub:
     def set_model_enabled(self, slug, model_uuid, enabled):  # noqa: N802
         """停售 / 恢复（PATCH upstreams/{slug}/models/{uuid}/enabled）。"""
         self.calls += 1
+        self.enable_attempts += 1
+        if self.fail_model_enabled is not None:
+            raise self.fail_model_enabled
         self.toggles.append((slug, model_uuid, bool(enabled)))
         return True
 

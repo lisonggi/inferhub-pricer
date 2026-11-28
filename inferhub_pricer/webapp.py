@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Optional
 
 from .__about__ import __version__ as VERSION
-from .api import PUBLIC_CATALOG_URL, ApiError, Hub, get_public_json
+from .api import PUBLIC_CATALOG_URL, ApiError, Hub, get_public_json, is_not_served
 from . import income as income_mod
 from . import bounds as bounds_mod
 from . import control, ladder, market as market_mod, rowview, sensing
@@ -1275,7 +1275,7 @@ class Console:
             return {"resumed": []}
         by_uuid, by_upid = Engine._card_index(cards)
         now = time.time()
-        resumed, waiting = [], []
+        resumed, waiting, blocked = [], [], []
         for name, rec in store.items():
             card = by_uuid.get(rec.uuid) or by_upid.get(name.rsplit("/", 1)[-1])
             official = _official_of(cards, rec.uuid) or 0.0
@@ -1288,19 +1288,28 @@ class Console:
                 if not bool(self.cfg.get("dry_run", True)) and not self.demo:
                     hub.set_model_enabled(rec.slug, rec.uuid, True)
             except Exception as e:                # noqa: BLE001
+                # 「不在本套餐里」= 永久条件：记进 blocked，别再每 20 秒重试一次
+                # （以前这条 error 每轮刷 4 条、记录永远删不掉）。
+                if is_not_served(e):
+                    store.put(pause_mod.mark_not_served(rec))
+                    blocked.append(name)
+                    self.log.warn(f"  {name}: 平台说这个模型不在本账号套餐里，"
+                                  f"已停止自动恢复（换套餐后手动点「立即恢复」）")
+                    continue
                 self.log.err(f"停售探测：恢复 {name} 失败 {e}")
                 continue
             store.drop(name)
             resumed.append(name)
             self.log.info(f"  {name}: 自动恢复竞价 —— {why}")
-        if resumed:
+        if resumed or blocked:
             self.save_state()
+        if resumed:
             self._update_rows(resumed, enabled=True)
             self.bump()
             # 恢复之后立刻按当前市场重新定价（不等主循环那一轮）
             if not bool(self.cfg.get("dry_run", True)) and not self.demo:
                 self.start_run(live_requested=True)
-        return {"resumed": resumed, "waiting": waiting}
+        return {"resumed": resumed, "waiting": waiting, "blocked": blocked}
 
     def _update_rows(self, models, enabled: bool) -> None:
         """把界面上的行立刻改成新状态（不等下一轮）。"""

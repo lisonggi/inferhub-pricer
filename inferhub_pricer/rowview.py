@@ -124,6 +124,8 @@ FIELDS: List[Field] = [
     F("pauseGainedPp", "pause_gained_pp", 2, "市场回来多少 pp（>0 = 对手抬回去了）"),
     F("pauseNeedPp", "pause_need_pp", 2, "还差多少 pp 才算回升"),
     F("pauseReady", "pause_ready", None, "回升够了没（阈值归 pause 模块，前端不许自己比）"),
+    F("pauseBlocked", "pause_blocked", None,
+      "非空 = 平台永久拒绝自动恢复（如「本账号套餐不提供这个模型」），只能手动点「立即恢复」"),
 ]
 
 # dataclass 里存在、但**故意不下发**给前端的字段。
