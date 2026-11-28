@@ -488,15 +488,15 @@ ssh srv "df -h /"                                          # 磁盘（data.bak.*
 
 ---
 
-## 11. 当前线上状态快照（2026-11-28，v5.2.1）
+## 11. 当前线上状态快照（2026-11-28，v5.4.0）
 
 > 权威值永远在服务器的 `data/config.json`；这里只是让你一眼知道"现在是什么姿势"。
 
 ```
 strategy = steady               # 卖法=稳价（跟到市场主力价就停）
 dry_run = false                 # 实盘
-auto_run = true                 # 自动跑
-interval_seconds = 60           # 1 分钟一轮（平台的撮合簿 30 秒一帧；同模型另有 90 秒冷却）
+auto_run = true                 # 自动跑（关掉时 book-watch 也一起停：不自动写价）
+interval_seconds = 60           # 定时兜底；撮合簿一变就提前跑（≥25 秒间隔）
 max_pct_off = 99.0              # 最高折扣
 min_price_pct_of_official = 0.1 # 绝对底价（官方价的 0.1%）
 suspicious_price_pct_of_official = 0.05   # 恶意砸价线（很低 = 只挡真正的僵尸挂单）
