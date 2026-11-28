@@ -34,7 +34,8 @@ class TestIncomeAdvance(unittest.TestCase):
         m2 = income.advance(m, 7.07, 1605.0)          # 只隔 5 秒
         self.assertEqual(m2["perSecond"], prev_rate)
         self.assertEqual(m2["at"], 1600.0, "起点不该被推走")
-        self.assertIsNone(m2["delta"])
+        # "这一段赚了多少"沿用上一次测到的那个区间（和 span 配对，避免自相矛盾）
+        self.assertAlmostEqual(m2["delta"], 0.06, places=6)
         self.assertEqual(m2["total"], 7.07, "累计值仍然要更新（界面要显示最新余额）")
 
     def test_switching_source_does_not_subtract(self):

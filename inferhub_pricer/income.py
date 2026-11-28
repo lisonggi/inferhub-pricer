@@ -52,7 +52,10 @@ def advance(mark: Optional[dict], total: Optional[float], now: float,
     prev_usd, prev_at = _f(base.get("usd")), _f(base.get("at"))
     out = {"total": total, "usd": prev_usd, "at": prev_at, "source": source,
            "span": float(_f(base.get("span")) or 0.0),
-           "perSecond": _f(base.get("perSecond")), "delta": None}
+           "perSecond": _f(base.get("perSecond")),
+           # 没到最小间隔时沿用上一次测到的"这一段赚了多少"：它和 span 是同一段，
+           # 一起显示才不会出现"赚了 $0，历时 10 分钟"这种自相矛盾的提示。
+           "delta": _f(base.get("delta"))}
     if prev_usd is None or prev_at is None:
         out.update(usd=total, at=now, span=0.0, perSecond=None)     # 第一次：只记起点
         return out
