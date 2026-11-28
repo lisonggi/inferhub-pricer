@@ -82,6 +82,35 @@ const ORDER: AnalysisVerdict[] = [
   "unknown",
 ]
 
+/** 每行的具体证据：结论列放这个（通用的解释只留在右侧明细，别在表里复读同一句）。 */
+function evidence(r: AnalysisModelRow): string {
+  const gap = r.gapPp
+  const gapText =
+    gap == null
+      ? null
+      : Math.abs(gap) < 0.05
+        ? "与主力持平"
+        : gap > 0
+          ? `比主力便宜 ${gap.toFixed(1)}pp`
+          : `比主力贵 ${Math.abs(gap).toFixed(1)}pp`
+  switch (r.verdict) {
+    case "selling":
+      return `${(r.reqs ?? 0).toLocaleString("zh-CN")} 笔${gapText ? ` · ${gapText}` : ""}`
+    case "no_demand":
+      return `0 笔 · ${gapText ?? "价格不比主力高"}`
+    case "too_expensive":
+      return `0 笔 · ${gapText ?? "比主力贵"}`
+    case "borderline":
+      return `0 笔 · ${gapText ?? "与主力几乎持平"}`
+    case "not_listed":
+      return `在售 ${r.onsale ?? 0} 个账号，平台不派单`
+    case "paused":
+      return "你停售了这个模型"
+    default:
+      return "撮合簿里没有挂单价"
+  }
+}
+
 type SortKey = "model" | "reqs" | "earnings" | "unitPrice" | "gap" | "sellers"
 
 const numeric = (r: AnalysisModelRow, key: SortKey): number => {
@@ -195,6 +224,8 @@ export function Analysis() {
   const priceRows = active ? points : []
   const coverage = line?.coverage
   const coveredHours = coverage?.from && coverage?.to ? (coverage.to - coverage.from) / 3600 : 0
+  const lastAgeMin = last ? Math.max(0, (Date.now() / 1000 - last.t) / 60) : 0
+  const spanHours = first && last ? (last.t - first.t) / 3600 : 0
 
   /** 窗口首尾对比：量在跌、对手在涨？这是「市场差还是我差」唯一能算出来的证据。 */
   const trend = useMemo(() => {
@@ -208,11 +239,15 @@ export function Analysis() {
     const my = delta(a.my ?? a.floor, b.my ?? b.floor)
     let hint = "量基本持平"
     if (n === null) hint = ""
-    else if (n <= -15) {
-      if (sellers !== null && sellers >= 10) hint = "量跌、对手在涨：更像竞争 / 市场"
+    else if (sellers !== null && Math.abs(sellers) >= 100) {
+      // 一场窗口里对手家数翻倍/腰斩，多半是撮合簿口径或换了一批挂单，先别当成"竞争加剧"
+      hint = "对手家数有跳变：先看绝对量，别急着归因"
+    } else if (n <= -15) {
+      if (sellers !== null && sellers >= 5) hint = "量跌、对手在变多：更像竞争"
       else if (my !== null && my <= -3) hint = "量跌、价也降过（市场在降价）：降价没换来量"
       else if (my !== null && my >= 3) hint = "量跌、价还抬过：价贵了"
-      else if (sellers === null || Math.abs(sellers) < 10) hint = "量跌、价与对手都没动：更像需求"
+      else if (sellers !== null && sellers <= -5) hint = "量跌、对手在撤：市场在缩"
+      else hint = "量跌、价与对手都基本没动：更像需求"
     } else if (n >= 15) hint = "量在涨"
     return { n, sellers, my, hint }
   }, [points])
@@ -247,11 +282,11 @@ export function Analysis() {
 
   return (
     <section className="flex min-h-0 flex-1 flex-col">
-      {/* 控制条：合计窗口 / 时间线窗口 / 模型 */}
+      {/* 控制条：统计窗口 / 图表跨度 / 模型 */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border bg-card px-3 py-1.5 text-[11px]">
         <div className="flex items-center gap-1">
-          <span className="text-[10px] text-muted-foreground">合计</span>
-          <div className="flex items-center rounded-sm border border-border p-0.5" role="group" aria-label="合计窗口">
+          <span className="text-[10px] text-muted-foreground">统计窗口</span>
+          <div className="flex items-center rounded-sm border border-border p-0.5" role="group" aria-label="统计窗口">
             {WINDOWS.map((w) => (
               <button
                 key={w.key}
@@ -270,8 +305,8 @@ export function Analysis() {
         </div>
 
         <div className="flex items-center gap-1">
-          <span className="text-[10px] text-muted-foreground">时间线</span>
-          <div className="flex items-center rounded-sm border border-border p-0.5" role="group" aria-label="时间线范围">
+          <span className="text-[10px] text-muted-foreground">图表跨度</span>
+          <div className="flex items-center rounded-sm border border-border p-0.5" role="group" aria-label="图表跨度">
             {RANGES.map((r) => (
               <button
                 key={r.hours}
@@ -305,9 +340,15 @@ export function Analysis() {
         </select>
 
         <span className="num text-muted-foreground">
-          {coverage?.from
-            ? `日志 ${clock(coverage.from)}–${clock(coverage.to)}（${points.length} 个采样点${coveredHours < hours * 0.8 ? "，历史还不够长" : ""}）`
-            : "日志里还没有数据"}
+          {points.length > 0
+            ? `本图 ${clock(points[0].t)}–${clock(last?.t)} · ${points.length} 点${
+                lastAgeMin >= 20
+                  ? `（末次采样 ${lastAgeMin >= 120 ? `${Math.round(lastAgeMin / 60)} 小时` : `${Math.round(lastAgeMin)} 分钟`}前）`
+                  : ""
+              }${coveredHours < hours * 0.8 ? "（日志历史还不够长）" : ""}`
+            : coverage?.from
+              ? `日志覆盖 ${clock(coverage.from)}→${clock(coverage.to)}，本模型无点`
+              : "日志里还没有数据"}
         </span>
 
         <div className="ml-auto flex items-center gap-2">
@@ -344,7 +385,7 @@ export function Analysis() {
         <Kpi
           label="实际单价"
           value={totals?.unitPrice == null ? "—" : `$${fmtPrice(totals.unitPrice, 4)}`}
-          sub="$/Mtok = 收入 ÷ 卖出 token"
+          sub="$/Mtok：收入 × 10⁶ ÷ 卖出 token"
         />
         <Kpi label="卖出 token" value={fmtTokens(totals?.tokens ?? 0)} sub="输入 + 输出" />
         <Kpi
@@ -358,26 +399,54 @@ export function Analysis() {
       <div className="grid shrink-0 border-b border-border lg:grid-cols-2">
         <div className="border-b border-border px-3 pb-1.5 pt-2 lg:border-b-0 lg:border-r">
           <div className="flex flex-wrap items-baseline justify-between gap-x-2">
-            <h2 className="text-[11px] font-medium">成交量 · 30 分钟滚动</h2>
-            <span className="num text-[10px] text-muted-foreground">
-              {last ? `成交 ${last.n} 笔 · 对手 ${last.sellers ?? "—"} 家 · 实线=我 / 虚线=对手` : "—"}
+            <h2 className="text-[11px] font-medium">
+              成交量 · 30 分钟滚动
+              <span className="ml-2 text-[10px] font-normal text-muted-foreground">平台不提供市场总量，只能看我的</span>
+            </h2>
+            <span className="num flex items-center gap-2 text-[10px] text-muted-foreground">
+              {last ? (
+                <>
+                  <span className="inline-flex items-center gap-1" title="我最近 30 分钟的成交笔数（滚动窗口，不是整段合计）">
+                    <span className="h-[2px] w-3.5 bg-primary" />
+                    30 分钟 {last.n} 笔
+                  </span>
+                  <span className="inline-flex items-center gap-1" title="右轴只展开对手家数的实际范围，刻度值就是绝对家数">
+                    <span className="w-3.5 border-t border-dashed border-muted-foreground" />
+                    对手 {last.sellers ?? "—"} 家（右轴）
+                  </span>
+                </>
+              ) : (
+                "—"
+              )}
             </span>
           </div>
           <VolumeChart rows={points} />
         </div>
         <div className="px-3 pb-1.5 pt-2">
           <div className="flex flex-wrap items-baseline justify-between gap-x-2">
-            <h2 className="text-[11px] font-medium">我的挂单价 vs 市场最低价</h2>
-            <span className="num text-[10px] text-muted-foreground">
-              {active && last
-                ? `我 ${fmtPrice(last.my ?? null, 6)}（${fmtPct(last.myPct ?? null)}）· 最低 ${fmtPrice(last.floor ?? null, 6)}（${fmtPct(last.floorPct ?? null)}）${
-                    last.gapPp == null
+            <h2 className="text-[11px] font-medium">我的挂单价 vs 市场最低价（$/Mtok）</h2>
+            <span className="num flex items-center gap-2 text-[10px] text-muted-foreground">
+              {active && last ? (
+                <>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-[2px] w-3.5 bg-primary" />
+                    我 {fmtPrice(last.my ?? null, 6)}
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-3.5 border-t border-dashed border-muted-foreground" />
+                    最低 {fmtPrice(last.floor ?? null, 6)}
+                  </span>
+                  <span>
+                    {last.gapPp == null
                       ? ""
                       : Math.abs(last.gapPp) < 0.05
-                        ? " · 两条线重合（我在最低价）"
-                        : ` · ${last.gapPp > 0 ? "便宜" : "贵"} ${Math.abs(last.gapPp).toFixed(1)}pp`
-                  }`
-                : "选一个模型看价格"}
+                        ? "重合（我在最低价）"
+                        : `${last.gapPp > 0 ? "便宜" : "贵"} ${Math.abs(last.gapPp).toFixed(1)}pp`}
+                  </span>
+                </>
+              ) : (
+                "选一个模型看价格"
+              )}
             </span>
           </div>
           <PriceChart rows={priceRows} />
@@ -387,7 +456,7 @@ export function Analysis() {
       {/* 窗口首尾对比：一句话回答「量为什么掉了」 */}
       {trend && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 border-b border-border bg-card/40 px-3 py-1 text-[10px] text-muted-foreground">
-          <span>首尾对比（{hours}h）</span>
+          <span>首尾对比（{spanHours.toFixed(1)}h）</span>
           <span className="num">
             成交 {first?.n ?? "—"} → {last?.n ?? "—"}（{deltaText(trend.n)}）
           </span>
@@ -530,7 +599,7 @@ export function Analysis() {
                       <div className="flex items-center gap-2">
                         <Badge variant={VERDICT[r.verdict].tone}>{VERDICT[r.verdict].label}</Badge>
                         <span className="truncate text-[10px] text-muted-foreground" title={VERDICT[r.verdict].why}>
-                          {VERDICT[r.verdict].why}
+                          {evidence(r)}
                         </span>
                       </div>
                     </td>
@@ -546,9 +615,55 @@ export function Analysis() {
               </tbody>
             </table>
           </div>
+          {points.length > 0 && (
+            <div className="shrink-0 border-t border-border">
+              <div className="flex items-center justify-between px-3 pt-1 text-[10px] text-muted-foreground">
+                <span>最近采样 —— 结论变化时才写一条，所以不是每分钟</span>
+                <span className="num" translate="no">{active || "全部模型合计"}</span>
+              </div>
+              <div className="px-3 pb-1">
+                <table className="w-full border-separate border-spacing-0 text-[10px]">
+                  <thead>
+                    <tr className="text-muted-foreground">
+                      <th className="py-0.5 text-left font-normal">时间</th>
+                      <th className="py-0.5 text-right font-normal">成交</th>
+                      {active && <th className="py-0.5 text-right font-normal">我的价</th>}
+                      {active && <th className="py-0.5 text-right font-normal">最低价</th>}
+                      <th className="py-0.5 text-right font-normal">对手</th>
+                      <th className="py-0.5 text-right font-normal">价差</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {points.slice(-3).reverse().map((p) => (
+                      <tr key={p.t} className="border-t border-border/50">
+                        <td className="num py-[2px] text-left">{clock(p.t)}</td>
+                        <td className="num py-[2px] text-right">{p.n}</td>
+                        {active && (
+                          <td className="num py-[2px] text-right">{fmtPrice(p.my ?? null, 6)}</td>
+                        )}
+                        {active && (
+                          <td className="num py-[2px] text-right text-muted-foreground">
+                            {fmtPrice(p.floor ?? null, 6)}
+                          </td>
+                        )}
+                        <td className="num py-[2px] text-right text-muted-foreground">{p.sellers ?? "—"}</td>
+                        <td
+                          className={cn(
+                            "num py-[2px] text-right",
+                            p.gapPp != null && p.gapPp < -0.05 && "text-down"
+                          )}
+                        >
+                          {p.gapPp == null ? "—" : `${p.gapPp > 0 ? "+" : ""}${p.gapPp.toFixed(1)}`}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
           <div className="border-t border-border px-3 py-1 text-[10px] text-muted-foreground">
-            平台只给自己的流水，<b className="text-foreground">不提供别人的成交量</b>；时间线来自决策日志（结论不变时不写新点）。
-            「需求差」= 不比主力贵却零成交，「价贵了」= 比主力贵 0.5pp 以上。
+            平台只给自己的流水，<b className="text-foreground">不提供别人的成交量</b>；所以能比的只有价格、对手家数。
           </div>
           <div className="border-t border-border xl:hidden">
             <Detail row={selected} />

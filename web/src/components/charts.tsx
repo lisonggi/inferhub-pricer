@@ -40,20 +40,24 @@ function money(v: number): string {
   return v.toFixed(4)
 }
 
-/** 时间轴：4 个刻度，跨天时带上日期。 */
+/** 时间轴：对齐到整点（跨度大就 2/3/6 小时一格），跨天时带日期。 */
 function timeLabels(t0: number, t1: number): { t: number; label: string }[] {
+  const span = Math.max(60, t1 - t0)
+  const stepHours = Math.max(1, Math.round(span / 3600 / 4))
+  const step = stepHours * 3600
+  const from = Math.ceil(t0 / step) * step
   const out = []
-  const span = t1 - t0
-  for (let i = 0; i < 4; i++) {
-    const t = t0 + (span * i) / 3
+  for (let t = from; t <= t1 + 1; t += step) {
     const d = new Date(t * 1000)
-    const hhmm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`
+    const hh = String(d.getHours()).padStart(2, "0")
     out.push({
       t,
-      label: span > 20 * 3600 ? `${d.getMonth() + 1}/${d.getDate()} ${hhmm}` : hhmm,
+      label: span > 20 * 3600
+        ? `${d.getMonth() + 1}/${d.getDate()} ${hh}:00`
+        : `${hh}:00`,
     })
   }
-  return out
+  return out.length ? out : [{ t: t0, label: "" }]
 }
 
 const PAD_L = 40
@@ -77,6 +81,15 @@ interface Frame {
   hi2: number
 }
 
+/** 成交轴上界抬到好读的整数（600 / 1200，不是 882）。 */
+function niceCeil(v: number): number {
+  if (!Number.isFinite(v) || v <= 0) return 1
+  const mag = Math.pow(10, Math.floor(Math.log10(v)))
+  const n = v / mag
+  const pick = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find((p) => p >= n - 1e-9) ?? 10
+  return pick * mag
+}
+
 function frame(rows: TimelinePoint[], width: number, height: number,
                pick: (r: TimelinePoint) => number | null | undefined,
                pick2?: (r: TimelinePoint) => number | null | undefined,
@@ -88,18 +101,30 @@ function frame(rows: TimelinePoint[], width: number, height: number,
   const values2 = (pick2 ? rows.map(pick2) : []).filter(
     (v): v is number => typeof v === "number" && Number.isFinite(v)
   )
-  const hiRaw = Math.max(1e-9, ...values)
-  const loRaw = Math.min(...values)
+  // 价格用 2%~98% 分位定域：一个离群点不该把整条线压扁（超出的点会被夹在边上）
+  const sorted = [...values].sort((a, b) => a - b)
+  const quantile = (p: number) =>
+    sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(p * (sorted.length - 1)))] : 0
+  const loRaw = zeroBase ? 0 : quantile(0.02)
+  const hiRaw = zeroBase ? Math.max(1e-9, ...values) : quantile(0.98)
   const pad = (hiRaw - loRaw) * 0.12 || Math.abs(hiRaw) * 0.08 || 1
   const lo = zeroBase ? 0 : Math.max(0, loRaw - pad)
-  const hi = hiRaw + pad
-  const hi2 = Math.max(1, ...values2) * 1.15
+  // 成交轴的顶必须是一个带标签的整数（否则读者只能从 500 往上猜）
+  const hi = zeroBase ? niceCeil(hiRaw) : hiRaw + pad
+  // 右轴（对手家数）按数据自身的范围展开：从 0 起会把 226→237 压成一条贴顶的直线
+  const lo2raw = values2.length ? Math.min(...values2) : 0
+  const hi2raw = values2.length ? Math.max(...values2) : 1
+  const pad2 = (hi2raw - lo2raw) * 0.25 || Math.abs(hi2raw) * 0.02 || 1
+  const lo2 = Math.max(0, lo2raw - pad2)
+  const hi2 = hi2raw + pad2
   const innerW = width - PAD_L - PAD_R
   const innerH = height - PAD_T - PAD_B
+  const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v))
   const x = (t: number) => PAD_L + (innerW * (t - t0)) / (t1 - t0)
-  const y = (v: number) => PAD_T + innerH * (1 - (v - lo) / (hi - lo || 1))
-  const y2 = (v: number) => PAD_T + innerH * (1 - v / (hi2 || 1))
-  return { width, height, x, y, y2, innerW, innerH, t0, t1, lo, hi, lo2: 0, hi2 }
+  const y = (v: number) => clamp(PAD_T + innerH * (1 - (v - lo) / (hi - lo || 1)), PAD_T, PAD_T + innerH)
+  const y2 = (v: number) =>
+    clamp(PAD_T + innerH * (1 - (v - lo2) / (hi2 - lo2 || 1)), PAD_T, PAD_T + innerH)
+  return { width, height, x, y, y2, innerW, innerH, t0, t1, lo, hi, lo2, hi2 }
 }
 
 function path(rows: TimelinePoint[], f: Frame,
@@ -176,7 +201,7 @@ function TimeAxis({ f }: { f: Frame }) {
 export function VolumeChart({ rows }: { rows: TimelinePoint[] }) {
   const [ref, measured] = useWidth<HTMLDivElement>()
   const width = Math.max(280, measured || 480)
-  const height = 150
+  const height = 160
   const f = frame(rows, width, height, (r) => r.n, (r) => r.sellers, true)
   if (!f) {
     return (
@@ -189,6 +214,7 @@ export function VolumeChart({ rows }: { rows: TimelinePoint[] }) {
   const area = `${line}L${f.x(rows[rows.length - 1].t).toFixed(1)},${(PAD_T + f.innerH).toFixed(1)}L${f.x(rows[0].t).toFixed(1)},${(PAD_T + f.innerH).toFixed(1)}Z`
   const sellers = path(rows, f, (r) => r.sellers, "y2")
   const ticks = [f.lo, (f.lo + f.hi) / 2, f.hi].map((v) => ({ v, label: count(v) }))
+  const rightTicks = [f.lo2, (f.lo2 + f.hi2) / 2, f.hi2]
 
   return (
     <div ref={ref} className="w-full">
@@ -197,9 +223,18 @@ export function VolumeChart({ rows }: { rows: TimelinePoint[] }) {
         <path d={area} fill="hsl(var(--primary) / 0.14)" stroke="none" />
         <path d={line} fill="none" stroke={BRASS} strokeWidth={1.6} strokeLinejoin="round" />
         <path d={sellers} fill="none" stroke={MUTED} strokeWidth={1.2} strokeDasharray="3 3" />
-        <text x={PAD_L + f.innerW} y={PAD_T + 8} textAnchor="end" fontSize={10} fill={AXIS}>
-          对手轴 0–{count(f.hi2 / 1.15)}
-        </text>
+        {rightTicks.map((v) => (
+          <text
+            key={`r${v}`}
+            x={PAD_L + f.innerW + 5}
+            y={f.y2(v) + 3}
+            fontSize={10}
+            fill={AXIS}
+            className="num"
+          >
+            {count(v)}
+          </text>
+        ))}
         {rows.map((r) => (
           <circle key={r.t} cx={f.x(r.t)} cy={f.y(r.n)} r={2.2} fill={BRASS} fillOpacity={0.9}>
             <title>{`${new Date(r.t * 1000).toLocaleTimeString("zh-CN", { hour12: false })}\n成交 ${r.n} 笔（30 分钟滚动）${r.sellers == null ? "" : ` · 对手 ${r.sellers} 家`}`}</title>
@@ -217,7 +252,7 @@ export function VolumeChart({ rows }: { rows: TimelinePoint[] }) {
 export function PriceChart({ rows }: { rows: TimelinePoint[] }) {
   const [ref, measured] = useWidth<HTMLDivElement>()
   const width = Math.max(280, measured || 480)
-  const height = 150
+  const height = 160
   const hasPrice = rows.some((r) => r.my != null || r.floor != null)
   const f = hasPrice ? frame(rows, width, height, (r) => r.my ?? r.floor ?? null) : null
   if (!f) {
@@ -230,6 +265,9 @@ export function PriceChart({ rows }: { rows: TimelinePoint[] }) {
   const mine = path(rows, f, (r) => r.my)
   const floor = path(rows, f, (r) => r.floor)
   const ticks = [f.lo, (f.lo + f.hi) / 2, f.hi].map((v) => ({ v, label: money(v) }))
+  const top = PAD_T + 1
+  /** 超出 2%~98% 分位的点会被夹在边上 —— 给它一个朝上的小三角，别让人以为价格真跳了那么多。 */
+  const clipped = rows.filter((r) => typeof r.my === "number" && r.my > f.hi + 1e-12)
 
   return (
     <div ref={ref} className="w-full">
@@ -237,6 +275,16 @@ export function PriceChart({ rows }: { rows: TimelinePoint[] }) {
         <Axis f={f} ticks={ticks} />
         <path d={floor} fill="none" stroke={MUTED} strokeWidth={1.3} strokeDasharray="4 3" />
         <path d={mine} fill="none" stroke={BRASS} strokeWidth={1.7} strokeLinejoin="round" />
+        {clipped.map((r) => (
+          <polygon
+            key={`c${r.t}`}
+            points={`${f.x(r.t)},${top - 5} ${f.x(r.t) - 3.2},${top} ${f.x(r.t) + 3.2},${top}`}
+            fill={BRASS}
+            opacity={0.8}
+          >
+            <title>{`超出坐标范围：${fmtPrice(r.my, 6)} $/Mtok（${r.myPct ?? "—"}%）`}</title>
+          </polygon>
+        ))}
         {rows.map((r) => {
           if (r.my == null && r.floor == null) return null
           const gap = r.gapPp
