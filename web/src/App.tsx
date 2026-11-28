@@ -125,10 +125,11 @@ export default function App() {
   }, [])
 
   /**
-   * 只刷"钱"：收入 / 待结 / 余额。
+   * 只刷"钱"：余额 / 收益 / 我的报价 + **重算收入速率**（按钮在状态条「收入」旁边）。
    *
-   * 一次请求（`/api/verify` -> `/me`，服务端强制不走 120 秒缓存）。平台上这几项跟成交量有关，
-   * 几秒钟就会变，所以给了它自己的按钮 —— 不用为了看一眼收入去跑一整轮市场。
+   * `/api/mine` 会把这次的余额读数交给 `income.advance()`（滑动窗口），所以点完这个
+   * 按钮，状态条上的「收入 $x/时」和「钱包」用的是**同一次读数**算出来的，不会出现
+   * "钱包动了、平均收入不动"。不跑市场、不改价。
    */
   /** 清除失效账号：删完服务端会立刻重读账号池，这里再刷一次状态就好 */
   const [poolBusy, setPoolBusy] = useState(false)
@@ -648,6 +649,8 @@ export default function App() {
         }
         onStrategy={(v) => void setStrategy(v)}
         onRefresh={() => void runCycle({ live: false, readOnly: true })}
+        onRefreshIncome={() => void refreshIncome()}
+        incomeBusy={incomeBusy}
       />
 
       {/* 没有 key / 已连接：两条细带，不占地方 */}
@@ -678,21 +681,8 @@ export default function App() {
           {(account.roles ?? []).map((r) => (
             <span key={r} className="rounded-sm border border-border px-1 text-[10px]">{r}</span>
           ))}
-          {/* 金额（收益 / 余额 / 待结）只在状态条顶部的「钱包」里显示一处；这里只留身份与动作 */}
-          <button
-            type="button"
-            onClick={() => void refreshIncome()}
-            disabled={incomeBusy}
-            className="flex items-center gap-1 rounded-sm border border-border px-1 py-[1px] text-[10px] text-muted-foreground hover:border-primary/60 hover:text-primary disabled:opacity-50"
-            title="立刻读一次余额 / 收益 / 我的报价，顺带更新收入速率（不跑市场、不改价）"
-          >
-            {incomeBusy ? (
-              <Loader2 aria-hidden="true" className="h-3 w-3 animate-spin" />
-            ) : (
-              <RefreshCw aria-hidden="true" className="h-3 w-3" />
-            )}
-            刷新收入
-          </button>
+          {/* 金额（收益 / 余额 / 待结）只在状态条的「钱包」里显示一处；
+              「刷新收入」按钮在「收入」旁边（状态条第二行）。这里只留身份与 key */}
           <span className="num ml-auto flex items-center gap-2">
             <span title="这把 key（脱敏）">{status?.keyMasked}</span>
           </span>

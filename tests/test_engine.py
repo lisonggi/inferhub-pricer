@@ -537,7 +537,9 @@ class TestIncomeRate(unittest.TestCase):
         first = self._run(self._hub(7.0), 1000.0, live=True)
         dry = self._run(self._hub(7.06), 1600.0, mark=first.income_mark, live=False)
         self.assertAlmostEqual(dry.income_second, 0.06 / 600.0, places=9)
-        self.assertAlmostEqual(dry.income_mark["usd"], 7.06, places=6)
+        # 观测真的推进了：累计值变成这次读到的，窗口起点还是上一次那个
+        self.assertAlmostEqual(dry.income_total, 7.06, places=6)
+        self.assertAlmostEqual(dry.income_mark["usd"], 7.0, places=6)
 
     def test_engine_never_touches_pricing_state(self):
         """收入观测不写 state：定价记忆（改价记录 / 手动锁 / 流水）仍由引擎/调用方各管各的。"""

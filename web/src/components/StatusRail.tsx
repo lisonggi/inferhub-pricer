@@ -28,6 +28,9 @@ interface Props {
   onAccounts: () => void
   /** 真的去市场读一遍，同时把我的挂单 / 余额 / 收入重新拉一遍（不写价） */
   onRefresh: () => void
+  /** 只读一遍余额 / 收益 / 我的报价（不跑市场、不改价）：按钮就长在「收入」旁边 */
+  onRefreshIncome?: () => void
+  incomeBusy?: boolean
   /** 当前档位（shy / steady / fast / push / clear） */
   strategy?: string
   /** 档位选项（来自 /api/schema，别在前端再抄一份词） */
@@ -152,15 +155,18 @@ function WalletBadge({ balances, mineAge }: {
 }
 
 /**
- * 收入速率：**上一次读到余额到现在**，平均多久赚多少。自动跑 / 跑一轮 / 刷新都算一次读数。
+ * 收入速率：**最近一段窗口**（后端滑动窗口，默认 5 分钟）里赚了多少 ÷ 时长。
  *
- * 口径来自平台的累计收入（`balances.publisherEarningsUsdc`）差值 ÷ 间隔秒数 ——
- * 不是固定窗口，所以"这一轮赚了多少"看得见。单位可切 秒 / 分 / 时。
+ * 口径来自平台的累计收入（`balances.publisherEarningsUsdc`）差值：窗口每来一次读数
+ * （后台 6 秒一次 / 用户点一下「刷新收入」）就重算一遍，6 秒级的抖动被摊平。
+ * 单位可切 秒 / 分 / 时；「刷新收入」按钮就在旁边 —— 同类的东西放一起。
  */
-function IncomeMeter({ perSecond, usd, span }: {
+function IncomeMeter({ perSecond, usd, span, onRefresh, busy }: {
   perSecond?: number | null
   usd?: number | null
   span?: number
+  onRefresh?: () => void
+  busy?: boolean
 }) {
   const [unit, pick] = useIncomeUnit()
   const found = INCOME_UNITS.find(([k]) => k === unit) ?? INCOME_UNITS[0]
@@ -169,11 +175,11 @@ function IncomeMeter({ perSecond, usd, span }: {
   const rate = typeof perSecond === "number" ? perSecond * factor : null
   const since = typeof span === "number" && span >= 60 ? fmtSpan(span) : null
   const title = rate === null
-    ? "还没有上一次读数：跑一轮或刷新一次之后，这里就按「上次读数到现在」一直更新"
-    : `上一次读到余额（自动跑 / 刷新）到现在：赚了 $${fmtUsd(usd ?? 0)}`
-      + (since ? `，历时 ${since}` : "")
+    ? "还没有可比的两笔读数：跑一轮或点「刷新收入」之后，这里就按最近几分钟的平均一直更新"
+    : `最近这一段（${since ?? "不到 1 分钟"}）赚了 $${fmtUsd(usd ?? 0)}`
       + ` → 平均 $${fmtRate(perSecond as number)}/秒`
       + `（= $${fmtRate((perSecond as number) * 60)}/分 · $${fmtRate((perSecond as number) * 3600)}/时）`
+      + "；后台每 6 秒读一次余额，点「刷新收入」立刻再算一遍"
 
   return (
     <span className="flex items-baseline gap-1" title={title}>
@@ -202,6 +208,22 @@ function IncomeMeter({ perSecond, usd, span }: {
           </button>
         ))}
       </span>
+      {onRefresh && (
+        <button
+          type="button"
+          onClick={onRefresh}
+          disabled={busy}
+          title="立刻读一次余额 / 收益 / 我的报价，顺带重算这个平均收入（不跑市场、不改价）"
+          className="ml-0.5 flex items-center gap-0.5 rounded-sm border border-border px-1 py-[1px] text-[10px] text-muted-foreground hover:border-primary/60 hover:text-primary disabled:opacity-50"
+        >
+          {busy ? (
+            <Loader2 aria-hidden="true" className="h-2.5 w-2.5 animate-spin" />
+          ) : (
+            <RefreshCw aria-hidden="true" className="h-2.5 w-2.5" />
+          )}
+          刷新收入
+        </button>
+      )}
     </span>
   )
 }
@@ -408,6 +430,8 @@ export function StatusRail(props: Props) {
             perSecond={status?.income?.perSecond ?? sum?.incomePerSecond}
             usd={status?.income?.usd ?? sum?.incomeUsd}
             span={status?.income?.span ?? sum?.incomeSpan}
+            onRefresh={props.onRefreshIncome}
+            busy={props.incomeBusy}
           />
           {halted > 0 && (
             <Counter

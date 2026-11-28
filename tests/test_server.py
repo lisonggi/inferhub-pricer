@@ -285,9 +285,11 @@ class TestRun(ServerTestBase):
         self.post("/api/run", {"dry": True})
         self.wait_job()
         mark = dict(self.console._income)
-        self.assertTrue(mark.get("at"), "第一次读数要留下起点")
-        self.console._income = dict(mark, at=float(mark["at"]) - 600.0,
-                                    usd=float(mark.get("usd") or 0.0) - 0.02)
+        self.assertTrue(mark.get("samples"), "第一次读数要留下起点")
+        # 把窗口起点往回拨 10 分钟、余额调低 0.02（模拟"这 10 分钟赚了 0.02"）
+        at = float(mark["samples"][0][0]) - 600.0
+        usd = float(mark["samples"][0][1]) - 0.02
+        self.console._income = dict(mark, samples=[[at, usd]])
         self.post("/api/run", {"dry": True})
         self.wait_job()
         summary = self.get("/api/snapshot")["summary"]
