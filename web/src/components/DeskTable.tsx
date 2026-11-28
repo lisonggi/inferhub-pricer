@@ -107,49 +107,40 @@ function Num({ children, strong, tone }: { children: React.ReactNode; strong?: b
   )
 }
 
-function PauseCell({ r, onResume, busy }: { r: Row; onResume: () => void; busy: boolean }) {  const now = useNow()
+/**
+ * 停售行在「我的折扣」这一格：列宽只有 92px，所以只放三行短数。
+ * 完整说明在「决策」列（后端给的 reasonText），这里不重复 —— 重复就会把一列撑爆。
+ */
+function PauseCell({ r }: { r: Row }) {
+  const now = useNow()
   const blocked = (r.pauseBlocked ?? "").trim()
   const left = r.pauseUntil ? Math.max(0, Math.round(r.pauseUntil - now / 1000)) : null
   const gained = r.pauseGainedPp
   const ready = r.pauseReady === true
   return (
-    <div className="flex items-center gap-2 text-[11px]">
-      <span className="rounded-sm border border-destructive/50 bg-destructive/[0.12] px-1 py-px text-[10px] text-destructive">
+    <div className="flex flex-col items-end gap-px whitespace-nowrap leading-tight"
+         title={blocked || r.reasonText}>
+      <span className="rounded-sm border border-destructive/50 bg-destructive/[0.12] px-1 text-[10px] text-destructive">
         停售
       </span>
-      {blocked ? (
-        // 平台永久拒绝（如"本账号套餐不提供"）：不再显示 0:00 的倒计时（那看起来像卡住了），
-        // 直接说清楚为什么不会自己回来；「立即恢复」仍保留（换套餐后可手动试）。
-        <span className="text-muted-foreground" title={blocked}>
-          套餐不提供 · 不会自动恢复
+      <span className={cn("num text-[10px]", ready ? "text-up" : "text-muted-foreground")}>
+        {blocked
+          ? "套餐不提供"
+          : gained === null
+            ? "等行情"
+            : ready
+              ? `恢复中 +${gained.toFixed(1)}`
+              : gained > 0
+                ? `+${gained.toFixed(1)}pp`
+                : gained < 0
+                  ? `−${Math.abs(gained).toFixed(1)}pp`
+                  : "没动"}
+      </span>
+      {!blocked && (
+        <span className="num text-[10px] text-muted-foreground">
+          {left === null ? "一直停" : `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`}
         </span>
-      ) : (
-        <>
-          <span className={cn("num", ready ? "text-up" : "text-muted-foreground")}>
-            {gained === null
-              ? "等行情"
-              : ready
-                ? `回升 ${gained.toFixed(1)}pp · 恢复中`
-                : gained > 0
-                  ? `回升 ${gained.toFixed(1)}pp · 还差 ${(r.pauseNeedPp ?? 0).toFixed(1)}pp`
-                  : gained < 0
-                    ? `又跌 ${Math.abs(gained).toFixed(1)}pp`
-                    : "没动"}
-          </span>
-          <span className="num text-muted-foreground">
-            {left === null ? "一直停" : `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`}
-          </span>
-        </>
       )}
-      <button
-        type="button"
-        onClick={onResume}
-        disabled={busy}
-        className="rounded-sm border border-border px-1.5 py-px text-[10px] text-muted-foreground hover:border-primary/60 hover:text-primary disabled:opacity-50"
-        title={blocked ? `${blocked}\n换套餐后点这里手动恢复` : "立刻恢复竞价（下一轮按当前市场重新定价）"}
-      >
-        立即恢复
-      </button>
     </div>
   )
 }
@@ -422,7 +413,7 @@ export function DeskTable(props: Props) {
 
       {/* 表体 */}
       <div className="min-h-0 flex-1 overflow-auto">
-        <table className="w-full border-separate border-spacing-0 text-left" aria-label="我的挂单与这一轮的决策">
+        <table className="w-full min-w-[1120px] table-fixed border-separate border-spacing-0 text-left" aria-label="我的挂单与这一轮的决策">
           <thead className="sticky top-0 z-20">
             <tr className="desk-head text-[10px] font-normal text-muted-foreground">
               <th scope="col" className="sticky left-0 z-20 w-7 desk-head px-1.5 py-1.5">
@@ -434,7 +425,7 @@ export function DeskTable(props: Props) {
                   aria-label="全选"
                 />
               </th>
-              <th scope="col" className="sticky left-7 z-20 desk-head px-2 py-1.5 font-normal">模型</th>
+              <th scope="col" className="sticky left-7 z-20 w-[240px] desk-head px-2 py-1.5 font-normal">模型</th>
               <th scope="col" className="w-[92px] px-2 py-1.5 text-right font-normal">我的折扣</th>
               <th scope="col" className="w-[116px] px-2 py-1.5 font-normal">
                 <span aria-hidden="true">价尺（贵 → 便宜）</span>
@@ -445,8 +436,8 @@ export function DeskTable(props: Props) {
               <th scope="col" className="w-[86px] px-2 py-1.5 text-right font-normal">
                 对手总数
               </th>
-              <th scope="col" className="px-2 py-1.5 font-normal">决策</th>
-              <th scope="col" className="w-[104px] px-2 py-1.5 text-right font-normal">动作</th>
+              <th scope="col" className="w-[300px] px-2 py-1.5 font-normal">决策</th>
+              <th scope="col" className="w-[116px] px-2 py-1.5 text-right font-normal">动作</th>
             </tr>
           </thead>
           <tbody>
@@ -502,9 +493,7 @@ export function DeskTable(props: Props) {
 
                   {/* 我的折扣 */}
                   <td className="px-2 py-[6px]">
-                    {isOff ? (
-                      <PauseCell r={r} busy={locked} onResume={() => void run(() => props.onSetSell([r.model], true))} />
-                    ) : (
+                    {isOff ? <PauseCell r={r} /> : (
                       <>
                         <Num strong tone={r.written ? "brass" : undefined}>
                           {fmtPct(r.myPctOff)}
@@ -551,10 +540,10 @@ export function DeskTable(props: Props) {
                   </td>
 
                   {/* 决策 */}
-                  <td className="max-w-[340px] px-2 py-[6px]">
-                    <div className="flex items-center gap-1.5">
+                  <td className="min-w-0 px-2 py-[6px]">
+                    <div className="flex min-w-0 items-center gap-1.5">
                       <KindTag kind={r.reasonKind} deltaPp={r.deltaPp} label={r.actionLabel || "不动"} />
-                      <span className="truncate text-[11px] text-muted-foreground" title={`${r.reasonText}\n${r.note || ""}`}>
+                      <span className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground" title={`${r.reasonText}\n${r.note || ""}`}>
                         {r.reasonText}
                       </span>
                     </div>
@@ -562,21 +551,39 @@ export function DeskTable(props: Props) {
 
                   {/* 动作 */}
                   <td className="px-2 py-[6px]" onClick={(e) => e.stopPropagation()}>
-                    <div className="flex items-center justify-end gap-1">
-                      {r.deltaPp !== null && r.deltaPp !== 0 && (
-                        <span className={cn("num text-[10px]", r.deltaPp > 0 ? "text-up" : "text-down")}>
-                          {r.deltaPp > 0 ? "−" : "+"}
-                          {Math.abs(r.deltaPp).toFixed(1)}pp
-                        </span>
+                    <div className="flex items-center justify-end gap-1 whitespace-nowrap">
+                      {isOff ? (
+                        <button
+                          type="button"
+                          onClick={() => void run(() => props.onSetSell([r.model], true))}
+                          disabled={locked}
+                          className="rounded-sm border border-border px-1.5 py-px text-[10px] text-muted-foreground hover:border-primary/60 hover:text-primary disabled:opacity-50"
+                          title={
+                            (r.pauseBlocked ?? "").trim()
+                              ? `${r.pauseBlocked}\n换套餐后点这里手动恢复`
+                              : "立刻恢复竞价（按当前市场重新定价）"
+                          }
+                        >
+                          恢复
+                        </button>
+                      ) : (
+                        <>
+                          {r.deltaPp !== null && r.deltaPp !== 0 && (
+                            <span className={cn("num text-[10px]", r.deltaPp > 0 ? "text-up" : "text-down")}>
+                              {r.deltaPp > 0 ? "−" : "+"}
+                              {Math.abs(r.deltaPp).toFixed(1)}pp
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => props.onOpenPrice(r)}
+                            className="rounded-sm border border-border px-1.5 py-px text-[10px] text-muted-foreground hover:border-primary/60 hover:text-primary"
+                            title="手动改这个模型的折扣，或设它的最高折扣"
+                          >
+                            手动改价
+                          </button>
+                        </>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => props.onOpenPrice(r)}
-                        className="rounded-sm border border-border px-1.5 py-px text-[10px] text-muted-foreground hover:border-primary/60 hover:text-primary"
-                        title="手动改这个模型的折扣，或设它的最高折扣"
-                      >
-                        手动改价
-                      </button>
                     </div>
                   </td>
                 </tr>
