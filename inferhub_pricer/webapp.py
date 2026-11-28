@@ -36,6 +36,7 @@ from typing import Optional
 from .__about__ import __version__ as VERSION
 from .api import PUBLIC_CATALOG_URL, ApiError, Hub, get_public_json, is_not_served
 from . import income as income_mod
+from . import analysis as analysis_mod
 from . import bounds as bounds_mod
 from . import control, ladder, market as market_mod, rowview, sensing
 from .store import MANUAL_LOCK_SECONDS, ManualRecord, ModelRecord, Store
@@ -371,6 +372,8 @@ class Console:
         self._wake = threading.Event()
         self._last_attempt = 0.0
         self._fail_streak = 0
+        # 分析数据：平台 /publisher/analytics（服务端缓存 ~2 分钟），本地再缓存 60 秒
+        self._analytics: dict = {"ts": 0.0, "data": {}, "pool": {}, "error": ""}
         self.session = None                  # 实时定价（realtime_repricing 打开时才有）
         threading.Thread(target=self._auto_loop, name="auto-pricer", daemon=True).start()
         threading.Thread(target=self._pause_loop, name="pause-watcher", daemon=True).start()
@@ -1161,6 +1164,51 @@ class Console:
             self.bump()
         return snap
 
+    def analytics(self, window: str = "24h", force: bool = False) -> dict:
+        """分析面板：平台按模型给的四窗口数据 + 当前挂单位置 + 在架账号与额度。
+
+        平台服务端缓存 ~2 分钟，这里再缓存 60 秒 —— 面板切窗口/切模型都不该打接口。
+        `force=True`（用户点刷新）跳过本地缓存。
+        读失败时保留上一份（面板继续显示旧数据，比整块空着有用），并在 error 里说明。
+        """
+        window = window if window in analysis_mod.WINDOWS else "24h"
+        now = time.time()
+        fresh = now - float(self._analytics.get("ts") or 0.0) <= 60.0
+        error = str(self._analytics.get("error") or "")
+        if force or not fresh or not self._analytics.get("data"):
+            hub = self.get_hub()
+            read = getattr(hub, "analytics", None)
+            try:
+                if not callable(read):
+                    raise RuntimeError("当前数据源不支持 /publisher/analytics")
+                data = read() or {}
+                pool = {}
+                try:
+                    pool = hub.pool() or {}
+                except Exception as e:        # noqa: BLE001
+                    self.log.warn(f"读账号池失败（面板沿用上一份）: {type(e).__name__}: {e}")
+                self._analytics = {"ts": now, "data": data,
+                                   "pool": pool or (self._analytics.get("pool") or {}),
+                                   "error": ""}
+                error = ""
+            except Exception as e:            # noqa: BLE001
+                error = f"{type(e).__name__}: {e}"
+                self.log.warn(f"读分析数据失败（面板保留上一份）: {error}")
+        payload = self._analytics.get("data") or {}
+        live = {str(r.get("model")): r
+                for r in ((self.last or {}).get("rows") or []) if r.get("model")}
+        # 在售/额度：优先用面板自己读到的那一份，没有再退回界面上已缓存的那份
+        pool = self._analytics.get("pool") or {}
+        if not pool.get("upstreams"):
+            pool = self.mine.get("pool") or {}
+        capacity = {str(u.get("upstreamSlug")): {"onsale": u.get("routable"),
+                                                 "quota": u.get("avgRemainingPct")}
+                    for u in (pool.get("upstreams") or [])}
+        rows = analysis_mod.models(payload, window, live, capacity)
+        return {"ok": True, "ts": now, "window": window, "error": error,
+                "totals": analysis_mod.summary(payload, window, rows),
+                "daily": analysis_mod.daily(payload), "models": rows}
+
     def refresh_accounts(self, force: bool = False, summary: dict | None = None) -> dict:
         """读一次账号池并聚合：账号数 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分。
 
@@ -1602,6 +1650,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(CONSOLE.snapshot_payload())
             if path == "/api/mine":
                 return self._json(CONSOLE.refresh_mine())         # GET = 立刻刷一次
+            if path == "/api/analysis":
+                return self._json(CONSOLE.analytics((q.get("window") or ["24h"])[0],
+                                                     force=(q.get("force") or [""])[0] in ("1", "true")))
             if path == "/api/accounts":
                 return self._json(CONSOLE.accounts((q.get("slug") or [""])[0]))
             if path == "/api/logs":

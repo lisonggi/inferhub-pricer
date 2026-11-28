@@ -24,6 +24,7 @@ import { Toaster } from "@/components/ui/sonner"
 import { api, withToken } from "@/lib/api"
 import { applyTheme, getTheme, watchSystemTheme, type Theme } from "@/lib/theme"
 import { cn, fmtUsd, timeAgo } from "@/lib/utils"
+import { Analysis } from "@/pages/Analysis"
 import type {
   AccountInfo, Config, LogLine, MarketSnapshot, Row, Schema, Snapshot, Status,
 } from "@/types"
@@ -725,6 +726,7 @@ export default function App() {
           {view === "book" && (
             <MarketBook market={market} loading={marketLoading} onRefresh={(f) => void loadMarket(f)} />
           )}
+          {view === "analysis" && <Analysis />}
           {view === "settings" && (
             <SettingsPanel
               cfg={cfg}
@@ -740,7 +742,8 @@ export default function App() {
               onSetKey={(k) => void saveCfg({ api_key: k } as Partial<Config>)}
             />
           )}
-          <LogStream logs={logs} onClear={() => setLogs([])} />
+          {/* 分析页不是操作台：日志（定价决策流水）放在这里只会挤掉图表和表格 */}
+          {view !== "analysis" && <LogStream logs={logs} onClear={() => setLogs([])} />}
         </main>
 
         {view === "desk" && (

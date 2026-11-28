@@ -14,7 +14,7 @@ import { useNow } from "@/lib/use-now"
 import { resolveTheme, type Theme } from "@/lib/theme"
 import type { Snapshot, Status } from "@/types"
 
-export type View = "desk" | "book" | "settings"
+export type View = "desk" | "book" | "analysis" | "settings"
 
 interface Props {
   status: Status | null
@@ -404,6 +404,7 @@ export function StatusRail(props: Props) {
               [
                 ["desk", "挂单与决策"],
                 ["book", "全市场"],
+                ["analysis", "分析"],
                 ["settings", "参数"],
               ] as const
             ).map(([key, label]) => (

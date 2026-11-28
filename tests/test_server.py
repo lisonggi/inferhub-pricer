@@ -988,6 +988,108 @@ class TestMine(ServerTestBase):
         self.assertIn("income", out)
 
 
+class TestAnalysis(ServerTestBase):
+    """分析面板：平台按模型给的四窗口数据 + 当前挂单位置 + 在架账号与额度。"""
+
+    PAYLOAD = {
+        "totals": {"usage": {"24h": 12.5, "7d": 80.0, "30d": 300.0, "all": 400.0},
+                   "reqs": {"24h": 1200, "7d": 8000, "30d": 30000, "all": 40000}},
+        "daily": [{"d": "2026-11-27", "amt": 88.5}, {"d": "2026-11-28", "amt": 179.0}],
+        "upstreams": [
+            {"slug": "cbcn", "prefix": "cbcn", "models": [
+                {"key": "m1", "label": "M1",
+                 "earnings": {"24h": 10.0, "7d": 70.0},
+                 "reqs": {"24h": 100, "7d": 700},
+                 "inputTokens": {"24h": 1_000_000, "7d": 7_000_000},
+                 "outputTokens": {"24h": 1_000_000, "7d": 7_000_000}},
+                {"key": "m2", "label": "M2",
+                 "earnings": {"24h": 0, "7d": 0}, "reqs": {"24h": 0, "7d": 0},
+                 "inputTokens": {"24h": 0, "7d": 0}, "outputTokens": {"24h": 0, "7d": 0}},
+            ]},
+            {"slug": "ocg", "prefix": "ocg", "models": [
+                {"key": "m3", "earnings": {"24h": 0}, "reqs": {"24h": 0},
+                 "inputTokens": {"24h": 0}, "outputTokens": {"24h": 0}},
+            ]},
+        ],
+    }
+
+    def setUp(self):
+        c = self.console
+        c._analytics = {"ts": 0.0, "data": {}, "error": ""}
+        c.last = {"ts": 1.0, "rows": [
+            {"model": "cbcn/m1", "myPctOff": 82.0, "refPctOff": 82.0,
+             "floorPctOff": 82.0, "sellers": 178},
+            {"model": "cbcn/m2", "myPctOff": 83.0, "refPctOff": 82.0,
+             "floorPctOff": 82.0, "sellers": 178},
+            {"model": "ocg/m3", "myPctOff": 90.0, "refPctOff": 90.0,
+             "floorPctOff": 90.0, "sellers": 1},
+        ]}
+        c.mine = {"ts": 1.0, "asks": {}, "error": "", "pool": {"upstreams": [
+            {"upstreamSlug": "cbcn", "total": 35, "routable": 35, "avgRemainingPct": 70.0},
+            {"upstreamSlug": "ocg", "total": 1, "routable": 0, "avgRemainingPct": 0.0},
+        ]}}
+
+    def _hub(self, **kwargs):
+        return FakeHub(market={}, cards=[], pool={}, asks={},
+                       analytics=copy.deepcopy(self.PAYLOAD), **kwargs)
+
+    def test_reports_my_numbers_and_the_verdict(self):
+        hub = self._hub()
+        with mock.patch.object(self.console, "get_hub", return_value=hub):
+            out = self.get("/api/analysis")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["window"], "24h")
+        self.assertEqual(out["totals"]["earnings"], 12.5)
+        self.assertEqual(out["totals"]["reqs"], 1200)
+        self.assertEqual(out["totals"]["tokens"], 2_000_000)
+        self.assertEqual(out["totals"]["unitPrice"], 6.25)      # 12.5 / 2M tok
+        rows = {r["model"]: r for r in out["models"]}
+        self.assertEqual(rows["cbcn/m1"]["verdict"], "selling")
+        self.assertEqual(rows["cbcn/m2"]["verdict"], "no_demand")
+        self.assertEqual(rows["ocg/m3"]["verdict"], "not_listed")
+        self.assertEqual(rows["cbcn/m1"]["sellers"], 178)
+        self.assertEqual(len(out["daily"]), 2)
+
+    def test_window_switch_changes_numbers_not_rules(self):
+        hub = self._hub()
+        with mock.patch.object(self.console, "get_hub", return_value=hub):
+            out = self.get("/api/analysis?window=7d")
+        self.assertEqual(out["window"], "7d")
+        self.assertEqual(out["totals"]["reqs"], 8000)
+        m1 = next(r for r in out["models"] if r["model"] == "cbcn/m1")
+        self.assertEqual((m1["reqs"], m1["earnings"], m1["tokens"]),
+                         (700, 70.0, 14_000_000))
+
+    def test_unknown_window_falls_back_to_24h(self):
+        hub = self._hub()
+        with mock.patch.object(self.console, "get_hub", return_value=hub):
+            out = self.get("/api/analysis?window=99x")
+        self.assertEqual(out["window"], "24h")
+
+    def test_cached_for_a_minute(self):
+        """切窗口/切模型不该反复打接口（平台自己也缓存了 2 分钟）。"""
+        hub = self._hub()
+        with mock.patch.object(self.console, "get_hub", return_value=hub):
+            self.get("/api/analysis")
+            calls = hub.calls
+            self.get("/api/analysis?window=30d")
+        self.assertEqual(hub.calls, calls)
+
+    def test_broken_source_keeps_the_previous_payload(self):
+        hub = self._hub()
+        with mock.patch.object(self.console, "get_hub", return_value=hub):
+            first = self.get("/api/analysis")
+        self.assertEqual(first["error"], "")
+        self.console._analytics["ts"] -= 120.0        # 缓存过期，下次一定去读
+        bad = FakeHub(market={}, cards=[], pool={}, asks={})
+        bad.analytics = mock.Mock(side_effect=RuntimeError("boom"))
+        with mock.patch.object(self.console, "get_hub", return_value=bad):
+            second = self.get("/api/analysis")
+        self.assertIn("boom", second["error"])
+        self.assertEqual(len(second["models"]), len(first["models"]))
+        self.assertEqual(second["totals"]["earnings"], first["totals"]["earnings"])
+
+
 class TestPublicMarket(ServerTestBase):
     def setUp(self):
         self.catalog = copy.deepcopy(CATALOG_JSON)

@@ -192,6 +192,55 @@ class DemoHub:
         rows.sort(key=lambda r: r["created_at"], reverse=True)
         return {"rows": rows, "page": 1, "pageSize": page_size, "hasMore": False}
 
+    def analytics(self, time_zone=None):  # noqa: ARG002
+        """假的分析数据：演示模式（--demo）也能看到面板长什么样。
+
+        形状与 `/publisher/analytics` 一致：upstreams[].models[] 带四个窗口的
+        reqs / tokens / earnings，另加 30 天日收入。**合计与逐模型严格对得上**
+        （真实数据也是这样：模型值是 upstream 值的精确分解）。
+        """
+        self.calls += 1
+        from datetime import datetime, timedelta, timezone
+        windows = ("24h", "7d", "30d", "all")
+        scale = {"24h": 1, "7d": 6, "30d": 24, "all": 30}
+        unit = 1.2                                  # 演示用的实际单价（$/Mtok）
+        groups: Dict[str, List[dict]] = {}
+        earn_sum = {w: 0.0 for w in windows}
+        reqs_sum = {w: 0 for w in windows}
+        for i, m in enumerate(DEMO_MODELS):
+            base = 0 if i % 3 == 2 else 40 * (i + 1)
+            tin, tout = base * 900, base * 120
+            row = {"key": m["upid"], "label": m["upid"], "reqs": {},
+                   "inputTokens": {}, "outputTokens": {},
+                   "cachedTokens": {w: 0 for w in windows}, "earnings": {}}
+            for w, n in scale.items():
+                row["reqs"][w] = base * n
+                row["inputTokens"][w] = tin * n
+                row["outputTokens"][w] = tout * n
+                row["earnings"][w] = round((tin + tout) * n * unit / 1e6, 6)
+                earn_sum[w] += row["earnings"][w]
+                reqs_sum[w] += row["reqs"][w]
+            groups.setdefault(m["slug"], []).append(row)
+
+        now = datetime.now(timezone.utc)
+        weights = [1 + 0.6 * ((k * 7) % 11 - 5) / 5 for k in range(30)]
+        total_w = sum(weights)
+        daily = [{"d": (now - timedelta(days=29 - k)).strftime("%Y-%m-%d"),
+                  "amt": round(earn_sum["30d"] * weights[k] / total_w, 6)}
+                 for k in range(30)]
+        return {
+            "upstreams": [
+                {"slug": slug, "prefix": slug, "label": slug.upper(), "models": rows,
+                 "earnings": {w: round(sum(r["earnings"][w] for r in rows), 6)
+                              for w in windows},
+                 "reqs": {w: sum(r["reqs"][w] for r in rows) for w in windows}}
+                for slug, rows in groups.items()
+            ],
+            "totals": {"usage": {w: round(earn_sum[w], 6) for w in windows},
+                       "reqs": reqs_sum},
+            "daily": daily,
+        }
+
     def pricing_config(self) -> dict:
         return {"maxAskPctOfOfficial": 0.5, "platformFeePct": 20.0}
 

@@ -42,9 +42,10 @@ class FakeHub:
     """Hub 替身：读取返回内存数据，写入记到 writes。source 不为空时每次都从 source 取快照。"""
 
     def __init__(self, market=None, cards=None, pool=None, asks=None, source=None,
-                 ledger=None, accounts=None, provider_asks=None):
+                 ledger=None, accounts=None, provider_asks=None, analytics=None):
         self.calls = 0
         self.market_data = market if market is not None else {}
+        self.analytics_data = analytics if analytics is not None else {}
         self.cards_data = cards if cards is not None else []
         self.pool_data = pool if pool is not None else {"upstreams": []}
         self.asks_data = asks if asks is not None else {}
@@ -126,6 +127,11 @@ class FakeHub:
         rows = self.ledger_rows[start:start + size]
         return {"rows": copy.deepcopy(rows), "page": int(page), "pageSize": size,
                 "hasMore": len(self.ledger_rows) > start + len(rows)}
+
+    def analytics(self, time_zone=None):  # noqa: ARG002
+        """我的分析数据（/publisher/analytics）。测试里直接喂一份 payload。"""
+        self.calls += 1
+        return copy.deepcopy(self.analytics_data)
 
     # -- 账号管理（测试用：真的在内存里增删改）--------------------------------
     def providers_all(self):

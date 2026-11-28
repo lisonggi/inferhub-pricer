@@ -366,3 +366,78 @@ export interface Job {
   error: string | null
   result?: Summary
 }
+
+/** 分析面板：窗口 + 每个模型的实际销量/收入/单价 + 现在的位置。 */
+export type AnalysisWindow = "24h" | "7d" | "30d" | "all"
+
+export type AnalysisVerdict =
+  | "selling"
+  | "no_demand"
+  | "too_expensive"
+  | "borderline"
+  | "not_listed"
+  | "paused"
+  | "unknown"
+
+export interface AnalysisModelRow {
+  model: string
+  upstream: string
+  label: string
+  /** 这个窗口里的成交笔数 */
+  reqs: number | null
+  /** 收入（USDC） */
+  earnings: number
+  tokensIn: number
+  tokensOut: number
+  tokens: number
+  /** 实际卖出单价（$/Mtok）= 收入 / token；没有 token 就是 null */
+  unitPrice: number | null
+  myPct: number | null
+  refPct: number | null
+  floorPct: number | null
+  /** 我的折扣 - 主力价（pp）：> 0 = 我比主力便宜 */
+  gapPp: number | null
+  /** 对手家数（已扣掉我自己） */
+  sellers: number | null
+  /** 这个上游在售的账号数（平台口径） */
+  onsale: number | null
+  /** 在售账号的平均剩余额度 % */
+  quota: number | null
+  /** 现在在不在撮合簿里（false = 没挂单） */
+  inPool: boolean
+  /** 我自己停售了这个模型 */
+  paused: boolean
+  verdict: AnalysisVerdict
+}
+
+export interface AnalysisTotals {
+  window: AnalysisWindow
+  earnings: number
+  reqs: number
+  tokens: number
+  unitPrice: number | null
+  models: number
+  selling: number
+  idle: number
+  expensive: number
+  notListed: number
+  paused: number
+}
+
+export interface AnalysisDaily {
+  /** 2026-11-28 */
+  d: string
+  amount: number
+}
+
+export interface Analysis {
+  ok: boolean
+  ts: number
+  window: AnalysisWindow
+  /** 读分析数据失败时的说明（面板仍然显示上一份，不会空掉） */
+  error: string
+  totals: AnalysisTotals
+  daily: AnalysisDaily[]
+  models: AnalysisModelRow[]
+}
+

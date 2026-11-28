@@ -238,6 +238,18 @@ class Hub:
         return self.request("GET",
                             f"/publisher/earnings/ledger?page={page}&pageSize={page_size}") or {}
 
+    def analytics(self, time_zone: Optional[str] = None) -> dict:
+        """我的分析数据：/publisher/analytics（平台服务端缓存 ~2 分钟）。
+
+        每个 upstream 下每个模型 × 四个窗口（24h/7d/30d/all）：
+        reqs（成交笔数）、inputTokens/outputTokens/cachedTokens、earnings（USDC），
+        外加最近 30 天的日收入。**这里没有"别人卖了多少"** —— 平台只给自己的流水。
+        """
+        path = "/publisher/analytics"
+        if time_zone:
+            path += "?timeZone=" + str(time_zone)
+        return self.request("GET", path) or {}
+
     def set_model_enabled(self, slug: str, model_uuid: str, enabled: bool) -> bool:
         """在一条 upstream 上开/关一个模型（= 停售 / 恢复）。
 
