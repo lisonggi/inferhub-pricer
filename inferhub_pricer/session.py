@@ -1,0 +1,277 @@
+# -*- coding: utf-8 -*-
+"""实时定价：没有"轮"，一拍一拍地跑。
+
+一拍做的事：
+
+    /catalog 一读（3~4 秒一次，平台撮合簿就是这个节拍）
+    /publisher/pool + 各 upstream 的 asks（每 N 拍一次）
+    成交流水（30 秒一次 —— 它既是统计量来源，也是"成交"这个触发源）
+    ↓
+    对每个模型重算一次（同一份 Pricing.evaluate，与整轮完全一致）
+    ↓
+    有目标变化的才进写队列；写队列合并、并发、串行记账
+
+为什么每拍全量重算而不是只算"变了的"：51 个模型的 decide 是纯计算（<15ms），
+而漏判一次变化 = 该改没改。用复杂度换这点 CPU 不划算。
+"""
+from __future__ import annotations
+
+import threading
+import time
+from typing import Callable, Dict, List, Optional
+
+from . import feed
+from .feed import Snapshot
+from .log import Log
+from .pricing import (DECISION_FRESH_SECONDS, Context, Policy, Pricing, Tick,
+                      card_index)
+from .store import Store
+from .writer import WriteQueue
+
+CATALOG_POLL = 3.0          # 撮合簿节拍（平台 35 秒才变一次，3 秒足够）
+MINE_EVERY = 2              # 每 N 拍刷一次余额 + 我的报价（~7 秒）
+MARKET_EVERY = 10           # /market 只用于展示"最近成交价"，30 秒一次足够
+LEDGER_EVERY = 30.0         # 成交流水：统计量 + "成交"触发源
+PRUNE_EVERY = 300.0         # 过期记录清理
+RECHECK_EVERY = 600.0       # 账号重探的检查间隔（真正是否重探由 recheck_minutes 决定）
+
+# 实时模式的策略：写去重 30 秒（平台要约 30 秒才路由进撮合簿）、
+# 统计量只在新成交时更新、日志只记变化、同类告警 10 分钟一条。
+REALTIME = Policy(settle_seconds=30.0, dedupe_writes=True, estimate_always=False,
+                  log_unchanged=False, notify_dedupe_seconds=600.0)
+
+
+class PricingSession:
+    """一拍一拍地定价。线程安全：`tick()` 由单个线程串行调用。"""
+
+    def __init__(self, hub, cfg: dict, state: dict, log: Optional[Log] = None,
+                 on_rows: Optional[Callable[[List[dict]], None]] = None,
+                 clock: Callable[[], float] = time.time, lock=None):
+        self.hub = hub
+        self.cfg = cfg
+        self.state = state
+        self.log = log or Log(None, verbose=False)
+        self.on_rows = on_rows
+        self.clock = clock
+        self.lock = lock                  # 与「手动跑一轮」互斥：同一份 state 只有一个写者
+        self.pricing = Pricing(hub, cfg, state, self.log)
+        self.writes = WriteQueue(hub, cfg, self.log)
+        self.policy = REALTIME
+
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._asks: Dict[str, dict] = {}
+        self._cards: list = []
+        self._sales: dict = {}
+        self._pool: dict = {}
+        self._market: dict = {}
+        self._cards_at = 0.0
+        self._asks_at = 0.0
+        self._sales_at = 0.0
+        self._market_at = 0.0
+        self._tick = Tick()
+        self._last_prune = 0.0
+        self._last_recheck = 0.0
+        self._n = 0
+        self.on_save: Optional[Callable[[], None]] = None
+        self.on_mine: Optional[Callable[[dict, dict], None]] = None
+        self.stats = {"ticks": 0, "evaluated": 0, "writes": 0, "errors": 0,
+                      "lastTickAt": None, "lastTickMs": None, "latencyMs": None}
+
+    # -- 生命周期 ----------------------------------------------------------
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, name="pricing-session",
+                                        daemon=True)
+        self._thread.start()
+
+    def stop(self, timeout: float = 5.0) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=timeout)
+            self._thread = None
+
+    @property
+    def running(self) -> bool:
+        return bool(self._thread and self._thread.is_alive())
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            t0 = self.clock()
+            try:
+                if self.lock is not None:
+                    with self.lock:
+                        self.tick()
+                else:
+                    self.tick()
+                self.stats["errors"] = 0
+            except Exception as e:            # noqa: BLE001
+                self.stats["errors"] += 1
+                self.log.warn(f"实时定价这一拍失败（继续）：{type(e).__name__}: {e}")
+            self.stats["lastTickMs"] = round((self.clock() - t0) * 1000.0, 1)
+            self._stop.wait(CATALOG_POLL)
+
+    # -- 一拍 --------------------------------------------------------------
+    def tick(self) -> dict:
+        self._n += 1
+        workers = max(1, int(getattr(self.hub, "read_workers", 1) or 1))
+        self._read_catalog(workers)
+        self._read_mine(workers)
+        self._read_market(workers)
+        self._read_ledger(workers)
+        if not self._cards:
+            return {"ok": False, "reason": "no_catalog"}
+
+        now = self._cards_at or self.clock()
+        if self.clock() - self._asks_at > DECISION_FRESH_SECONDS:
+            # 我的报价超过一分钟没读到：这时候算出来的"我的价"是假的。
+            self.log.warn("我的报价超过 60 秒没刷新到，这一拍不决策")
+            return {"ok": False, "reason": "stale_asks"}
+
+        store = Store(self.state)
+        ups = feed.upstreams(self._cards, self._pool, self.cfg)
+        by_uuid, by_upid = card_index(self._cards)
+        tick = Tick(seen=self._tick.seen, changed_at=self._tick.changed_at,
+                    notified=self._tick.notified, seq=self._tick.seq)
+        cooldown = float(self.cfg.get("cooldown_seconds_per_model") or 0)
+
+        rows: List[dict] = []
+        for slug in sorted(ups):
+            meta = ups[slug]
+            tab = self._asks.get(slug)
+            if not meta.get("prefix") or tab is None:
+                continue
+            ctx = Context(slug=slug, prefix=meta["prefix"], by_uuid=by_uuid,
+                          by_upid=by_upid, market=self._market, my_live=meta.get("my_live"),
+                          my_total=meta.get("my_total"), store=store, sales=self._sales,
+                          cooldown=cooldown, live=self._live(), now=now,
+                          tick=tick, policy=self.policy)
+            for row in (tab.get("asks") or []):
+                result = self.pricing.evaluate(row, ctx)
+                if result is not None:
+                    rows.append(result.row())
+
+        ledger_fresh = self.clock() - self._sales_at < 1.0
+        written = self.writes.apply(tick.pending, store)
+        verify = self.writes.verify(written, store)
+        end = self.clock()
+        self._tick = tick
+        n_written = len({u for m in written.values() for u in m})
+        self.stats.update(ticks=self.stats["ticks"] + 1, evaluated=tick.examined,
+                          writes=n_written, lastTickAt=end,
+                          latencyMs=self._latency(tick, end))
+        if written or ledger_fresh:
+            self._save()
+        self._housekeeping(store)
+        if self.on_rows is not None and rows:
+            self.on_rows(rows)
+        return {"ok": True, "rows": len(rows), "written": written, "verify": verify,
+                "latency_ms": self.stats["latencyMs"]}
+
+    # -- 读 ----------------------------------------------------------------
+    def _read_catalog(self, workers: int) -> None:
+        try:
+            cards = self.hub.catalog()
+        except Exception as e:                # noqa: BLE001
+            self.log.warn(f"读撮合簿失败（沿用上一拍）: {type(e).__name__}: {e}")
+            return
+        if cards:
+            self._cards = cards
+            self._cards_at = self.clock()
+
+    def _read_mine(self, workers: int) -> None:
+        if self._n % MINE_EVERY != 1 and self._asks:
+            return
+        try:
+            self._pool = self.hub.pool() or {}
+        except Exception as e:                # noqa: BLE001
+            self.log.warn(f"读账号池失败（沿用上一份）: {type(e).__name__}: {e}")
+        ups = feed.upstreams(self._cards, self._pool, self.cfg)
+        slugs = [s for s, m in ups.items() if m.get("prefix")]
+        if not slugs:
+            return
+        tabs = feed.read_asks(self.hub, slugs, workers)
+        for slug, tab in tabs.items():
+            self._asks[slug] = tab
+        if tabs:
+            self._asks_at = self.clock()
+            if self.on_mine is not None:
+                self.on_mine(self._pool, tabs)
+
+    def _read_market(self, workers: int) -> None:
+        if self._market and self._n % MARKET_EVERY != 1:
+            return
+        try:
+            self._market = self.hub.market() or {}
+            self._market_at = self.clock()
+        except Exception as e:                # noqa: BLE001
+            self.log.warn(f"读行情快照失败（只影响展示）: {type(e).__name__}: {e}")
+
+    def _read_ledger(self, workers: int) -> None:
+        if self._n == 1 or self.clock() - self._sales_at >= LEDGER_EVERY:
+            try:
+                self._sales = feed.read_sales(self.hub, self.state, self.log)
+            except Exception as e:            # noqa: BLE001
+                self.log.warn(f"读成交流水失败（沿用上一份）: {type(e).__name__}: {e}")
+            self._sales_at = self.clock()
+
+    # -- 杂务 --------------------------------------------------------------
+    def _housekeeping(self, store: Store) -> None:
+        now = self.clock()
+        if now - self._last_prune >= PRUNE_EVERY:
+            self._last_prune = now
+            dropped = store.prune(now)
+            if dropped:
+                self.log.info(f"清掉 {dropped} 条过期的跨轮记录（过期手动锁 / 老版本残留）")
+                self._save()
+        if now - self._last_recheck >= RECHECK_EVERY and self._live():
+            self._last_recheck = now
+            self._recheck(store)
+
+    def _recheck(self, store: Store) -> None:
+        """账号 token/额度更新后平台不会自己重探；不重探的话新额度永远不生效。"""
+        minutes = float(self.cfg.get("recheck_minutes") or 0)
+        if minutes <= 0:
+            return
+        last = store.recheck_last()
+        if last is not None and not last.due(self.clock(), minutes):
+            return
+        from .engine import Engine
+        Engine(self.hub, self.cfg, self.state, self.log).recheck_accounts()
+
+    def _save(self) -> None:
+        save = getattr(self, "on_save", None)
+        if callable(save):
+            try:
+                save()
+            except Exception as e:            # noqa: BLE001
+                self.log.warn(f"保存状态失败: {e}")
+
+    def _live(self) -> bool:
+        return not bool(self.cfg.get("dry_run", True))
+
+    # -- 观测 --------------------------------------------------------------
+    def _latency(self, tick: Tick, end: float) -> Optional[float]:
+        """决策输入变化 -> 这一拍写完的毫秒数（AC1）。"""
+        if not tick.pending:
+            return None
+        vals = [max(0.0, end - tick.changed_at.get(i.model_key, end)) * 1000.0
+                for i in tick.pending]
+        return round(max(vals), 1)
+
+    def snapshot(self) -> dict:
+        return {"running": self.running,
+                "policy": {"settleSeconds": REALTIME.settle_seconds,
+                           "estimateOnSaleOnly": not REALTIME.estimate_always,
+                           "logOnChangeOnly": not REALTIME.log_unchanged},
+                "stats": dict(self.stats),
+                "catalogAt": self._cards_at or None,
+                "mineAt": self._asks_at or None,
+                "ages": {"catalog": round(self.clock() - self._cards_at, 1)
+                         if self._cards_at else None,
+                         "asks": round(self.clock() - self._asks_at, 1)
+                         if self._asks_at else None,
+                         "sales": round(self.clock() - self._sales_at, 1)
+                         if self._sales_at else None}}

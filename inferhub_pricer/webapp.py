@@ -371,9 +371,87 @@ class Console:
         self._wake = threading.Event()
         self._last_attempt = 0.0
         self._fail_streak = 0
+        self.session = None                  # 实时定价（realtime_repricing 打开时才有）
         threading.Thread(target=self._auto_loop, name="auto-pricer", daemon=True).start()
         threading.Thread(target=self._pause_loop, name="pause-watcher", daemon=True).start()
         threading.Thread(target=self._desk_loop, name="desk-tick", daemon=True).start()
+        threading.Thread(target=self._session_loop, name="pricing-session", daemon=True).start()
+
+    # ---------- 实时定价：一个开关，两条路 ----------
+    def _realtime(self) -> bool:
+        return (bool(self.cfg.get("realtime_repricing"))
+                and bool(self.cfg.get("api_key")) and not self.demo)
+
+    def _make_session(self):
+        from .session import PricingSession
+        session = PricingSession(self.get_hub(), self.cfg, self.state, self.log,
+                                 on_rows=self._apply_session_rows, lock=self.lock)
+        session.on_save = self.save_state
+        session.on_mine = self._apply_session_mine
+        return session
+
+    def _apply_session_mine(self, pool: dict, tabs: dict) -> None:
+        """实时模式下"我的数据"由 session 读到，这里只负责摆到界面用的形状上。
+
+        不进 `self.lock`：调用点已经持有它（session 用它和「跑一轮」互斥）。
+        """
+        now = time.time()
+        asks, ask_rows = {}, {}
+        for slug, tab in (tabs or {}).items():
+            rows = [r for r in (tab.get("asks") or [])
+                    if isinstance(r, dict) and r.get("upstreamCatalogModelId")]
+            ask_rows[slug] = {r["upstreamCatalogModelId"]: r for r in rows}
+            asks[slug] = {r["upstreamCatalogModelId"]: r.get("pctOff") for r in rows}
+        raw_total = (pool.get("balances") or {}).get("publisherEarningsUsdc")
+        with self._mine_lock:
+            try:
+                total = float(raw_total) if raw_total not in (None, "") else None
+            except (TypeError, ValueError):
+                total = None
+            if total is not None:
+                self._income = income_mod.advance(self._income, total, now)
+            inc = income_mod.fields(self._income)
+        self.mine = {"ts": now, "pool": pool, "asks": asks, "ask_rows": ask_rows,
+                     "income": inc, "error": ""}
+        self._patch_my_prices(asks)
+        self.refresh_accounts(summary=pool)      # 内部 30 秒节流，不会每拍都读
+
+    def _apply_session_rows(self, rows: list) -> None:
+        """实时模式：行表由 session 每拍整体给出（投影已经做好）。"""
+        last = self.last or {"ts": None, "summary": None, "mode": None, "upstreams": []}
+        dry = bool(self.cfg.get("dry_run", True))
+        self.last = {**last, "ts": time.time(), "rows": rows,
+                     "mode": "dry" if dry else "live", "live_requested": not dry,
+                     "realtime": True, "partial": False,
+                     "summary": last.get("summary") or self._rows_summary(rows)}
+        self.bump()
+
+    @staticmethod
+    def _rows_summary(rows: list) -> dict:
+        return {"examined": len(rows),
+                "changed": sum(1 for r in rows if r.get("written")),
+                "would_change": sum(1 for r in rows if r.get("action") == "set"),
+                "holds": sum(1 for r in rows if r.get("action") == "hold"),
+                "skips": sum(1 for r in rows if r.get("action") == "skip"),
+                "calls": 0, "reads": 0, "writes": 0, "duration": 0.0,
+                "verified": 0, "mismatch": 0}
+
+    def _session_loop(self) -> None:
+        """盯住开关：打开就起实时定价，关掉就停。切换在拍边界生效（先收尾再交接）。"""
+        while True:
+            try:
+                if self._realtime():
+                    if self.session is None:
+                        self.session = self._make_session()
+                        self.session.start()
+                        self.log.info("实时定价已启动：撮合簿一变就给每个模型重算，改价立刻下发")
+                elif self.session is not None:
+                    self.session.stop()
+                    self.session = None
+                    self.log.info("实时定价已停止：回到按间隔跑整轮")
+            except Exception as e:            # noqa: BLE001
+                self.log.warn(f"实时定价启停失败（继续重试）: {type(e).__name__}: {e}")
+            time.sleep(2.0)
 
     # ---------- 配置 / 状态 ----------
     def _load_cfg(self) -> dict:
@@ -1140,6 +1218,10 @@ class Console:
         n = 0
         fails = 0
         while not self._desk_stop.is_set():
+            if self._realtime():
+                # 实时定价自己读撮合簿并维护行表；这条只等开关变回去
+                self._desk_stop.wait(2.0)
+                continue
             cfg = dict(self.cfg)
             if self.demo or not cfg.get("api_key"):
                 self._desk_stop.wait(10.0)
@@ -1233,6 +1315,11 @@ class Console:
     def _auto_loop(self) -> None:
         while True:
             try:
+                if self._realtime():
+                    # 实时定价接管了周期性行为；这里只等开关变回去
+                    self._wake.wait(2.0)
+                    self._wake.clear()
+                    continue
                 interval = max(60, int(self.cfg.get("interval_seconds") or 300))
                 backoff = interval * min(2 ** max(0, self._fail_streak - 1), 8) if self._fail_streak else interval
                 if (self.cfg.get("auto_run") and self.cfg.get("api_key")
@@ -1254,6 +1341,9 @@ class Console:
         """
         while True:
             try:
+                if self._realtime():
+                    time.sleep(2.0)           # 实时定价每拍都在判停售，不需要这条
+                    continue
                 self.probe_paused()
             except Exception:                     # noqa: BLE001
                 pass
@@ -1336,7 +1426,8 @@ class Console:
     def status(self) -> dict:
         last = self.last or {}
         interval = max(60, int(self.cfg.get("interval_seconds") or 300))
-        auto = bool(self.cfg.get("auto_run")) and bool(self.cfg.get("api_key"))
+        realtime = self._realtime()
+        auto = (not realtime) and bool(self.cfg.get("auto_run")) and bool(self.cfg.get("api_key"))
         running = self.job.get("state") == "running"
         next_in = None
         next_at = None
@@ -1346,6 +1437,14 @@ class Console:
             next_at = due
             next_in = max(0, int(due - time.time()))
         mine_ts = float(self.mine.get("ts") or 0.0)
+        session_stats = self.session.snapshot() if self.session is not None else None
+        if realtime and session_stats:
+            # 实时模式下 desk/mine 两条老循环不跑；数据的"多新"以 session 的读为准，
+            # 否则界面上"数据 3 分钟前"会一直涨，看起来像卡住了。
+            desk_ts = session_stats.get("catalogAt") or None
+            mine_ts = float(session_stats.get("mineAt") or 0.0)
+        else:
+            desk_ts = self._desk.get("ts") or None
         return {
             "ok": True, "version": VERSION, "demo": self.demo,
             "rev": self.rev,
@@ -1356,6 +1455,8 @@ class Console:
             "dryRun": bool(self.cfg.get("dry_run", True)),
             "autoRun": bool(self.cfg.get("auto_run")),
             "intervalSeconds": interval,
+            "realtime": realtime,
+            "realtimeStats": session_stats,
             "nextRunIn": next_in,
             "nextRunAt": next_at,
             "lastRunAt": last.get("ts"),
@@ -1366,10 +1467,10 @@ class Console:
             "mineTs": mine_ts or None,
             "mineAge": round(time.time() - mine_ts, 1) if mine_ts else None,
             # 挂单/决策的撮合簿刷新情况（几秒前读过、读了几次、改过几轮）
-            "deskTs": self._desk.get("ts") or None,
-            "deskAge": (round(time.time() - self._desk["ts"], 1)
-                        if self._desk.get("ts") else None),
-            "deskTicks": self._desk.get("ticks", 0),
+            "deskTs": desk_ts,
+            "deskAge": round(time.time() - desk_ts, 1) if desk_ts else None,
+            "deskTicks": (session_stats["stats"]["ticks"] if realtime and session_stats
+                          else self._desk.get("ticks", 0)),
             "deskPatched": self._desk.get("patched", 0),
             # 账号池：账号数量 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分
             "accounts": self._acct.get("agg") or pool_mod.empty(),

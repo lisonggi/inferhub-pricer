@@ -266,7 +266,13 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 | `docs/core-logic.md` | **决策链 + 状态机的唯一权威**：六道门、市场算法（扣自己/剔恶意）、状态表、矩阵、不变量、踩过的坑 | 改决策顺序/状态语义先改这里，再改代码 |
 | `inferhub_pricer/params.py` | **参数单一真源** `SPECS`、`prune()`、`fill_defaults()`、`schema()`、`validate_patch()` | 加/删参数只在这里改；前端参数面板由 `/api/schema` 驱动 |
 | `inferhub_pricer/control.py` | **决策链** `decide()`（六道门，含不领跌）、`Reason`（原因码＝状态词）、卖法五档 + `anchor_pct()` | **不许有 IO**；加分支必须排在正确的门上；价格意图只能来自档位 |
-| `inferhub_pricer/engine.py` | 一轮流程：采集（并发读）→ 决策 → 下发（并发 PUT）→ 回读；换档位解锁手动价；数据新鲜度闸 | 状态只放 `state`，引擎本身无状态；`_gather` 并发读、`_flush_writes` 并发写 |
+| `inferhub_pricer/engine.py` | **整轮门面**：刷新 / 试算 / 手动跑一轮（`feed.collect` → `pricing` → `writer` → 回读） | 只是编排；决策在 `pricing.py`，写在 `writer.py`，读在 `feed.py` |
+| `inferhub_pricer/pricing.py` | **单模型决策的唯一实现**：感知→估计→控制→门槛→安全→写意图；`ModelResult`/`Policy`/`Context` | 整轮与实时**共用**它；`safety.screen()` 只在这里、且只在大约要写时调用 |
+| `inferhub_pricer/feed.py` | 读：撮合簿 / 我的报价 / 成交流水（`collect` 一次性 + 三个独立入口） | 三条读节拍不同（3s / 7s / 30s）；成交扫描只在这里 |
+| `inferhub_pricer/writer.py` | 写：合并 / HTTP 并发 / **状态串行**记账 / 回读校验（5 秒合并、同模型 60 秒最多重试 2 次） | 唯一写入口；`manual_ask` 也应走它 |
+| `inferhub_pricer/session.py` | 实时调度：一拍一拍地跑（`PricingSession`），`REALTIME` 策略在这里 | 没有"轮"；`Policy` 是两条路唯一的差异点 |
+| `inferhub_pricer/concurrent.py` | `gather()`：互不依赖的读一次并发打完 | 单个读失败只影响自己 |
+| `inferhub_pricer/intent.py` | `WriteIntent`：一条待下发的改价（不含网络/状态） | 决策与下发之间的唯一数据形状 |
 | `inferhub_pricer/api.py` | 管理 API 封装（限速/重试/传输回退） | 端点语义写在 docstring，别凭字段名猜 |
 | `inferhub_pricer/transport.py` | keep-alive 会话池（`_via_session`，每线程一条）+ urllib/curl 回退 + `RateLimiter` | `wait(n)` 自己阻塞等额度；**不许**用 `remaining()` 去砍本轮改价数量；被 TLS 拦截时自动退回一次性请求 |
 | `inferhub_pricer/ladder.py` | 撮合簿解析 `[(价位, 卖家数)]`（`build_ladder` 只是 `market.minus_me` 的包装） | **不能去重**：最低价那档的家数才是"货多不多" |

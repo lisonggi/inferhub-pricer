@@ -3,12 +3,13 @@
  *
  * 不弹窗 —— 看盘的时候要能一边看行、一边看理由。
  */
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { Loader2, Power, SlidersHorizontal } from "lucide-react"
 
 import { PriceRuler } from "@/components/PriceRuler"
 import { Button } from "@/components/ui/button"
 import { cn, fmtPct, fmtPrice, fmtUsd, timeAgo } from "@/lib/utils"
+import { useNow } from "@/lib/use-now"
 import type { Row } from "@/types"
 
 interface Props {
@@ -36,16 +37,6 @@ function Field({ label, value, tone, title }: { label: string; value: React.Reac
 function ago(seconds: number | null): string {
   if (seconds === null || seconds === undefined) return "最近没有"
   return timeAgo(seconds)
-}
-
-/** 每秒走一次的时钟（停售倒计时要活着，也别在 render 里读 Date.now）。 */
-function useNow(): number {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(t)
-  }, [])
-  return now
 }
 
 export function Inspector(props: Props) {

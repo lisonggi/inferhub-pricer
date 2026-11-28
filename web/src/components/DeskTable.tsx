@@ -4,12 +4,13 @@
  * 一行 30px。首列模型与"我"粘在左边（横向滚动也不丢上下文），其余按信息密度排。
  * 停售的行走另一套走法：不显示我的价，显示对手行情、回升进度、剩余时间与「立即恢复」。
  */
-import { useEffect, useMemo, useState } from "react"
+import { useMemo, useState } from "react"
 import { Loader2, Power, Search } from "lucide-react"
 
 import { PriceRuler } from "@/components/PriceRuler"
 import { Button } from "@/components/ui/button"
 import { cn, fmtPct, fmtPrice, timeAgo } from "@/lib/utils"
+import { useNow } from "@/lib/use-now"
 import type { Row, Snapshot, Status } from "@/types"
 
 interface Props {
@@ -45,16 +46,6 @@ function DataAge({ deskTs, snapTs }: { deskTs?: number | null; snapTs?: number |
       数据 {timeAgo(now - ts)}
     </span>
   )
-}
-
-/** 每秒走一次的时钟（只在停售行里用，别让整张表跟着重渲染）。 */
-function useNow(): number {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(t)
-  }, [])
-  return now
 }
 
 /** 决策理由：颜色只从 reasonKind 推导，不看原因码（前端不抄后端枚举）。 */

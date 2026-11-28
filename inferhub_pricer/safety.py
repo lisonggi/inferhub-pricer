@@ -28,7 +28,8 @@ from .price import pct_of
 # ---- 内部常数（不是用户设置）-----------------------------------------------
 MAX_CUT_TICKS_PER_MODEL_DAY = 30     # 单个模型一天累计最多让 30 格（= 3.0pp）
 MAX_CUT_TICKS_TOTAL_DAY = 200        # 全部模型一天累计最多让 200 格（= 20pp）
-MAX_DIRECTION_STREAK = 12            # 连续同向变动这么多轮 -> 熔断等人工确认
+MAX_DIRECTION_STREAK = 12            # 同一个模型在窗口内连续让价这么多次 -> 熔断等人工确认
+STREAK_WINDOW_SECONDS = 10 * 60      # "连续"的时间口径：10 分钟内。按"轮"计在实时模式下没有意义
 HALT_SECONDS = 30 * 60               # 熔断持续多久
 # 「目标价离谱」的判据（真砸价 / 算错了）。**必须用 pp 比，不能按"价格便宜百分之几"算**：
 # 折扣 98% 时价格只剩官方价的 2%，这时便宜 0.2pp 就已经是"价格便宜 10%"了 ——
@@ -118,19 +119,23 @@ def screen(decision, state: dict, now: Optional[float] = None):
         store["cut_ticks"] = spent_total + depth
         models[decision.model] = rec
 
-    # 连续往便宜里调太多轮 -> 这个模型熔断（防住"两边抖"或"我们自己在往下推"）
-    # 抬价不算：它不烧预算、也不亏钱，不该被计入熔断
+    # 连续往便宜里调太多 -> 这个模型熔断（防住"两边抖"或"我们自己在往下推"）。
+    # 口径是**时间窗**，不是"轮数"：实时模式一拍 3 秒，按轮计会在 40 秒内就熔断。
+    # 抬价不计入（它不烧预算、也不亏钱），窗口自己过期，不需要手工清零。
     streaks = store.setdefault("streaks", {})
     if not is_cut:
-        streaks[decision.model] = 0
         return decision, ""
-    streak = int(streaks.get(decision.model) or 0) + 1
-    streaks[decision.model] = streak
-    if streak >= MAX_DIRECTION_STREAK:
+    raw = streaks.get(decision.model) or []
+    hist = ([float(t) for t in raw] if isinstance(raw, list) else [])   # 兼容旧版的整数计数
+    hist = [t for t in hist if now - t < STREAK_WINDOW_SECONDS]
+    hist.append(now)
+    streaks[decision.model] = hist[-MAX_DIRECTION_STREAK:]
+    if len(hist) >= MAX_DIRECTION_STREAK:
         halts[decision.model] = now + HALT_SECONDS
-        streaks[decision.model] = 0
+        streaks[decision.model] = []
         return _hold(decision, Reason.HOLD_HALTED,
-                     f"这个模型连着 {MAX_DIRECTION_STREAK} 轮往便宜里调，系统自己熔断 "
+                     f"这个模型 {STREAK_WINDOW_SECONDS // 60} 分钟内连着 "
+                     f"{MAX_DIRECTION_STREAK} 次往便宜里调，系统自己熔断 "
                      f"{HALT_SECONDS // 60} 分钟（可以一键解除）"), "streak"
     return decision, ""
 

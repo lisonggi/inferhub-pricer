@@ -1,0 +1,393 @@
+# -*- coding: utf-8 -*-
+"""实时定价：写队列、调度、以及"一拍只做该做的事"。
+
+这些用例钉的是**新的那条路**（`session.PricingSession` / `writer.WriteQueue`），
+与整轮模式共享同一份 `pricing.Pricing.evaluate`。
+"""
+from __future__ import annotations
+
+import sys
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import inferhub_pricer as ih
+import inferhub_pricer.safety as safety_mod
+from inferhub_pricer.control import Decision, Reason
+from inferhub_pricer.intent import WriteIntent
+from inferhub_pricer.pricing import Context, ModelResult, Policy, Pricing, Tick
+from inferhub_pricer.session import PricingSession
+from inferhub_pricer.store import ModelRecord, Store
+from inferhub_pricer.writer import WriteQueue
+from tests.fake_platform import FakeHub
+
+LOG = ih.Log(None, verbose=False)
+
+
+def cfg(**kw) -> dict:
+    base = {"dry_run": False, "cooldown_seconds_per_model": 0, "verify_writes": True}
+    base.update(kw)
+    return base
+
+
+def row(upid="m1", uuid="cc-m1", pct=60.0, **kw) -> dict:
+    r = {
+        "upstreamCatalogModelId": uuid, "upstreamModelId": upid,
+        "enabled": True, "enabledProviderCount": 1,
+        "officialInputPerMtok": "10.0", "officialOutputPerMtok": "50.0",
+        "askInputPerMtok": f"{10.0 * (1 - pct / 100.0):.6f}",
+        "askOutputPerMtok": f"{50.0 * (1 - pct / 100.0):.6f}",
+        "pctOff": pct, "maxAskIn": 5.0, "maxAskOut": 25.0, "defaultDiscountPct": 100.0,
+        "avgPriceIn": 1.0, "modelStatus": "ok", "modality": "text",
+    }
+    r.update(kw)
+    return r
+
+
+def card(points, upid="m1", uuid="cc-m1") -> dict:
+    return {"id": "c1", "slug": "cc", "prefix": "cc", "models": [
+        {"id": uuid, "upstreamModelId": upid, "pricePointsIn": points,
+         "pricePointsOut": [[p * 5, c] for p, c in points],
+         "officialIn": "10.0", "officialOut": "50.0", "enabled": True}]}
+
+
+def pool(slugs=("cc",), routable=3) -> dict:
+    return {"upstreams": [{"upstreamSlug": s, "upstreamPrefix": s, "total": 3,
+                           "routable": routable, "avgRemainingPct": 70.0} for s in slugs]}
+
+
+def asks(rows, slug="cc", providers=3) -> dict:
+    return {slug: {"upstreamSlug": slug, "providerCount": providers, "asks": rows}}
+
+
+def wired_hub(rows, points=((2.0, 1), (3.0, 1))):
+    """写进去之后回读能看见 —— 这样"下一拍"才是真实的下一拍。"""
+    hub = FakeHub(market={}, cards=[card(list(points))], pool=pool(),
+                  asks=asks(rows))
+
+    def set_ask(slug, uuid, pct):
+        hub.writes.append((slug, uuid, round(float(pct), 1)))
+        for r in rows:
+            if r["upstreamCatalogModelId"] == uuid:
+                r["pctOff"] = round(float(pct), 1)
+        return True
+
+    hub.set_ask = set_ask
+    return hub
+
+
+class FakeClock:
+    def __init__(self, start=None):
+        self.t = float(start if start is not None else time.time())
+        self.start = self.t
+
+    def __call__(self):
+        return self.t
+
+    def advance(self, seconds):
+        self.t += float(seconds)
+        return self.t
+
+
+# ---------------------------------------------------------------------------
+# 写队列
+# ---------------------------------------------------------------------------
+class TestWriteQueue(unittest.TestCase):
+    def _intent(self, model="cc/m1", target=80.0, seq=1):
+        result = ModelResult(model=model, slug="cc", uuid="cc-m1", upstream_model="m1",
+                             action="set", reason="match", official=10.0,
+                             my_pct_off=60.0, my_price=4.0)
+        return WriteIntent(slug="cc", uuid="cc-m1", model_key=model, target=target,
+                           target_price=1.0, result=result, line="  x", prev_pcts=(),
+                           reason="match", at=time.time(), seq=seq)
+
+    def test_same_model_keeps_the_newest_target(self):
+        hub = FakeHub()
+        state: dict = {}
+        q = WriteQueue(hub, cfg(), LOG)
+        q.apply([self._intent(target=80.0, seq=1),
+                 self._intent(target=82.0, seq=2)], Store(state))
+        self.assertEqual(hub.writes, [("cc", "cc-m1", 82.0)])
+        self.assertEqual(Store(state).model("cc/m1").pct_off, 82.0)
+
+    def test_different_models_all_go_out(self):
+        hub = FakeHub()
+        q = WriteQueue(hub, cfg(), LOG)
+        items = [self._intent(model=f"cc/m{i}", target=80.0, seq=i) for i in (1, 2, 3)]
+        for i, item in enumerate(items):
+            item.uuid = f"cc-m{i}"
+        q.apply(items, Store({}))
+        self.assertEqual(len(hub.writes), 3)
+
+    def test_failure_is_recorded_and_not_persisted(self):
+        hub = FakeHub()
+
+        def boom(slug, uuid, pct):
+            raise RuntimeError("平台 500")
+
+        hub.set_ask = boom
+        q = WriteQueue(hub, cfg(), LOG)
+        item = self._intent()
+        written = q.apply([item], Store({}))
+        self.assertEqual(written, {})
+        self.assertIn("平台 500", item.result.write_error)
+        self.assertFalse(item.result.written)
+
+    def test_verify_mismatch_schedules_one_retry_then_stops(self):
+        hub = FakeHub()
+        state: dict = {}
+        rows = [row(pct=60.0)]                          # 平台一直显示 60，写 80 没生效
+        hub.asks_data = asks(rows)
+        q = WriteQueue(hub, cfg(), LOG)
+        item = self._intent(target=80.0)
+        item.uuid = "cc-m1"
+        written = q.apply([item], Store(state))
+        out = q.verify(written, Store(state))
+        self.assertEqual(len(out["mismatch"]), 1)
+        self.assertIsNotNone(Store(state).model("cc/m1").verify_fail)
+
+        for _ in range(3):                              # 超过上限之后不再排重试
+            q._verified.clear()
+            q.verify(written, Store(state))
+        self.assertFalse(q._retry_allowed("cc/m1", time.time()))
+
+
+# ---------------------------------------------------------------------------
+# 调度
+# ---------------------------------------------------------------------------
+class TestSession(unittest.TestCase):
+    def _session(self, rows, cfg_kw=None, clock=None):
+        hub = wired_hub(rows)
+        state: dict = {}
+        clock = clock or FakeClock()
+        session = PricingSession(hub, cfg(**(cfg_kw or {})), state, LOG, clock=clock)
+        return session, hub, state, clock
+
+    def test_writes_once_then_is_idempotent(self):
+        rows = [row()]
+        session, hub, _, clock = self._session(rows)
+        first = session.tick()
+        self.assertTrue(first["ok"])
+        self.assertEqual(len(hub.writes), 1)
+        clock.advance(3.0)
+        second = session.tick()
+        self.assertTrue(second["ok"])
+        self.assertEqual(len(hub.writes), 1, "目标没变就不该再写一次")
+
+    def test_dry_run_never_writes(self):
+        rows = [row()]
+        session, hub, _, _ = self._session(rows, {"dry_run": True})
+        session.tick()
+        self.assertEqual(hub.writes, [])
+
+    def test_catalog_failure_returns_not_ok(self):
+        rows = [row()]
+        session, hub, _, _ = self._session(rows)
+        hub.fail_catalog = RuntimeError("网络断了")
+        out = session.tick()
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["reason"], "no_catalog")
+
+    def test_stale_own_price_blocks_the_tick(self):
+        rows = [row()]
+        session, _, _, clock = self._session(rows)
+        session.tick()
+        clock.advance(120.0)                 # 我的报价两分钟没刷新
+        out = session.tick()
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["reason"], "stale_asks")
+
+    def test_write_is_throttled_for_one_route_window(self):
+        rows = [row()]
+        session, hub, _, clock = self._session(rows)
+        first = session.tick()
+        self.assertEqual(len(hub.writes), 1)
+        self.assertIsNotNone(first["latency_ms"], "写了就该有延迟读数")
+        clock.advance(5.0)
+        out = session.tick()
+        self.assertTrue(out["ok"])
+        self.assertEqual(len(hub.writes), 1, "30 秒内不许再写同一个模型")
+
+    def test_estimate_is_not_rewritten_without_new_sales(self):
+        rows = [row()]
+        session, _, state, clock = self._session(rows)
+        session.tick()
+        first = Store(state).estimate_raw("cc/m1")
+        self.assertIsNotNone(first)
+        for _ in range(3):
+            clock.advance(3.0)
+            session.tick()
+        self.assertEqual(Store(state).estimate_raw("cc/m1"), first,
+                         "没有新成交就不该反复 EWMA 同一份窗口数据")
+
+
+class TestEvaluateIsShared(unittest.TestCase):
+    """整轮与实时调的是同一个 evaluate；差异只在 Policy 上。"""
+
+    def _ctx(self, state, tick, policy, live=True, now=None, points=None, my_live=3):
+        model = card(list(points or [[2.0, 1]]))["models"][0]
+        return Context(slug="cc", prefix="cc", by_uuid={"cc-m1": model},
+                       by_upid={"m1": model},
+                       market={}, my_live=my_live, my_total=my_live, store=Store(state),
+                       sales={}, cooldown=0.0, live=live,
+                       now=now if now is not None else time.time(),
+                       tick=tick, policy=policy)
+
+    def test_only_logs_when_the_conclusion_changes_in_realtime(self):
+        calls = []
+        log = ih.Log(None, verbose=False)
+        log.decision = lambda rec: calls.append(rec)
+        state: dict = {}
+        hub = FakeHub()
+        pricing = Pricing(hub, cfg(), state, log)
+        tick = Tick()
+        ctx = self._ctx(state, tick, Policy(log_unchanged=False))
+        for _ in range(3):
+            pricing.evaluate(row(), ctx)
+        self.assertEqual(len(calls), 1, "同样的结论不该刷三遍日志")
+
+    def test_round_mode_still_logs_every_time(self):
+        calls = []
+        log = ih.Log(None, verbose=False)
+        log.decision = lambda rec: calls.append(rec)
+        state: dict = {}
+        pricing = Pricing(FakeHub(), cfg(), state, log)
+        tick = Tick()
+        ctx = self._ctx(state, tick, Policy())
+        for _ in range(2):
+            pricing.evaluate(row(), ctx)
+        self.assertEqual(len(calls), 2)
+
+    def test_settle_window_only_applies_where_asked(self):
+        state: dict = {}
+        hub = FakeHub()
+        pricing = Pricing(hub, cfg(), state, LOG)
+        tick = Tick()
+        now = time.time()
+        ctx = self._ctx(state, tick, Policy(settle_seconds=30.0), now=now)
+        pricing.evaluate(row(), ctx)
+        self.assertEqual(len(tick.pending), 1)
+        self.assertEqual(tick.pending[0].target, 80.0)
+        # 平台已经收下 80（于是簿里/我的价都变成 80），紧接着市场又往下挪了一格
+        Store(state).put_model(ModelRecord("cc/m1", pct_off=80.0, price=2.0,
+                                           since=now, reason="match",
+                                           slug="cc", uuid="cc-m1"))
+        tick2 = Tick()
+        ctx2 = self._ctx(state, tick2, Policy(settle_seconds=30.0), now=now + 5,
+                         points=[[1.8, 1]])
+        result = pricing.evaluate(row(pct=80.0), ctx2)
+        self.assertEqual(tick2.pending, [], "上一次还没路由，不许再推一格")
+        self.assertEqual(result.reason, "hold_cooldown")
+
+    def test_same_target_as_last_write_is_not_sent_again(self):
+        """平台上已经就是这个价了 —— 再发一次同样的 PUT 只是白烧额度。"""
+        state: dict = {}
+        now = time.time()
+        prev = ModelRecord("cc/m1", pct_off=80.0, price=2.0, since=now,
+                           reason="match", slug="cc", uuid="cc-m1")
+        Store(state).put_model(prev)
+        pricing = Pricing(FakeHub(), cfg(), state, LOG)
+        tick = Tick()
+        ctx = self._ctx(state, tick, Policy(dedupe_writes=True), now=now + 1)
+        d = Decision(model="cc/m1", action="set", reason=Reason.MATCH,
+                     official=10.0, my_pct_off=60.0, my_price=4.0,
+                     floor=2.0, target_pct_off=80.0, target_price=2.0)
+        out, why = pricing._gate(d, ctx, "cc/m1", prev, now + 1)
+        self.assertEqual(why, "")
+        self.assertEqual(out.reason, Reason.HOLD_NO_CHANGE)
+        self.assertFalse(out.will_write)
+
+
+# ---------------------------------------------------------------------------
+# 熔断：时间窗，不是轮数
+# ---------------------------------------------------------------------------
+class TestStreakWindow(unittest.TestCase):
+    NOW = 1_700_000_000.0
+
+    def _cut(self):
+        return Decision(model="cc/m1", action="set", reason=Reason.UNDERCUT,
+                        official=10.0, my_pct_off=97.0, my_price=0.3,
+                        floor=0.25, target_pct_off=98.0, target_price=0.2)
+
+    def test_twelve_within_ten_minutes_trips(self):
+        state: dict = {}
+        for i in range(11):
+            out, why = safety_mod.screen(self._cut(), state, now=self.NOW + i)
+            self.assertEqual(why, "", f"第 {i + 1} 次不该熔断")
+        out, why = safety_mod.screen(self._cut(), state, now=self.NOW + 11)
+        self.assertEqual(why, "streak")
+        self.assertTrue(safety_mod.halted_until(state, "cc/m1", self.NOW + 12))
+
+    def test_cuts_outside_the_window_do_not_add_up(self):
+        state: dict = {}
+        for i in range(6):
+            safety_mod.screen(self._cut(), state, now=self.NOW + i)
+        later = self.NOW + safety_mod.STREAK_WINDOW_SECONDS + 60
+        for i in range(6):
+            out, why = safety_mod.screen(self._cut(), state, now=later + i)
+            self.assertEqual(why, "", "11 分钟前的让价不该算进这一窗")
+
+    def test_raising_price_does_not_count(self):
+        state: dict = {}
+        up = Decision(model="cc/m1", action="set", reason=Reason.RAISE_MARKET,
+                      official=10.0, my_pct_off=98.0, my_price=0.2,
+                      floor=0.25, target_pct_off=97.0, target_price=0.3)
+        for i in range(20):
+            out, why = safety_mod.screen(up, state, now=self.NOW + i)
+            self.assertEqual(why, "")
+        self.assertFalse(safety_mod.halted_until(state, "cc/m1", self.NOW + 1))
+
+    def test_legacy_integer_streak_does_not_crash(self):
+        state = {"safety": {"streaks": {"cc/m1": 7}}}
+        out, why = safety_mod.screen(self._cut(), state, now=self.NOW)
+        self.assertEqual(why, "")
+
+
+class TestConsoleWiring(unittest.TestCase):
+    """开关打开后，控制台真的会起实时定价并拿到行（不是只有单元测试能跑）。"""
+
+    def test_switch_starts_the_session_and_fills_rows(self):
+        import json
+        import tempfile
+
+        from inferhub_pricer import defaults
+        from inferhub_pricer import webapp as srv
+
+        tmp = Path(tempfile.mkdtemp(prefix="ih_rt_"))
+        cfg_path = tmp / "config.json"
+        conf = defaults()
+        conf.update({"api_key": "k", "dry_run": True, "auto_run": False,
+                     "realtime_repricing": True, "upstreams": [], "only_models": [],
+                     "exclude_models": [], "model_max_pct_off": {},
+                     "log_file": str(tmp / "log.jsonl"),
+                     "state_file": str(tmp / "state.json"), "webhook_url": ""})
+        cfg_path.write_text(json.dumps(conf, ensure_ascii=False), encoding="utf-8")
+
+        console = srv.Console(cfg_path, demo=True)   # demo：跳过 verify_key 与后台真网络读
+        hub = wired_hub([row()])
+        console.hub = hub                           # demo 下 get_hub() 直接返回它
+        console._realtime = lambda: True            # type: ignore[method-assign]
+        try:
+            deadline = time.time() + 8.0
+            while time.time() < deadline and not (console.session and console.session.running):
+                time.sleep(0.05)
+            self.assertIsNotNone(console.session, "开关打开了却没起实时定价")
+            self.assertTrue(console.session.running)
+
+            deadline = time.time() + 8.0
+            while time.time() < deadline and not (console.last or {}).get("rows"):
+                time.sleep(0.05)
+            rows = (console.last or {}).get("rows") or []
+            self.assertTrue(rows, "实时定价跑了一拍却没有行")
+            self.assertEqual(rows[0]["model"], "cc/m1")
+            self.assertTrue(console.status()["realtime"])
+            self.assertIsNone(console.status()["nextRunIn"], "实时模式不该再有倒计时")
+        finally:
+            if console.session is not None:
+                console.session.stop()
+
+
+if __name__ == "__main__":
+    unittest.main()

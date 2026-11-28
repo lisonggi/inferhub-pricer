@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import inferhub_pricer as ih
 import inferhub_pricer.engine as ih_engine
+import inferhub_pricer.pricing as ih_pricing
 from tests.fake_platform import FakeHub, SimPlatform
 
 LOG = ih.Log(None, verbose=False)
@@ -127,12 +128,14 @@ class TestStaleDataNeverBecomesAPrice(unittest.TestCase):
 
     def test_stale_row_holds_even_in_live(self):
         hub = hub_for()
-        old = ih_engine.DECISION_FRESH_SECONDS
-        ih_engine.DECISION_FRESH_SECONDS = -1          # 让"读到现在"永远算太旧
+        # 新鲜度闸住在新模块 pricing 里（engine 只剩编排）；钉住的判据不变：
+        # "数据过期 -> 绝不写价"。
+        old = ih_pricing.DECISION_FRESH_SECONDS
+        ih_pricing.DECISION_FRESH_SECONDS = -1         # 让"读到现在"永远算太旧
         try:
             report = ih.Engine(hub, cfg(dry_run=False), {}, LOG).run(live=True)
         finally:
-            ih_engine.DECISION_FRESH_SECONDS = old
+            ih_pricing.DECISION_FRESH_SECONDS = old
         self.assertEqual(hub.writes, [], "数据过期了还写价")
         r = report.rows[0]
         self.assertEqual(r.action, "hold")

@@ -17,6 +17,21 @@ export interface Status {
   nextRunAt?: number | null
   /** 上一轮跑完的时刻（倒计时就是从这一刻 + 间隔算的） */
   lastRunAt?: number | null
+  /** 实时定价：没有"轮"，撮合簿一变就重算 */
+  realtime?: boolean
+  realtimeStats?: {
+    running: boolean
+    stats: {
+      ticks: number
+      evaluated: number
+      writes: number
+      errors: number
+      lastTickAt: number | null
+      lastTickMs: number | null
+      latencyMs: number | null
+    }
+    ages?: { catalog: number | null; asks: number | null; sales: number | null }
+  } | null
   /** 我自己的余额（5 秒一刷） */
   balances?: Record<string, string>
   /** 收入速率：5 秒一刷，不再只有跑一轮才更新 */

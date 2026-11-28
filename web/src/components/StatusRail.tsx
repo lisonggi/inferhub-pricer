@@ -10,6 +10,7 @@ import { CircleDot, Loader2, Moon, Play, RefreshCw, Sun, Wallet } from "lucide-r
 import { AnimatedNumber } from "@/components/AnimatedNumber"
 import { Button } from "@/components/ui/button"
 import { cn, fmtFixed, fmtUsd, timeAgo } from "@/lib/utils"
+import { useNow } from "@/lib/use-now"
 import { resolveTheme, type Theme } from "@/lib/theme"
 import type { Snapshot, Status } from "@/types"
 
@@ -44,17 +45,39 @@ function pad(n: number) {
 }
 
 function Countdown({ at, fallback }: { at: number | null | undefined; fallback?: string }) {
-  const [now, setNow] = useState(() => Date.now() / 1000)
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now() / 1000), 1000)
-    return () => clearInterval(t)
-  }, [])
+  const now = useNow() / 1000
   if (!at) return <span className="text-muted-foreground">{fallback ?? "—"}</span>
   const left = Math.max(0, Math.round(at - now))
   return (
     <span className="num">
       {pad(Math.floor(left / 60))}:{pad(left % 60)}
     </span>
+  )
+}
+
+/** 实时定价：显示"距上一拍多久"和"从输入变化到写出用了多久"。 */
+function LiveClock({ stats, dryRun }: { stats?: Status["realtimeStats"]; dryRun?: boolean }) {
+  const now = useNow() / 1000
+  const at = stats?.stats?.lastTickAt ?? null
+  const age = at ? Math.max(0, now - at) : null
+  const ms = stats?.stats?.latencyMs
+  const dead = stats && !stats.running
+  return (
+    <div className="flex items-center gap-2 text-[11px]"
+         title={dead ? "实时定价应该开着，但线程没在跑" : "上一拍距今 · 从数据变化到改价发出"}>
+      <span className={cn("flex items-center gap-1",
+                          dead ? "text-destructive" : dryRun ? "text-muted-foreground" : "text-up")}>
+        <span className={cn("h-1.5 w-1.5 rounded-full",
+                            dead ? "bg-destructive" : dryRun ? "bg-muted-foreground" : "bg-up animate-pulse")} />
+        实时
+      </span>
+      <span className="num text-muted-foreground">
+        {age === null ? "—" : `${age.toFixed(1)}s`}
+      </span>
+      {typeof ms === "number" && ms > 0 && (
+        <span className="num text-muted-foreground">{Math.round(ms)}ms</span>
+      )}
+    </div>
   )
 }
 
@@ -348,28 +371,31 @@ export function StatusRail(props: Props) {
           </div>
         )}
 
-        {/* 自动 + 倒计时 */}
-        <div className="flex items-center gap-2 text-[11px]">
-          <label className="flex cursor-pointer items-center gap-1.5 text-muted-foreground">
-            <input
-              type="checkbox"
-              className="h-3 w-3 accent-[hsl(var(--primary))]"
-              checked={!!status?.autoRun}
-              onChange={(e) => props.onToggleAuto(e.target.checked)}
-              aria-label="自动跑（按间隔自动跑一轮）"
-              title={
-                live ? "勾上 = 按间隔自动跑一轮（真实改价）" : "演练模式下「自动跑」= 按间隔自动刷新（算决策、不下发）"
-              }
+        {/* 自动 + 倒计时 / 实时 */}
+        {status?.realtime ? (
+          <LiveClock stats={status.realtimeStats} dryRun={status.dryRun} />
+        ) : (
+          <div className="flex items-center gap-2 text-[11px]">
+            <label className="flex cursor-pointer items-center gap-1.5 text-muted-foreground">
+              <input
+                type="checkbox"
+                className="h-3 w-3 accent-[hsl(var(--primary))]"
+                checked={!!status?.autoRun}
+                onChange={(e) => props.onToggleAuto(e.target.checked)}
+                aria-label="自动跑（按间隔自动跑一轮）"
+                title={
+                  live ? "勾上 = 按间隔自动跑一轮（真实改价）" : "演练模式下「自动跑」= 按间隔自动刷新（算决策、不下发）"
+                }
+              />
+              自动跑
+            </label>
+            <span className="text-muted-foreground">下一轮</span>
+            <Countdown
+              at={status?.nextRunAt}
+              fallback={running ? "运行中" : status?.autoRun ? "—" : "手动"}
             />
-            自动跑
-          </label>
-          <span className="text-muted-foreground">下一轮</span>
-          <Countdown
-            at={status?.nextRunAt}
-            fallback={running ? "运行中" : status?.autoRun ? "—" : "手动"}
-          />
-
-        </div>
+          </div>
+        )}
 
         {/* 动作 */}
         <div className="ml-auto flex items-center gap-1.5">

@@ -1,0 +1,514 @@
+# -*- coding: utf-8 -*-
+"""单模型定价：感知 -> 估计 -> 控制 -> 安全 -> 写意图。
+
+一个模型的一次判断**只在这里发生**。整轮（`engine.Engine.run`）与实时调度
+（`session.PricingSession`）调用的是同一个 `Pricing.evaluate()` —— 不存在两套决策。
+
+分工：
+
+    sensing.build   只读平台数据，产出 ModelFacts（撮合簿已扣掉我自己）
+    estimate.update 维护在线统计量（成交速率 / 变化点）
+    control.decide  纯函数，六道门：给定事实 + 估计 -> 该干什么
+    safety.screen   屏蔽器：只在大约要写的时候过，因为它会扣让价额度、涨同向连击
+
+跨轮记忆全部走 Store 的类型化记录（`store.py`）：记录的形状与过期规则只有那里知道。
+"""
+from __future__ import annotations
+
+import copy
+import json
+import time
+from dataclasses import dataclass, field, replace
+from typing import Any, Dict, List, Optional, Tuple
+
+from . import control, estimate, pause as pause_mod, rowview, safety, sensing
+from . import market as market_mod
+from .api import is_not_served
+from .control import HOLD, SET, Decision, Reason
+from .intent import WriteIntent
+from .ladder import build_ladder
+from .log import Log
+from .params import effective_max_pct, model_selected, resolve
+from .price import fmt, pct_of, price_of
+from .sensing import f as _f
+from .store import Store
+
+# 这一行的价和撮合簿是 now 那一刻读的；算到要写时已经过去这么久，就宁可不动。
+# 拿旧数据下单比不动更糟（价格是实时变的东西）。
+DECISION_FRESH_SECONDS = 60
+RESUME_BACKOFF_SECONDS = 60      # 停售恢复请求失败后，多久再试（实时模式一拍 3 秒，必须退避）
+
+
+def join(*parts) -> str:
+    return "；".join(str(p) for p in parts if p)
+
+
+@dataclass
+class ModelResult:
+    """一个模型这一拍的全部结论（也是行契约的唯一来源）。"""
+
+    model: str
+    slug: str
+    uuid: str
+    upstream_model: str
+    action: str
+    reason: str
+    official: float
+    my_pct_off: Optional[float] = None
+    my_price: Optional[float] = None
+    floor: Optional[float] = None
+    floor_units: Optional[int] = None
+    second: Optional[float] = None
+    depth: int = 0
+    sellers: Optional[int] = None
+    last_sale_ago: Optional[int] = None
+    farm_sales: int = 0
+    income_total: Optional[float] = None
+    market_min: Optional[float] = None
+    last_rate: Optional[float] = None
+    ref_price: Optional[float] = None
+    ref_units: int = 0
+    thin_units: int = 0
+    max_pct_off: Optional[float] = None
+    max_pct_off_source: str = "global"
+    sales_rate: Optional[float] = None
+    target_pct_off: Optional[float] = None
+    target_price: Optional[float] = None
+    delta_pp: Optional[float] = None
+    capped: bool = False
+    model_enabled: bool = True
+    pause_until: Optional[float] = None
+    pause_ref_pct: Optional[float] = None
+    pause_gained_pp: Optional[float] = None
+    pause_need_pp: Optional[float] = None
+    pause_ready: Optional[bool] = None
+    pause_blocked: Optional[str] = None
+    reason_text: str = ""
+    note: str = ""
+    written: bool = False
+    prev_pct_off: Optional[float] = None
+    write_error: str = ""
+    data_at: Optional[float] = None
+    halted: bool = False
+    dumping: bool = False
+    action_label: str = "不动"
+    anchor_pct_off: Optional[float] = None
+    strategy_label: str = ""
+    manual_until: Optional[float] = None
+
+    def row(self) -> dict:
+        return rowview.project(self)
+
+
+def card_index(cards: List[dict]) -> Tuple[Dict[str, dict], Dict[str, dict]]:
+    """目录卡 -> (按 uuid 索引, 按 upstreamModelId 索引)。"""
+    by_uuid: Dict[str, dict] = {}
+    by_upid: Dict[str, dict] = {}
+    for c in cards or []:
+        if not isinstance(c, dict):
+            continue
+        for m in (c.get("models") or []):
+            if m.get("id"):
+                by_uuid[m["id"]] = m
+            if m.get("upstreamModelId"):
+                by_upid[m["upstreamModelId"]] = m
+    return by_uuid, by_upid
+
+
+def market_snapshot(card: Optional[dict], official: float):
+    """目录卡 -> (主力价折扣%, 主力档家数, 最低价折扣%)。停售行显示这几个数。"""
+    if not card or not official:
+        return None, 0, None
+    try:
+        units = build_ladder(card, None, 0, side="in").units
+    except Exception:                       # noqa: BLE001
+        return None, 0, None
+    if not units:
+        return None, 0, None
+    view = market_mod.view(units, official)
+    return (pct_of(official, view.ref_price) if view.ref_price else None,
+            int(view.ref_units or 0),
+            pct_of(official, view.floor) if view.floor else None)
+
+
+@dataclass(frozen=True)
+class Policy:
+    """一拍的行为策略。整轮用默认值（= 历史行为），实时模式改这几项。
+
+    差异只在这一处显式表达，不在 evaluate 里写 `if realtime:` 的分支。
+    """
+
+    settle_seconds: float = 0.0      # in-flight 门：这次写之后多久才允许再写（0 = 不设）
+    dedupe_writes: bool = False      # 目标与上次写成功的价相同就不发（实时模式省额度）
+    estimate_always: bool = True     # 每拍都更新统计量；实时模式只在新成交时更新
+    log_unchanged: bool = True       # 结论没变也记一条 decision；实时模式只记变化
+    notify_dedupe_seconds: float = 0.0   # 同一模型同类告警的最小间隔
+
+
+@dataclass
+class Tick:
+    """一拍：算了几个、这一拍要下发什么、每个模型上次的结论。"""
+
+    examined: int = 0
+    pending: List[WriteIntent] = field(default_factory=list)
+    seen: Dict[str, tuple] = field(default_factory=dict)
+    changed_at: Dict[str, float] = field(default_factory=dict)
+    notified: Dict[str, float] = field(default_factory=dict)
+    seq: int = 0
+
+    def next_seq(self) -> int:
+        self.seq += 1
+        return self.seq
+
+
+@dataclass
+class Context:
+    """一拍里所有模型共享的东西。"""
+
+    slug: str
+    prefix: str
+    by_uuid: Dict[str, dict]
+    by_upid: Dict[str, dict]
+    market: Dict[str, dict]
+    my_live: Optional[int]
+    my_total: Optional[int]
+    store: Store
+    sales: dict
+    cooldown: float
+    live: bool
+    now: float
+    tick: Tick
+    policy: Policy
+
+
+class Pricing:
+    """决策 + 写意图。只依赖注入进来的 hub / cfg / state / log，自己无状态。"""
+
+    def __init__(self, hub, cfg: dict, state: Optional[dict] = None,
+                 log: Optional[Log] = None):
+        self.hub = hub
+        self.cfg = cfg
+        self.state = state if state is not None else {}
+        self.log = log or Log(None, verbose=False)
+        self._resume_at: Dict[str, float] = {}
+
+    # -- 停售 --------------------------------------------------------------
+    def resume(self, rec, model_key: str, slug: Optional[str], uuid: Optional[str],
+               ref_pct: Optional[float], now: float, live: bool):
+        """要不要恢复竞价：判定在 pause 模块，这里只负责"恢复"这个动作。
+
+        恢复请求失败（不是"不在套餐里"那种永久条件）要退避 60 秒：
+        实时模式一拍 3 秒，不退避就是每拍往平台打一次必然失败的请求。
+        """
+        if rec is None:
+            rec = pause_mod.PauseRecord(
+                model=model_key, slug=str(slug or ""), uuid=str(uuid or ""), since=now,
+                until=now + pause_mod.DEFAULT_PAUSE_MINUTES * 60, ref_pct=None)
+            pause_mod.PauseStore(self.state).put(rec)
+        wait = self._resume_at.get(model_key, 0.0) - now
+        if wait > 0:
+            return False, f"上次恢复失败，{int(wait)}s 后再试"
+        ok, why = pause_mod.should_resume(rec, ref_pct, now)
+        if not ok:
+            return False, why
+        if live and rec.slug and rec.uuid:
+            try:
+                self.hub.set_model_enabled(rec.slug, rec.uuid, True)
+            except Exception as e:           # noqa: BLE001
+                if is_not_served(e):
+                    blocked = pause_mod.mark_not_served(rec)
+                    pause_mod.PauseStore(self.state).put(blocked)
+                    self._resume_at.pop(model_key, None)
+                    self.log.warn(f"  {model_key}: 平台说这个模型不在本账号套餐里，"
+                                  f"已停止自动恢复（换套餐后手动点「立即恢复」）")
+                    return False, blocked.blocked
+                self._resume_at[model_key] = now + RESUME_BACKOFF_SECONDS
+                self.log.err(f"  {model_key}: 自动恢复失败 {e}")
+                return False, f"自动恢复失败：{e}"
+            self.log.info(f"  {model_key}: 自动恢复竞价 —— {why}")
+        self._resume_at.pop(model_key, None)
+        pause_mod.PauseStore(self.state).drop(model_key)
+        return True, why
+
+    # -- 告警 --------------------------------------------------------------
+    def notify(self, text: str) -> None:
+        url = self.cfg.get("webhook_url")
+        if not url:
+            return
+        try:
+            from .transport import http_request
+            status, _, _, err = http_request(
+                "POST", url, headers={"Content-Type": "application/json"},
+                data=json.dumps({"content": text, "text": text},
+                                ensure_ascii=False).encode("utf-8"),
+                timeout=20, transport=self.cfg.get("transport", "auto"),
+                insecure_tls=bool(self.cfg.get("insecure_tls", False)))
+            if status == 0 or status >= 400:
+                self.log.warn(f"webhook 发送失败: {err or status}")
+        except Exception as e:               # noqa: BLE001
+            self.log.warn(f"webhook 发送失败: {e}")
+
+    def _notify_once(self, ctx: Context, key: str, text: str) -> None:
+        """同一模型同一类告警，`notify_dedupe_seconds` 内只发一次。"""
+        window = float(ctx.policy.notify_dedupe_seconds or 0.0)
+        if window > 0:
+            last = ctx.tick.notified.get(key)
+            if last is not None and ctx.now - last < window:
+                return
+            ctx.tick.notified[key] = ctx.now
+        self.notify(text)
+
+    # -- 单个模型 ----------------------------------------------------------
+    def evaluate(self, row: dict, ctx: Context) -> Optional[ModelResult]:
+        upid, uuid = row.get("upstreamModelId"), row.get("upstreamCatalogModelId")
+        if not upid or not uuid:
+            return None
+        model_key = f"{ctx.prefix}/{upid}"
+        if not model_selected(self.cfg, model_key):
+            return None
+        now = ctx.now
+        card = ctx.by_uuid.get(uuid) or ctx.by_upid.get(upid)
+
+        if not row.get("enabled"):
+            return self._paused(row, ctx, model_key, slug=ctx.slug, uuid=uuid,
+                                upid=upid, card=card, now=now)
+
+        p = resolve(self.cfg, model_key)
+        cap_pct, cap_src = effective_max_pct(self.cfg, model_key)
+        sales = ctx.sales or {}
+
+        prev_rec = ctx.store.model(model_key)
+        also_mine = ((prev_rec.pct_off, *prev_rec.prev_pcts) if prev_rec is not None else ())
+        facts = sensing.build(row, card, ctx.market.get(model_key), model_key,
+                              my_live=ctx.my_live, also_mine=also_mine, my_total=ctx.my_total,
+                              sus_pct=float(p.get("suspicious_price_pct_of_official") or 0.0),
+                              sales=sales)
+        if facts is None:
+            return None
+        lock = ctx.store.manual(model_key, now)
+        if lock is not None:
+            facts.manual_pct = lock.pct_off
+            facts.manual_until = lock.until
+
+        ctx.tick.examined += 1
+
+        est = self._estimate(ctx, facts, model_key)
+        d = control.decide(facts, est, p)
+        d.reason_text = d.reason_text or control.text_for(d.reason)
+
+        blocked = ""
+        if not ctx.live:
+            # 演练：只在副本上过屏蔽器 —— 让你看到"会不会被拦"，但绝不记账。
+            d, blocked = safety.screen(d, self._safety_copy(), now)
+        else:
+            d, blocked = self._gate(d, ctx, model_key, prev_rec, now)
+
+        result = self._result(d, ctx, row, model_key, slug=ctx.slug, uuid=uuid, upid=upid)
+        result.data_at = now
+        result.halted = safety.halted_until(self.state, model_key, now) is not None
+        result.dumping = (d.reason is Reason.HOLD_SUSPICIOUS_FLOOR
+                          or facts.market_flag in ("dump", "outlier"))
+        result.action_label = control.short_label(d.reason, d.capped)
+        result.anchor_pct_off = d.anchor_pct_off
+        result.strategy_label = control.STRATEGY_LABEL.get(d.strategy, "")
+        result.last_sale_ago = facts.last_sale_ago
+        result.farm_sales = int((sales.get("window_by_model") or {}).get(model_key) or 0)
+        result.income_total = (sales.get("amount_by_model") or {}).get(model_key)
+        result.sales_rate = est.rate
+        result.manual_until = facts.manual_until or None
+        result.ref_price = facts.ref_price
+        result.ref_units = int(facts.ref_units or 0)
+        result.thin_units = int(facts.thin_units or 0)
+        result.max_pct_off = cap_pct
+        result.max_pct_off_source = cap_src
+
+        self._log(ctx, d, result, facts, est, blocked)
+        if blocked:
+            self.log.warn(f"  {model_key}: 被安全层拦下 —— {blocked}")
+        if d.reason is Reason.HOLD_SUSPICIOUS_FLOOR:
+            self._notify_once(ctx, f"dump:{model_key}",
+                              f"⚠️ {model_key} 出现疑似恶意砸价: 最低价 {fmt(d.floor)}"
+                              f"（官方 {fmt(facts.official)}），已拒绝跟随")
+        if d.action != SET or d.target_pct_off is None:
+            return result
+        if not ctx.live:
+            return result
+
+        target = d.target_pct_off
+        prev = ctx.store.model(model_key)
+        recent = ((d.my_pct_off, prev.pct_off, *prev.prev_pcts) if prev is not None
+                  else (d.my_pct_off,))
+        keep = tuple(x for x in recent
+                     if x is not None and abs(float(x) - float(target)) > 1e-9)[:4]
+        ctx.tick.pending.append(WriteIntent(
+            slug=ctx.slug, uuid=uuid, model_key=model_key, target=target,
+            target_price=d.target_price, result=result,
+            line=(f"  {model_key}: pctOff {fmt(d.my_pct_off, 1)} -> {fmt(target, 1)}"
+                  f"  (价 {fmt(d.my_price)} -> {fmt(d.target_price)},"
+                  f" 最低价 {fmt(d.floor)}, 最低档 {d.floor_units} 家,"
+                  f" {d.reason_text or d.reason.value})"),
+            prev_pcts=keep, reason=d.reason.value, at=now, seq=ctx.tick.next_seq()))
+        return result
+
+    # -- 门槛：冷却 / in-flight / 数据新鲜度 / 屏蔽器 ------------------------
+    def _gate(self, d: Decision, ctx: Context, model_key: str, prev, now: float):
+        """要写之前的所有门槛，按代价从低到高排。
+
+        `safety.screen()` 放在**最后**：它会扣让价额度、涨同向连击。以前它在冷却判断
+        之前被调用，于是"因为冷却被挡下"的那次决策也记了一笔账 —— 60 秒节奏下是瑕疵，
+        3 秒节奏下会在 40 秒内把模型熔断、把日额度烧光。
+        """
+        if d.action != SET or d.target_pct_off is None:
+            return d, ""
+        target = float(d.target_pct_off)
+        if (ctx.policy.dedupe_writes and prev is not None and prev.pct_off is not None
+                and not prev.verify_fail
+                and abs(float(prev.pct_off) - target) < 1e-9):
+            # 平台上已经就是这个价了（上一次写成功、只是撮合簿还没刷新）——
+            # 再发一次同样的 PUT 是纯浪费额度，还会让"写了几次"这件事失真。
+            return self._hold(d, Reason.HOLD_NO_CHANGE,
+                              control.text_for(Reason.HOLD_NO_CHANGE),
+                              "平台上已经就是这个价了", keep_target=True), ""
+
+        left = prev.cooldown_left(now, ctx.cooldown) if prev is not None else 0
+        if left:
+            self.log.info(f"  {model_key}: 冷却中（还有 {left}s / 你设的 {ctx.cooldown:.0f}s），"
+                          f"目标 pctOff {fmt(target, 1)} 顺延")
+            return self._hold(d, Reason.HOLD_COOLDOWN,
+                              control.text_for(Reason.HOLD_COOLDOWN),
+                              f"冷却中（还有 {left}s）：你设的每模型冷却 {ctx.cooldown:.0f} 秒，"
+                              f"到点再下发（目标 {fmt(target, 1)}%）",
+                              keep_target=True), ""
+
+        settle = float(ctx.policy.settle_seconds or 0.0)
+        if settle > 0 and prev is not None and prev.pct_off is not None and prev.since:
+            wait = settle - (now - float(prev.since))
+            if wait > 0 and abs(float(prev.pct_off) - target) > 1e-9:
+                # 上一次写还没被平台路由进撮合簿；这时候再推一格，就是拿"我自己的旧价"
+                # 当对手再让一次（历史上 0.1pp 来回跳的成因）。
+                return self._hold(d, Reason.HOLD_COOLDOWN,
+                                  control.text_for(Reason.HOLD_COOLDOWN),
+                                  f"上一次改价还没落到撮合簿（{wait:.0f}s），先不动",
+                                  keep_target=True), ""
+
+        age = time.time() - now
+        if age > DECISION_FRESH_SECONDS:
+            self.log.warn(f"  {model_key}: 这一行的数据已经 {age:.0f}s 旧了，这一拍不改")
+            return self._hold(d, Reason.HOLD_STALE_DATA,
+                              control.text_for(Reason.HOLD_STALE_DATA),
+                              f"数据已 {int(age)}s 旧：宁可不动，下一拍重读"), ""
+
+        return safety.screen(d, self.state, now)
+
+    def _hold(self, d: Decision, reason: Reason, text: str, note: str = "",
+              keep_target: bool = False) -> Decision:
+        """把决定改写成"不动"。`keep_target` = 目标还留着、只是这一拍不下发（冷却）。"""
+        return replace(d, action=HOLD, reason=reason, reason_text=text,
+                       target_pct_off=(d.target_pct_off if keep_target else None),
+                       target_price=(d.target_price if keep_target else None),
+                       delta_pp=None, note=join(d.note, note))
+
+    def _safety_copy(self) -> dict:
+        return {"safety": copy.deepcopy(self.state.get("safety") or {})}
+
+    # -- 停售行 ------------------------------------------------------------
+    def _paused(self, row: dict, ctx: Context, model_key: str, *, slug: str, uuid: str,
+                upid: Any, card: Optional[dict], now: float) -> ModelResult:
+        official = _f(row.get("officialInputPerMtok")) or 0.0
+        pct = _f(row.get("pctOff"))
+        store = pause_mod.PauseStore(self.state)
+        rec = store.get(model_key)
+        ref_pct, ref_units, floor_pct = market_snapshot(card, official)
+        resume, why = self.resume(rec, model_key, slug, uuid, ref_pct, now, ctx.live)
+        if resume:
+            row = dict(row)
+            row["enabled"] = True
+            return self.evaluate(row, ctx)
+        rec = store.get(model_key) or rec
+        note = (control.text_for(Reason.HOLD_PAUSED) if rec is None
+                else pause_mod.status_text(rec, ref_pct, now))
+        fields = {} if rec is None else pause_mod.row_fields(rec, ref_pct)
+        return ModelResult(
+            model=model_key, slug=slug, uuid=uuid, upstream_model=str(upid),
+            action="hold", reason=Reason.HOLD_PAUSED.value,
+            official=official, my_pct_off=pct,
+            my_price=(price_of(official, pct) if pct else None),
+            reason_text=note, model_enabled=False,
+            income_total=(ctx.sales.get("amount_by_model") or {}).get(model_key),
+            ref_price=(official * (1 - ref_pct / 100.0) if ref_pct else None),
+            ref_units=int(ref_units or 0),
+            floor=(official * (1 - floor_pct / 100.0) if floor_pct else None),
+            pause_until=fields.get("pauseUntil"),
+            pause_ref_pct=fields.get("pauseRefPct"),
+            pause_gained_pp=fields.get("pauseGainedPp"),
+            pause_need_pp=fields.get("pauseNeedPp"),
+            pause_ready=fields.get("pauseReady"),
+            pause_blocked=fields.get("pauseBlocked"),
+            data_at=now, action_label="停售",
+            halted=safety.halted_until(self.state, model_key, now) is not None)
+
+    # -- 估计层 ------------------------------------------------------------
+    def _estimate(self, ctx: Context, facts, model_key: str):
+        """统计量只在"有新成交"或第一次见时更新。
+
+        `estimate.update` 是有状态的 EWMA；同一份窗口数据被反复喂进去，会把权重
+        全都堆到同一个观测上，`rate` / `ph_var` 失真。实时模式一拍 20 次，
+        所以必须显式控制更新时机（Policy.estimate_always）。
+        """
+        raw = ctx.store.estimate_raw(model_key)
+        first = raw is None
+        prev = estimate.ModelEstimate.from_state(model_key, raw)
+        new_sales = int((ctx.sales.get("new_by_model") or {}).get(model_key) or 0)
+        if not (ctx.policy.estimate_always or first or new_sales > 0):
+            return prev
+        est = estimate.update(
+            prev, facts, new_sales=new_sales,
+            window_sales=int((ctx.sales.get("window_by_model") or {}).get(model_key) or 0),
+            window=float(ctx.sales.get("window") or 1800.0), now=ctx.now)
+        ctx.store.put_estimate(model_key, est.to_state())
+        return est
+
+    # -- 结论 -> 行 --------------------------------------------------------
+    def _result(self, d: Decision, ctx: Context, row: dict, model_key: str, *,
+                slug: str, uuid: str, upid: Any) -> ModelResult:
+        asks_row = row or {}
+        return ModelResult(
+            model=d.model, slug=slug, uuid=uuid, upstream_model=str(upid),
+            action=d.action,
+            reason=d.reason.value if isinstance(d.reason, Reason) else str(d.reason),
+            official=d.official, my_pct_off=d.my_pct_off, my_price=d.my_price,
+            floor=d.floor, floor_units=d.floor_units,
+            second=d.second, depth=d.depth, sellers=d.sellers,
+            market_min=d.market_min,
+            last_rate=_f((ctx.market.get(model_key) or {}).get("lastRate")),
+            target_pct_off=d.target_pct_off, target_price=d.target_price, delta_pp=d.delta_pp,
+            capped=d.capped, model_enabled=d.model_enabled,
+            reason_text=d.reason_text, note=d.note)
+
+    # -- 日志 --------------------------------------------------------------
+    def _log(self, ctx: Context, d: Decision, result: ModelResult, facts, est,
+             blocked: str) -> None:
+        sig = (result.action, result.reason, result.target_pct_off, result.my_pct_off,
+               result.capped, result.halted, result.model_enabled, result.pause_blocked,
+               blocked or "")
+        prev = ctx.tick.seen.get(result.model)
+        ctx.tick.seen[result.model] = sig
+        if prev != sig:
+            ctx.tick.changed_at[result.model] = ctx.now
+        if prev == sig and not ctx.policy.log_unchanged:
+            return
+        self.log.decision({
+            "model": result.model, "action": d.action, "reason": d.reason.value,
+            "reasonText": d.reason_text, "note": d.note,
+            "official": facts.official, "my_pct_off": d.my_pct_off, "my_price": d.my_price,
+            "floor": d.floor, "floor_units": d.floor_units,
+            "last_sale_ago": facts.last_sale_ago, "farm_sales": result.farm_sales,
+            "sellers": d.sellers, "second": d.second,
+            "market_min": facts.market_min, "last_rate": result.last_rate,
+            "target_pct_off": d.target_pct_off, "target_price": d.target_price,
+            "anchor_pct_off": d.anchor_pct_off, "strategy": d.strategy,
+            "sales_rate": est.rate, "removed_mine": facts.removed,
+            "stale_dropped": facts.stale,
+            "safety_blocked": blocked or None,
+            "dry_run": not ctx.live,
+        })

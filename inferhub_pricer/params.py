@@ -68,9 +68,11 @@ SPECS: Tuple[Spec, ...] = (
     Spec("dry_run", True, BOOL, "core", "演练模式",
          "打开时只算不下发；确认没问题再关掉"),
     Spec("auto_run", False, BOOL, "core", "自动跑", "按间隔自己跑一轮，不用手点"),
+    Spec("realtime_repricing", False, BOOL, "advanced", "实时定价",
+         "撮合簿一变就给每个模型重算、该改就立刻改（不再等整分钟）。"
+         "关掉 = 回到按间隔跑整轮"),
     Spec("interval_seconds", 300, INT, "core", "自动跑间隔",
-         "改价后公开簿要约 40~60 秒才刷新，间隔太短没意义还吃限速",
-         minimum=60, maximum=86400, step=30, suffix="秒"),
+         "只在「实时定价」关掉时生效", minimum=60, maximum=86400, step=30, suffix="秒"),
     # 卖法（档位）：这是"我想卖多快"的唯一旋钮 —— 一句话，五个档
     Spec("strategy", "steady", SELECT, "core", "卖法（档位）",
          "决定我的挂价相对市场主力价落在哪一格。价由档位说话，别再靠自动涨价去猜市场。"
