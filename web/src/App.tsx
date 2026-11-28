@@ -167,13 +167,28 @@ export default function App() {
     setIncomeBusy(true)
     try {
       const before = Number(account?.balances?.publisher_earnings ?? NaN)
-      const a = await api.verify()
-      const now = Number(a.balances?.publisher_earnings ?? NaN)
-      setAccount(a)
-      selfAtRef.current = Date.now()
-      setSelfAt(selfAtRef.current)
+      // 一次读"我自己的数据"：余额 + 我的报价 + **收入速率**（同一个读数推进，
+      // 所以刷新收入之后状态条上的速率也立刻跟着变，不用等下一轮）
+      const mine = await api.mine()
+      const [a, st] = await Promise.allSettled([api.verify(), api.status()])
+      if (st.status === "fulfilled") setStatus(st.value)
+      const info = a.status === "fulfilled" ? a.value : null
+      if (info) {
+        setAccount(info)
+        selfAtRef.current = Date.now()
+        setSelfAt(selfAtRef.current)
+      }
+      const now = Number(
+        info?.balances?.publisher_earnings ??
+          mine.balances?.publisherEarningsUsdc ??
+          mine.income?.total ??
+          NaN
+      )
       const diff = Number.isFinite(before) && Number.isFinite(now) ? now - before : null
-      toast.success(`收入 $${fmtUsd(a.balances?.publisher_earnings)}`, {
+      const rate = mine.income?.perSecond
+      const rateText =
+        typeof rate === "number" ? ` · 约 $${fmtUsd(rate * 3600)}/时` : ""
+      toast.success(`收入 $${fmtUsd(now)}${rateText}`, {
         description:
           diff === null
             ? "收入 / 待结 / 余额已更新"

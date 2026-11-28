@@ -35,6 +35,7 @@ from typing import Optional
 
 from .__about__ import __version__ as VERSION
 from .api import PUBLIC_CATALOG_URL, ApiError, Hub, get_public_json
+from . import income as income_mod
 from . import bounds as bounds_mod
 from . import control, ladder, market as market_mod, rowview, sensing
 from .store import MANUAL_LOCK_SECONDS, ManualRecord, ModelRecord, Store
@@ -72,6 +73,7 @@ PUBLIC_RETRY = 15.0           # 拉取失败后的重试间隔
 # 挂单是"页面看起来实不实时"的关键，能压多快压多快；行情慢一半都没关系。
 LEVELS_POLL = 2.0             # 公开挂单（/v1/models）
 RATES_POLL = 8.0              # 行情快照（/market）
+MINE_POLL = 5.0               # 我自己的数据（余额/收益/我的报价）：两个小请求，5 秒一次
 PUBLIC_TIMEOUT = 45.0         # 公开接口超时（/v1/models 实测最慢 25s+）
 
 
@@ -350,6 +352,9 @@ class Console:
         self._verify: tuple[float, dict] | None = None
         # 收入速率：上一次"读到余额"的时刻 + 累计值（演练 / 刷新也算一次读数）
         self._income: dict = dict((self.state or {}).get("income") or {})
+        self._mine_lock = threading.Lock()      # 保护 _income（ticker 和跑一轮都会推进它）
+        self.mine: dict = {"ts": 0.0, "pool": {}, "asks": {}, "error": ""}
+        self._mine_stop = threading.Event()
         self._live: dict = {}
         self._live_ts = 0.0
         self.public = PublicMarket(mine=self._my_positions, live=self._my_live,
@@ -361,6 +366,7 @@ class Console:
         threading.Thread(target=self._auto_loop, name="auto-pricer", daemon=True).start()
         threading.Thread(target=self._pause_loop, name="pause-watcher", daemon=True).start()
         threading.Thread(target=self._market_loop, name="market-tick", daemon=True).start()
+        threading.Thread(target=self._mine_loop, name="mine-tick", daemon=True).start()
 
     # ---------- 配置 / 状态 ----------
     def _load_cfg(self) -> dict:
@@ -847,11 +853,12 @@ class Console:
             self._partial_ts = 0.0
             engine = Engine(self.get_hub(), self.cfg, self.state, self.log,
                             on_progress=lambda rows, rep: self._publish_partial(rows, rep, live),
-                            income_mark=self._income)
+                            income_mark=dict(self._income))
             report = engine.run(live=live)
             if report.income_mark:
                 # 每一次读数都推进起点（演练也算）：这个数就是"两次读数之间"的平均收入。
-                self._income = dict(report.income_mark)
+                with self._mine_lock:
+                    self._income = dict(report.income_mark)
             payload = {
                 "ts": time.time(),
                 "mode": "live" if live else "dry",
@@ -1004,6 +1011,94 @@ class Console:
                 self.last = {**self.last, "rows": rows, "ts": time.time()}
             return
 
+    # ---------- 我自己的数据：余额 / 收益 / 我的报价（5 秒）------------------
+    def _mine_loop(self) -> None:
+        """我自己的数据 5 秒刷一次，并推进收入速率。
+
+        为什么可以这么快：`/publisher/pool` 648B、我的报价 23KB（gzip 后 ~3KB），
+        5 秒一次 ≈ 24 次/分钟。收入速率也用这份余额读数推进（`income.advance`），
+        所以「刷新收入」看到的数和状态条上的速率是同一个数 —— 不再只有跑一轮才更新。
+        """
+        while not self._mine_stop.is_set():
+            cfg = dict(self.cfg)
+            if self.demo or not cfg.get("api_key"):
+                self._mine_stop.wait(10.0)
+                continue
+            try:
+                self.refresh_mine(cfg)
+            except Exception as e:  # noqa: BLE001
+                if not self.mine.get("error"):
+                    self.log.warn(f"我的数据刷新失败（{type(e).__name__}: {e}），继续重试")
+                self.mine["error"] = f"{type(e).__name__}: {e}"
+            self._mine_stop.wait(MINE_POLL)
+
+    def refresh_mine(self, cfg: dict | None = None) -> dict:
+        """读一次"我自己的数据"：余额/收益 + 我每个 upstream 的报价。
+
+        返回给界面的那份（`/api/mine`）。余额读数同时推进收入速率。
+        """
+        hub = self.get_hub()
+        pool = hub.pool() or {}
+        asks: dict = {}
+        for u in (pool.get("upstreams") or []):
+            slug = u.get("upstreamSlug")
+            if not slug or not (u.get("total") or 0) > 0:
+                continue
+            try:
+                tab = hub.upstream_asks(slug) or {}
+            except Exception:  # noqa: BLE001  一个 upstream 失败不影响别的
+                continue
+            asks[slug] = {r.get("upstreamCatalogModelId"): r.get("pctOff")
+                          for r in (tab.get("asks") or [])
+                          if r.get("upstreamCatalogModelId")}
+        raw_total = (pool.get("balances") or {}).get("publisherEarningsUsdc")
+        try:
+            total = float(raw_total) if raw_total not in (None, "") else None
+        except (TypeError, ValueError):
+            total = None
+        now = time.time()
+        with self._mine_lock:
+            if total is not None:
+                self._income = income_mod.advance(self._income, total, now)
+            inc = income_mod.fields(self._income)
+        with self.lock:
+            changed = (pool != self.mine.get("pool")) or (asks != self.mine.get("asks"))
+            self.mine = {"ts": now, "pool": pool, "asks": asks, "error": ""}
+            snap = {"ts": now, "balances": pool.get("balances") or {},
+                    "upstreams": pool.get("upstreams") or [], "totals": pool.get("totals") or {},
+                    "asks": asks, "income": inc}
+        if changed:
+            self._patch_my_prices(asks)
+            self.bump()
+        return snap
+
+    def _patch_my_prices(self, asks: dict) -> None:
+        """平台上「我的报价」变了（比如你在官方后台改的）-> 立刻改到行上。
+
+        只改「我的价」这几个字段：目标价 / 原因 / 决策都属于上一轮，不能跟着变。
+        """
+        last = self.last
+        if not last:
+            return
+        rows = list(last.get("rows") or [])
+        touched = False
+        for i, row in enumerate(rows):
+            pct = (asks.get(row.get("slug")) or {}).get(row.get("uuid"))
+            if pct is None:
+                continue
+            try:
+                pct = round(float(pct), 1)
+            except (TypeError, ValueError):
+                continue
+            if row.get("myPctOff") is not None and abs(float(row["myPctOff"]) - pct) < 1e-9:
+                continue
+            official = row.get("official")
+            price = round(float(official) * (1 - pct / 100.0), 8) if official else None
+            rows[i] = rowview.patch(row, {"myPctOff": pct, "myPrice": price})
+            touched = True
+        if touched:
+            self.last = {**last, "rows": rows}
+
     # ---------- 数据同步：挂单 2 秒、行情 8 秒 ------------------------------
     def _market_loop(self) -> None:
         """把"挂单"和"行情"按它们各自的节拍刷到最新（变了才推给浏览器）。
@@ -1132,12 +1227,15 @@ class Console:
         last = self.last or {}
         interval = max(60, int(self.cfg.get("interval_seconds") or 300))
         auto = bool(self.cfg.get("auto_run")) and bool(self.cfg.get("api_key"))
+        running = self.job.get("state") == "running"
         next_in = None
         next_at = None
-        if auto:
+        if auto and not running:
+            # 倒计时 = "距下一次自动跑还有多久"（从上一轮跑完算起，和 _auto_loop 的判据一致）
             due = (self._last_attempt or time.time()) + interval
             next_at = due
             next_in = max(0, int(due - time.time()))
+        mine_ts = float(self.mine.get("ts") or 0.0)
         return {
             "ok": True, "version": VERSION, "demo": self.demo,
             "rev": self.rev,
@@ -1150,7 +1248,13 @@ class Console:
             "intervalSeconds": interval,
             "nextRunIn": next_in,
             "nextRunAt": next_at,
-            "running": self.job.get("state") == "running",
+            "lastRunAt": last.get("ts"),
+            "running": running,
+            # 我自己的数据（5 秒一刷）：余额 / 收益 / 收入速率 / 数据有多新
+            "balances": ((self.mine.get("pool") or {}).get("balances") or {}),
+            "income": income_mod.fields(self._income),
+            "mineTs": mine_ts or None,
+            "mineAge": round(time.time() - mine_ts, 1) if mine_ts else None,
             "job": self.job.get("state"),
             "lastMode": last.get("mode"),
             "lastTs": last.get("ts"),
@@ -1262,6 +1366,8 @@ class Handler(BaseHTTPRequestHandler):
                 if want.isdigit() and int(want) == int(getattr(CONSOLE, "rev", -1)):
                     return self._not_modified()      # 没变化：304，连 26KB 都不发
                 return self._json(CONSOLE.snapshot_payload())
+            if path == "/api/mine":
+                return self._json(CONSOLE.refresh_mine())         # GET = 立刻刷一次
             if path == "/api/accounts":
                 return self._json(CONSOLE.accounts((q.get("slug") or [""])[0]))
             if path == "/api/logs":
@@ -1290,6 +1396,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/run-sync":
                 return self._json(CONSOLE.run(live_requested=bool(body.get("live")),
                                               force_dry=bool(body.get("dry"))))
+            if path == "/api/mine":
+                return self._json(CONSOLE.refresh_mine())
             if path == "/api/ask":
                 return self._json(CONSOLE.manual_ask(str(body.get("slug") or ""),
                                                      str(body.get("uuid") or ""),

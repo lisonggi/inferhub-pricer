@@ -17,7 +17,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from .api import Hub
 from . import bounds as bounds_mod
-from . import control, estimate, market as market_mod, pause as pause_mod, rowview, safety, sensing
+from . import control, estimate, income, market as market_mod, pause as pause_mod, rowview, safety, sensing
 from .store import ManualRecord, ModelRecord, RecheckRecord, Store
 from .control import Decision, Reason
 from .log import Log
@@ -27,7 +27,8 @@ from . import ladder as ladder_map
 from .sensing import f as _f, i as _i
 
 SALES_WINDOW = 30 * 60            # 成交流水窗口：最近这么久内有这个模型的成交才算"卖得掉"
-INCOME_MIN_SPAN = 30.0          # 两次运行至少隔这么久才算收入速率（连点刷新别除出离谱的数）
+# 收入速率的最小间隔：算法只有一份（income.py），这里只是转出去给测试/调用方看
+INCOME_MIN_SPAN = income.MIN_SPAN
 BOOK_MIN_ROUNDS = 2               # 连续这么多轮"撮合簿里没我"才下结论（躲开改价后的目录延迟）
 # 这一行的价和撮合簿是 now 那一刻读的；如果算到要写的时候已经过去这么久，
 # 那就宁可这一轮不动 —— 拿旧数据下单比不动更糟（价格是实时变的东西）。
@@ -411,31 +412,12 @@ class Engine:
             amounts = sales.get("amount_by_model") or {}
             total = round(sum(float(v or 0.0) for v in amounts.values()), 6)
             source = "ledger"
-        mark = dict(self.income_mark or {})
-        if mark and str(mark.get("source") or "") != source:
-            mark = {}                        # 换了口径就别相减（余额 vs 流水累加）
-
-        prev_usd = _f(mark.get("usd"))
-        prev_at = _f(mark.get("at"))
-        out = {"total": round(total, 6), "source": source,
-               "usd": prev_usd, "at": prev_at,
-               "span": float(_f(mark.get("span")) or 0.0),
-               "perSecond": _f(mark.get("perSecond"))}
-
-        span = (now - prev_at) if prev_at else 0.0
-        measured = False
-        if prev_usd is None:
-            out.update({"usd": round(total, 6), "at": now, "span": 0.0})   # 第一次：只记起点
-        elif span >= INCOME_MIN_SPAN:
-            delta = total - prev_usd
-            measured = True
-            out.update({"usd": round(total, 6), "at": now, "span": span,
-                        "perSecond": delta / span})
-
-        report.income_total = total
+        # 算法只有一份（income.py）：控制台每 5 秒也在用同一个 mark 推进，
+        # 所以"状态条上的速率"和"跑一轮算出来的速率"永远是同一个数。
+        out = income.advance(self.income_mark, total, now, source=source)
+        report.income_total = out.get("total")
         # 没测出来（第一次 / 间隔太短）就不给"这一段赚了多少"，界面显示 — 而不是 0
-        report.income_usd = (round(total - prev_usd, 6) if measured and prev_usd is not None
-                             else None)
+        report.income_usd = out.get("delta")
         report.income_second = out.get("perSecond")
         report.income_span = float(out.get("span") or 0.0)
         report.income_at = out.get("at")

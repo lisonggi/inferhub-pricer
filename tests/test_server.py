@@ -798,6 +798,57 @@ class TestAuth(ServerTestBase):
             srv.TOKEN = ""
 
 
+class TestMine(ServerTestBase):
+    """我自己的数据：余额 / 收益 / 我的报价 —— 5 秒一刷，收入速率跟着一起推进。"""
+
+    def _pool(self, balance):
+        return {"balances": {"publisherEarningsUsdc": f"{balance:.6f}"},
+                "totals": {"total": 3, "routable": 3},
+                "upstreams": [{"upstreamSlug": "cc", "upstreamPrefix": "cc",
+                               "total": 3, "routable": 3, "avgRemainingPct": 70.0}]}
+
+    def test_refresh_reads_balance_and_advances_the_income_rate(self):
+        c = self.console
+        c.mine = {"ts": 0.0, "pool": {}, "asks": {}, "error": ""}
+        c._income = {"total": 9.94, "usd": 9.94, "at": time.time() - 600.0,
+                     "source": "balance", "span": 600.0, "perSecond": 0.0001,
+                     "delta": 0.06}
+        hub = FakeHub(market={}, cards=[], pool=self._pool(10.0),
+                      asks={"cc": {"upstreamSlug": "cc", "providerCount": 3, "asks": []}})
+        with mock.patch.object(c, "get_hub", return_value=hub):
+            out = c.refresh_mine()
+        self.assertAlmostEqual(float(out["balances"]["publisherEarningsUsdc"]), 10.0, places=6)
+        # 10.00 - 9.94，隔了约 600 秒
+        self.assertAlmostEqual(out["income"]["perSecond"], 0.06 / 600.0, places=6)
+        # 状态条读的是 /api/status（不是每轮的报告），所以这里必须有
+        st = self.get("/api/status")
+        self.assertAlmostEqual(st["income"]["perSecond"], 0.06 / 600.0, places=6)
+        self.assertAlmostEqual(float(st["balances"]["publisherEarningsUsdc"]), 10.0, places=6)
+        self.assertIsNotNone(st["mineAge"])
+
+    def test_my_price_changes_show_up_on_the_rows(self):
+        """平台上「我的报价」变了（比如在官方后台改的）-> 行上的我的价立刻跟着变。"""
+        c = self.console
+        c.last = {"ts": time.time(), "rows": [{
+            "model": "cc/opus", "slug": "cc", "uuid": "cc-m1", "official": 10.0,
+            "myPctOff": 60.0, "myPrice": 4.0, "reason": "aligned",
+        }]}
+        c._patch_my_prices({"cc": {"cc-m1": 55.0}})
+        row = c.last["rows"][0]
+        self.assertAlmostEqual(row["myPctOff"], 55.0)
+        self.assertAlmostEqual(row["myPrice"], 4.5)
+
+    def test_api_mine_refreshes_on_request(self):
+        """GET /api/mine = 立刻刷一次（"刷新收入"按钮就是打这个）。"""
+        c = self.console
+        c.mine = {"ts": 0.0, "pool": {}, "asks": {}, "error": ""}
+        hub = FakeHub(market={}, cards=[], pool=self._pool(11.0), asks={})
+        with mock.patch.object(c, "get_hub", return_value=hub):
+            out = self.get("/api/mine")
+        self.assertAlmostEqual(float(out["balances"]["publisherEarningsUsdc"]), 11.0, places=6)
+        self.assertIn("income", out)
+
+
 class TestPublicMarket(ServerTestBase):
     def setUp(self):
         self.catalog = copy.deepcopy(CATALOG_JSON)

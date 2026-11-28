@@ -43,13 +43,13 @@ function pad(n: number) {
   return n < 10 ? `0${n}` : String(n)
 }
 
-function Countdown({ at }: { at: number | null | undefined }) {
+function Countdown({ at, fallback }: { at: number | null | undefined; fallback?: string }) {
   const [now, setNow] = useState(() => Date.now() / 1000)
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now() / 1000), 1000)
     return () => clearInterval(t)
   }, [])
-  if (!at) return <span className="text-muted-foreground">—</span>
+  if (!at) return <span className="text-muted-foreground">{fallback ?? "—"}</span>
   const left = Math.max(0, Math.round(at - now))
   return (
     <span className="num">
@@ -273,10 +273,16 @@ export function StatusRail(props: Props) {
             自动跑
           </label>
           <span className="text-muted-foreground">下一轮</span>
-          <Countdown at={status?.nextRunAt} />
+          <Countdown
+            at={status?.nextRunAt}
+            fallback={running ? "运行中" : status?.autoRun ? "—" : "手动"}
+          />
           {typeof props.lastUpdate === "number" && (
-            <span className="num text-[10px] text-muted-foreground" title="这份快照是什么时候算出来的">
-              · 快照 {ageText(props.lastUpdate, props.nowAt)}
+            <span
+              className="num text-[10px] text-muted-foreground"
+              title="这一份决策是什么时候算出来的（倒计时看左边）"
+            >
+              · 数据 {ageText(props.lastUpdate, props.nowAt)}
             </span>
           )}
         </div>
@@ -296,8 +302,33 @@ export function StatusRail(props: Props) {
             tone={(sum?.mismatch ?? 0) > 0 ? "down" : "up"}
             title={`回读校验通过 ${sum?.verified ?? 0} 个${sum?.mismatch ? `，不一致 ${sum.mismatch} 个` : ""}`}
           />
-          <IncomeMeter perSecond={sum?.incomePerSecond} usd={sum?.incomeUsd}
-                       span={sum?.incomeSpan} />
+          <Counter
+            label="收益"
+            value={`$${fmtUsd(Number(
+              status?.balances?.publisherEarningsUsdc ??
+                status?.balances?.publisher_earnings ??
+                0
+            ))}`}
+            tone="brass"
+            title={`平台累计收益（每 5 秒读一次${typeof status?.mineAge === "number"
+              ? `，${Math.max(0, status.mineAge).toFixed(0)} 秒前读到`
+              : ""}）`}
+          />
+          <Counter
+            label="余额"
+            value={`$${fmtUsd(Number(
+              status?.balances?.consumerBalanceUsdc ??
+                status?.balances?.consumer_balance ??
+                0
+            ))}`}
+            tone="plain"
+            title="消费余额（每 5 秒读一次）"
+          />
+          <IncomeMeter
+            perSecond={status?.income?.perSecond ?? sum?.incomePerSecond}
+            usd={status?.income?.usd ?? sum?.incomeUsd}
+            span={status?.income?.span ?? sum?.incomeSpan}
+          />
           {halted > 0 && (
             <Counter
               label="熔断"

@@ -15,6 +15,15 @@ export interface Status {
   nextRunIn: number | null
   /** 下一轮的计划时间（绝对秒级时间戳）：前端自己倒数，不用等轮询 */
   nextRunAt?: number | null
+  /** 上一轮跑完的时刻（倒计时就是从这一刻 + 间隔算的） */
+  lastRunAt?: number | null
+  /** 我自己的余额（5 秒一刷） */
+  balances?: Record<string, string>
+  /** 收入速率：5 秒一刷，不再只有跑一轮才更新 */
+  income?: IncomeFields
+  /** 我的数据是什么时候读的 / 现在多旧（秒） */
+  mineTs?: number | null
+  mineAge?: number | null
   running?: boolean
   job?: "idle" | "running" | "done" | "error"
   failStreak?: number
@@ -143,6 +152,26 @@ export interface Row {
   /** 改价前的折扣（已下发才有），便于界面显示 "97.7% → 97.1%" */
   prevPctOff?: number | null
   writeError?: string
+}
+
+/** 收入速率（USD/秒；span = 这一段有多长） */
+export interface IncomeFields {
+  perSecond: number | null
+  usd: number | null
+  total: number | null
+  span: number
+  at: number | null
+  source?: string
+}
+
+/** /api/mine：我自己的数据（余额 / 收益 / 我的报价 / 收入速率） */
+export interface MineSnapshot {
+  ts: number
+  balances: Record<string, string>
+  upstreams: Array<Record<string, unknown>>
+  totals: Record<string, unknown>
+  asks: Record<string, Record<string, number | null>>
+  income: IncomeFields
 }
 
 export interface Snapshot {

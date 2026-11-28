@@ -1,4 +1,4 @@
-import type { AccountInfo, Config, Job, MarketSnapshot, Schema, Snapshot, Status } from "@/types"
+import type { AccountInfo, Config, Job, MarketSnapshot, Schema, MineSnapshot, Snapshot, Status } from "@/types"
 
 // ---- 访问 token（绑定非本机地址时后端会要求）----
 function readToken(): string {
@@ -45,6 +45,8 @@ export const api = {
   status: () => req<Status>("/api/status"),
   schema: () => req<Schema>("/api/schema"),
   market: (force = false) => req<MarketSnapshot>(`/api/market${force ? "?force=1" : ""}`),
+  /** 立刻读一次"我自己的数据"（余额 / 收益 / 我的报价），顺带推进收入速率 */
+  mine: () => req<MineSnapshot>(`/api/mine`),
   verify: () => req<AccountInfo>("/api/verify"),
   config: () => req<Config>("/api/config"),
   saveConfig: (patch: Partial<Config>) =>
