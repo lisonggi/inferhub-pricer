@@ -130,17 +130,23 @@ function WalletBadge({ balances, mineAge }: {
 }) {
   const earn = Number(balances?.publisherEarningsUsdc ?? balances?.publisher_earnings ?? 0)
   const cash = Number(balances?.consumerBalanceUsdc ?? balances?.consumer_balance ?? 0)
+  const pending = Number(balances?.payout_pending ?? 0)
   const age = typeof mineAge === "number"
     ? `，${Math.max(0, mineAge).toFixed(0)} 秒前读到`
     : ""
   return (
     <span
       className="flex items-baseline gap-1"
-      title={`平台累计收益 $${fmtUsd(earn)}；消费余额 $${fmtUsd(cash)}（每 5 秒读一次${age}）`}
+      title={`平台累计收益 $${fmtUsd(earn)}；消费余额 $${fmtUsd(cash)}${
+        pending ? `；待结 $${fmtUsd(pending)}` : ""
+      }（后台每 6 秒读一次${age}）`}
     >
       <span className="text-[10px] uppercase tracking-wide text-muted-foreground">钱包</span>
       <span className="num text-[13px] font-semibold brass">${fmtUsd(earn)}</span>
       <span className="text-[10px] text-muted-foreground">/ 余 ${fmtUsd(cash)}</span>
+      {pending > 0 && (
+        <span className="text-[10px] text-muted-foreground">· 待结 ${fmtUsd(pending)}</span>
+      )}
     </span>
   )
 }
@@ -296,56 +302,6 @@ export function StatusRail(props: Props) {
 
         </div>
 
-        {/* 本轮计数：单独一行（w-full 强制换行），窄屏也不会把上面的按钮挤扁 */}
-        <div
-          className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/60 pt-1 text-[11px]"
-          aria-live="polite"
-          aria-atomic="true"
-        >
-          <Counter label="模型" value={rows.length || "—"} />
-          <Counter label="待改" value={sum?.would_change ?? 0} tone={(sum?.would_change ?? 0) ? "brass" : "plain"} />
-          <Counter label="已改" value={sum?.changed ?? 0} tone="plain" />
-          <Counter
-            label="回读"
-            value={sum?.verified ?? 0}
-            tone={(sum?.mismatch ?? 0) > 0 ? "down" : "up"}
-            title={`回读校验通过 ${sum?.verified ?? 0} 个${sum?.mismatch ? `，不一致 ${sum.mismatch} 个` : ""}`}
-          />
-          <WalletBadge balances={status?.balances} mineAge={status?.mineAge} />
-          <IncomeMeter
-            perSecond={status?.income?.perSecond ?? sum?.incomePerSecond}
-            usd={status?.income?.usd ?? sum?.incomeUsd}
-            span={status?.income?.span ?? sum?.incomeSpan}
-          />
-          {halted > 0 && (
-            <Counter
-              label="熔断"
-              value={halted}
-              tone="down"
-              title="系统自己熔断了（连续同向改价触发，默认 30 分钟）：可以手动解除，或等它自己到点"
-            />
-          )}
-          {dumping > 0 && (
-            <Counter
-              label="防砸价"
-              value={dumping}
-              tone="down"
-              title="有人挂出离谱低价（低于恶意砸价线），这些模型我不跟 —— 不是熔断，下一轮会自己重判"
-            />
-          )}
-          {capped > 0 && <Counter label="封顶" value={capped} tone="plain" title="折扣已经到自己的最高折扣，不能再更便宜" />}
-          {paused > 0 && <Counter label="停售" value={paused} tone="plain" />}
-          {!!status?.failStreak && (
-            <span className="text-destructive" title="连续失败轮数">连败 {status.failStreak}</span>
-          )}
-          {status?.sell?.state === "running" && (
-            <span className="flex items-center gap-1 brass">
-              <Loader2 className="h-3 w-3 animate-spin" />
-              停售 {status.sell.done}/{status.sell.total}
-            </span>
-          )}
-        </div>
-
         {/* 动作 */}
         <div className="ml-auto flex items-center gap-1.5">
           <nav className="mr-1 hidden items-center gap-0.5 rounded-sm border border-border p-0.5 sm:flex" aria-label="视图">
@@ -431,6 +387,57 @@ export function StatusRail(props: Props) {
             )}
           </Button>
         </div>
+
+        {/* 本轮计数：单独一行（w-full 强制换行），窄屏也不会把上面的按钮挤扁 */}
+        <div
+          className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/60 pt-1 text-[11px]"
+          aria-live="polite"
+          aria-atomic="true"
+        >
+          <Counter label="模型" value={rows.length || "—"} />
+          <Counter label="待改" value={sum?.would_change ?? 0} tone={(sum?.would_change ?? 0) ? "brass" : "plain"} />
+          <Counter label="已改" value={sum?.changed ?? 0} tone="plain" />
+          <Counter
+            label="回读"
+            value={sum?.verified ?? 0}
+            tone={(sum?.mismatch ?? 0) > 0 ? "down" : "up"}
+            title={`回读校验通过 ${sum?.verified ?? 0} 个${sum?.mismatch ? `，不一致 ${sum.mismatch} 个` : ""}`}
+          />
+          <WalletBadge balances={status?.balances} mineAge={status?.mineAge} />
+          <IncomeMeter
+            perSecond={status?.income?.perSecond ?? sum?.incomePerSecond}
+            usd={status?.income?.usd ?? sum?.incomeUsd}
+            span={status?.income?.span ?? sum?.incomeSpan}
+          />
+          {halted > 0 && (
+            <Counter
+              label="熔断"
+              value={halted}
+              tone="down"
+              title="系统自己熔断了（连续同向改价触发，默认 30 分钟）：可以手动解除，或等它自己到点"
+            />
+          )}
+          {dumping > 0 && (
+            <Counter
+              label="防砸价"
+              value={dumping}
+              tone="down"
+              title="有人挂出离谱低价（低于恶意砸价线），这些模型我不跟 —— 不是熔断，下一轮会自己重判"
+            />
+          )}
+          {capped > 0 && <Counter label="封顶" value={capped} tone="plain" title="折扣已经到自己的最高折扣，不能再更便宜" />}
+          {paused > 0 && <Counter label="停售" value={paused} tone="plain" />}
+          {!!status?.failStreak && (
+            <span className="text-destructive" title="连续失败轮数">连败 {status.failStreak}</span>
+          )}
+          {status?.sell?.state === "running" && (
+            <span className="flex items-center gap-1 brass">
+              <Loader2 className="h-3 w-3 animate-spin" />
+              停售 {status.sell.done}/{status.sell.total}
+            </span>
+          )}
+        </div>
+
       </div>
     </header>
   )

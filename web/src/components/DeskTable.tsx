@@ -9,7 +9,7 @@ import { Loader2, Power, Search } from "lucide-react"
 
 import { PriceRuler } from "@/components/PriceRuler"
 import { Button } from "@/components/ui/button"
-import { cn, fmtPct, fmtPrice } from "@/lib/utils"
+import { cn, fmtPct, fmtPrice, timeAgo } from "@/lib/utils"
 import type { Row, Snapshot, Status } from "@/types"
 
 interface Props {
@@ -25,6 +25,26 @@ interface Props {
   onClearHalt: (models: string[]) => Promise<void>
   onSetSell: (models: string[], enabled: boolean, minutes?: number) => Promise<void>
   sellJob?: Status["sell"]
+  /** 撮合簿上一次读到的时刻（界面自己算"几秒前"，每秒走） */
+  deskTs?: number | null
+}
+
+/** 数据年龄：每秒自己走，只让这一小块重渲染（整张表不跟着刷新）。 */
+function DataAge({ deskTs, snapTs }: { deskTs?: number | null; snapTs?: number | null }) {
+  const now = useNow() / 1000
+  const ts = deskTs ?? snapTs
+  if (!ts) return null
+  const decided = snapTs
+    ? new Date(snapTs * 1000).toLocaleTimeString("zh-CN", { hour12: false })
+    : "—"
+  return (
+    <span
+      className="num"
+      title={`市场数字：${new Date(ts * 1000).toLocaleTimeString("zh-CN", { hour12: false })} 读到（后台每 3 秒读一次撮合簿）；这一份决策算于 ${decided}`}
+    >
+      数据 {timeAgo(now - ts)}
+    </span>
+  )
 }
 
 /** 每秒走一次的时钟（只在停售行里用，别让整张表跟着重渲染）。 */
@@ -394,7 +414,7 @@ export function DeskTable(props: Props) {
               停售 {sellJob.done}/{sellJob.total}
             </span>
           )}
-          {snap?.ts ? <span className="num">快照 {new Date(snap.ts * 1000).toLocaleTimeString("zh-CN", { hour12: false })}</span> : null}
+          <DataAge deskTs={props.deskTs} snapTs={snap?.ts ?? null} />
         </span>
       </div>
 

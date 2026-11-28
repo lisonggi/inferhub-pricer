@@ -27,23 +27,6 @@ import type {
   AccountInfo, Config, LogLine, MarketSnapshot, Row, Schema, Snapshot, Status,
 } from "@/types"
 
-/** 平台上余额字段的名字 -> 中国人一眼看懂的说法。收入放最前面，那是真正在意的数。 */
-const MONEY_LABELS: Record<string, string> = {
-  publisher_earnings: "累计收入",
-  payout_pending: "待结",
-  consumer_balance: "余额",
-}
-
-/** [key, 中文标签, 原值]；认识的按 收入/待结/余额 排，不认识的原样列在后面 */
-function moneyRows(balances?: Record<string, string>): Array<[string, string, string]> {
-  if (!balances) return []
-  const known = ["publisher_earnings", "payout_pending", "consumer_balance"].filter(
-    (k) => balances[k] !== undefined
-  )
-  const rest = Object.keys(balances).filter((k) => !known.includes(k))
-  return [...known, ...rest].map((k) => [k, MONEY_LABELS[k] ?? k, balances[k]] as [string, string, string])
-}
-
 export default function App() {
   const [status, setStatus] = useState<Status | null>(null)
   const [cfg, setCfg] = useState<Config | null>(null)
@@ -668,16 +651,7 @@ export default function App() {
           {(account.roles ?? []).map((r) => (
             <span key={r} className="rounded-sm border border-border px-1 text-[10px]">{r}</span>
           ))}
-          {/* 累计收益 / 余额 在状态条顶部那个「钱包」里（每 5 秒一刷），这里只留待结，
-              同一个数不显示两遍 */}
-          {moneyRows(account.balances)
-            .filter(([k]) => k === "payout_pending")
-            .map(([k, label, value]) => (
-              <span key={k} className="flex items-center gap-1" title={k}>
-                <span className="text-[10px] text-muted-foreground">{label}</span>
-                <span className="num text-muted-foreground">${fmtUsd(value)}</span>
-              </span>
-            ))}
+          {/* 金额（收益 / 余额 / 待结）只在状态条顶部的「钱包」里显示一处；这里只留身份与动作 */}
           <button
             type="button"
             onClick={() => void refreshIncome()}
@@ -715,7 +689,8 @@ export default function App() {
                 onClearHalt={clearHalt}
                 onSetSell={setSell}
                 sellJob={status?.sell}
-              />
+                deskTs={status?.deskTs ?? null}
+        />
               <div className="max-h-[60dvh] overflow-y-auto border-t border-border xl:hidden">
                 <Inspector
                   row={selectedRow}

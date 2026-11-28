@@ -24,6 +24,11 @@ export interface Status {
   /** 我的数据是什么时候读的 / 现在多旧（秒） */
   mineTs?: number | null
   mineAge?: number | null
+  /** 撮合簿（决策用的那本）是什么时候读的：deskAge 每秒会变，界面自己走 */
+  deskTs?: number | null
+  deskAge?: number | null
+  deskTicks?: number
+  deskPatched?: number
   running?: boolean
   job?: "idle" | "running" | "done" | "error"
   failStreak?: number
