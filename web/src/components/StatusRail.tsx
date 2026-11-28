@@ -9,7 +9,7 @@ import { CircleDot, Loader2, Moon, Play, RefreshCw, Sun, Wallet } from "lucide-r
 
 import { AnimatedNumber } from "@/components/AnimatedNumber"
 import { Button } from "@/components/ui/button"
-import { cn, fmtUsd, timeAgo } from "@/lib/utils"
+import { cn, fmtFixed, fmtUsd, timeAgo } from "@/lib/utils"
 import { resolveTheme, type Theme } from "@/lib/theme"
 import type { Snapshot, Status } from "@/types"
 
@@ -148,14 +148,14 @@ function WalletBadge({ balances, mineAge }: {
       <span className="text-[10px] uppercase tracking-wide text-muted-foreground">钱包</span>
       <AnimatedNumber
         value={earn}
-        format={(v) => `$${fmtUsd(v)}`}
-        className="num text-[13px] font-semibold brass"
+        format={(v) => `$${fmtFixed(v, 6)}`}
+        className="num inline-block min-w-[10ch] text-[13px] font-semibold brass"
       />
       <span className="text-[10px] text-muted-foreground">
-        / 余 <AnimatedNumber value={cash} format={(v) => fmtUsd(v)} />
+        / 余 <AnimatedNumber value={cash} format={(v) => fmtFixed(v, 6)} />
       </span>
       {pending > 0 && (
-        <span className="text-[10px] text-muted-foreground">· 待结 ${fmtUsd(pending)}</span>
+        <span className="text-[10px] text-muted-foreground">· 待结 ${fmtFixed(pending, 6)}</span>
       )}
     </span>
   )
@@ -181,24 +181,33 @@ function IncomeMeter({ perSecond, usd, span, onRefresh, busy }: {
   const label = found[1]
   const rate = typeof perSecond === "number" ? perSecond * factor : null
   const since = typeof span === "number" && span >= 60 ? fmtSpan(span) : null
+  // 小数位**按显示单位固定**：跟着数值大小变（0.009999 -> 6 位、0.01 -> 4 位）会让
+  // 同一行数字在动画中间忽然长短不一，观感就是"抖"。
+  const dp = unit === "s" ? 6 : unit === "m" ? 4 : 3
   // 涨红跌绿（中国习惯）**只给收入**用：收益（钱包）不染涨跌色，保持黄铜。
-  // 0.5% 死区 + 至少隔 8 秒才换色，否则每 6 秒的窗口滑动会让红绿乱闪。
-  const trendRef = useRef<{ v: number; t: number }>({ v: 0, t: 0 })
+  //
+  // 判据就一条：**这一次读数 vs 上一次读数**，大了红、小了绿。
+  //   · 更早的版本加过"8 秒内不换色 + 0.5% 死区"，结果真实的小涨被整段吞掉 ——
+  //     界面上数字明明涨了却不变红（用户看到的就是这个 bug）；
+  //   · 30 秒窗口方向又太钝：平均值缓慢下滑时会连着几分钟都是绿的。
+  // 现在的死区只用来挡"显示上根本没变"（小于千分之一 / 小于最低位），此时**保持**原色。
+  // 换显示单位（×60 / ×3600）时重置，别拿旧口径比。
+  const prevRef = useRef<{ v: number; unit: IncomeUnit } | null>(null)
   const [trend, setTrend] = useState<"rise" | "fall" | "flat">("flat")
   useEffect(() => {
     if (rate === null) return
-    const now = Date.now()
-    const st = trendRef.current
-    if (!st.v) {                                  // 第一次：只记起点，不染色
-      trendRef.current = { v: rate, t: now }
+    const prev = prevRef.current
+    if (!prev || prev.unit !== unit) {
+      prevRef.current = { v: rate, unit }
+      setTrend("flat")
       return
     }
-    const eps = Math.max(Math.abs(st.v) * 0.005, 1e-9)
-    if (Math.abs(rate - st.v) < eps || now - st.t < 8000) return
-    const next = rate > st.v ? "rise" : "fall"
-    trendRef.current = { v: rate, t: now }
-    setTrend(next)
-  }, [rate])
+    const eps = Math.max(Math.abs(prev.v) * 1e-4, 1e-9)
+    const diff = rate - prev.v
+    prevRef.current = { v: rate, unit }
+    if (Math.abs(diff) < eps) return            // 没变：保持上一次的颜色
+    setTrend(diff > 0 ? "rise" : "fall")
+  }, [rate, unit])
   const title = rate === null
     ? "还没有可比的两笔读数：跑一轮或点「刷新收入」之后，这里就按最近几分钟的平均一直更新"
     : `最近这一段（${since ?? "不到 1 分钟"}）赚了 $${fmtUsd(usd ?? 0)}`
@@ -218,9 +227,10 @@ function IncomeMeter({ perSecond, usd, span, onRefresh, busy }: {
       <span className="text-[10px] uppercase tracking-wide text-muted-foreground">收入</span>
       <AnimatedNumber
         value={rate}
-        format={(v) => `$${fmtRate(v)}`}
+        format={(v) => `$${fmtFixed(v, dp)}`}
         className={cn(
-          "num text-[13px] font-semibold",
+          // 固定宽度：数字滚动/位数变化时，后面的「/ 秒」「刷新收入」不会跟着左右跳
+          "num inline-block min-w-[9ch] text-[13px] font-semibold",
           trend === "rise" ? "text-rise" : trend === "fall" ? "text-fall" : "brass"
         )}
       />

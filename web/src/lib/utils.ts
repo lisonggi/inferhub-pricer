@@ -48,6 +48,19 @@ export function pctOffOf(
  * 钱：平台的金额是字符串（"93.617781"），最多 6 位小数，去掉多余的 0，至少留 2 位。
  * 收入 / 待结 / 余额都用它，口径统一。
  */
+/**
+ * 固定小数位（**不裁尾零**）：7.5 -> `7.50`、0.0025 -> `0.002500`。
+ *
+ * 为什么要它：`fmtUsd` 会把尾零裁掉，于是同一个数字在不同时刻长度不一样
+ * （`7.5` / `7.55` / `7.5501`），状态条上后面那些元素就跟着左右跳。
+ * 数字要"滚动"的时候尤其明显 —— 每一帧宽度都可能变。定点 + 等宽数字 = 不跳。
+ */
+export function fmtFixed(v: number | null | undefined, dp = 2): string {
+  const n = typeof v === "string" ? Number(v) : v
+  if (n === null || n === undefined || !Number.isFinite(n)) return DASH
+  return n.toFixed(dp)
+}
+
 export function fmtUsd(v: string | number | null | undefined, maxDp = 6): string {
   const n = typeof v === "string" ? Number(v) : v
   if (n === null || n === undefined || !Number.isFinite(n)) return DASH
