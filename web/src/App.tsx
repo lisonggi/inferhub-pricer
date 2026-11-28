@@ -110,6 +110,23 @@ export default function App() {
     }
   }, [])
 
+  /**
+   * 静默刷新行情：平台推来新快照时后端会 rev+1（SSE 立刻到），这里只换数据。
+   *
+   * 不走 loadMarket 是因为它会打开 loading 态 —— 一轮跑起来每次进度都会 rev+1，
+   * 那样面板会一直闪。整份没变就保留旧对象，React 也就不重渲染。
+   */
+  const refreshMarketQuiet = useCallback(async () => {
+    try {
+      const next = await api.market(false)
+      setMarket((prev) =>
+        prev && prev.ts === next.ts && prev.attempts === next.attempts ? prev : next
+      )
+    } catch {
+      /* 下一次事件再试 */
+    }
+  }, [])
+
   const refreshStatus = useCallback(async () => {
     try {
       setStatus(await api.status())
@@ -253,12 +270,18 @@ export default function App() {
     void loadMarket(false)
   }, [loadMarket])
 
-  // 停在「全市场」页时定时问一次（后端 stale-while-revalidate，自己决定要不要真刷新）
+  // 停在「全市场」页时定时问一次（兜底：推送断了也不会停在旧数据上）
   useEffect(() => {
     if (view !== "book") return
-    const t = setInterval(() => void loadMarket(false), 30000)
+    const t = setInterval(() => void loadMarket(false), 15000)
     return () => clearInterval(t)
   }, [view, loadMarket])
+
+  // 后端收到平台推送的新行情 -> rev+1 -> 这里立刻把面板换成新数据（不闪 loading）
+  useEffect(() => {
+    if (view !== "book") return
+    void refreshMarketQuiet()
+  }, [view, snap?.rev, refreshMarketQuiet])
 
   // 后端在后台刷新行情时自动再来问一次
   useEffect(() => {

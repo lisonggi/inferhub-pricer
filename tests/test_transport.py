@@ -207,6 +207,84 @@ class TestKeepAliveSession(unittest.TestCase):
         sess.assert_not_called()
 
 
+class TestSse(unittest.TestCase):
+    """SSE（`/market/stream`）：按空行分帧，多行 data 拼起来。"""
+
+    def _patch(self, lines, status=200):
+        class FakeResp:
+            def __init__(self):
+                self.status = status
+                self._lines = list(lines)
+
+            def readline(self):
+                return self._lines.pop(0) if self._lines else b""
+
+            def read(self):
+                return b'{"error":"boom"}'
+
+            def getheaders(self):
+                return []
+
+        class FakeConn:
+            def request(self, *a, **kw):
+                pass
+
+            def getresponse(self):
+                return FakeResp()
+
+            def close(self):
+                pass
+
+        return mock.patch.object(transport.http.client, "HTTPSConnection",
+                                 return_value=FakeConn())
+
+    def test_parses_frames_and_skips_heartbeats(self):
+        lines = [b'data: {"a": 1}\n', b"\n",
+                 b": keep-alive\n", b"\n",
+                 b"data: {\"b\":\n", b"data: 2}\n", b"\n",
+                 b""]
+        with self._patch(lines):
+            got = list(transport.sse_json("https://x.test/api/market/stream"))
+        self.assertEqual(got, [{"a": 1}, {"b": 2}])
+
+    def test_non_200_raises_so_the_caller_can_fall_back(self):
+        with self._patch([b""], status=403):
+            with self.assertRaises(RuntimeError) as ctx:
+                list(transport.sse_json("https://x.test/api/market/stream"))
+        self.assertIn("403", str(ctx.exception))
+
+    def test_sends_the_event_stream_accept_header(self):
+        seen = {}
+
+        class FakeResp:
+            status = 200
+
+            def readline(self):
+                return b""
+
+            def read(self):
+                return b""
+
+        class FakeConn:
+            def request(self, method, target, headers=None, body=None):
+                seen.update(method=method, target=target, headers=headers or {})
+
+            def getresponse(self):
+                return FakeResp()
+
+            def close(self):
+                pass
+
+        with mock.patch.object(transport.http.client, "HTTPSConnection",
+                               return_value=FakeConn()):
+            list(transport.sse_json("https://x.test/api/market/stream?x=1",
+                                    headers={"Authorization": "Bearer k"}))
+        self.assertEqual(seen["method"], "GET")
+        self.assertEqual(seen["target"], "/api/market/stream?x=1")
+        self.assertEqual(seen["headers"].get("Accept"), "text/event-stream")
+        self.assertEqual(seen["headers"].get("Authorization"), "Bearer k")
+
+
 class TestRateLimiter(unittest.TestCase):
     def test_wait_reserves_several_slots_at_once(self):
         """并发写要一次预留 n 个名额，不能让 n 个线程各自排队把自己挤成串行。"""

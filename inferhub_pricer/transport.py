@@ -205,6 +205,55 @@ def http_request(method: str, url: str, headers=None, data=None, timeout: float 
     return first if first is not None else (0, b"", {}, RuntimeError("no transport"))
 
 
+def sse_json(url: str, headers=None, idle_timeout: float = 180.0, insecure_tls: bool = False):
+    """读服务端推送（text/event-stream），每凑满一帧就 yield 解析好的 JSON。
+
+    为什么单独一条连接：行情推送（`/market/stream`）是一条长连接，平台每次发布
+    新快照就推一帧（实测 30~60 秒一帧）。轮询只能"过期了才知道"，推送是"它一有
+    我们就有"—— 面板的滞后从"最多 30 秒"变成"一次往返"。
+
+    连接断了就正常 return（调用方重连）；`idle_timeout` 是空闲多久算死掉。
+    """
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not parts.hostname:
+        raise RuntimeError("SSE 只支持 https")
+    target = (parts.path or "/") + (("?" + parts.query) if parts.query else "")
+    hdrs = {"Accept": "text/event-stream"}
+    hdrs.update({k: v for k, v in (headers or {}).items() if k.lower() != "accept"})
+    conn = http.client.HTTPSConnection(parts.hostname, parts.port or 443,
+                                       timeout=max(5.0, float(idle_timeout)),
+                                       context=_urllib_context(insecure_tls))
+    try:
+        conn.request("GET", target, headers=hdrs)
+        r = conn.getresponse()
+        if r.status != 200:
+            detail = (r.read() or b"")[:300].decode("utf-8", "replace")
+            raise RuntimeError(f"HTTP {r.status}: {detail}")
+        buf = []
+        while True:
+            line = r.readline()
+            if not line:
+                return                       # 服务端关了这条流
+            line = line.rstrip(b"\r\n")
+            if not line:
+                if buf:
+                    raw = "\n".join(buf)
+                    buf = []
+                    try:
+                        yield json.loads(raw)
+                    except json.JSONDecodeError:
+                        yield raw
+                continue
+            if line.startswith(b"data:"):
+                buf.append(line[5:].lstrip().decode("utf-8", "replace"))
+            # ":" 开头是心跳注释；event: / id: 这里用不上
+    finally:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def http_json(method: str, url: str, headers=None, data=None, timeout: float = HTTP_TIMEOUT,
               transport: str = "auto", insecure_tls: bool = False, session: bool = False):
     status, body, _hdrs, err = http_request(method, url, headers=headers, data=data,

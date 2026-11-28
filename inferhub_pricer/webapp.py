@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Optional
 
 from .__about__ import __version__ as VERSION
-from .api import PUBLIC_CATALOG_URL, ApiError, Hub, get_public_json
+from .api import PUBLIC_CATALOG_URL, ApiError, Hub, get_public_json, market_stream
 from . import bounds as bounds_mod
 from . import control, ladder, market as market_mod, rowview, sensing
 from .store import MANUAL_LOCK_SECONDS, ManualRecord, ModelRecord, Store
@@ -88,7 +88,7 @@ class PublicMarket:
     策略：stale-while-revalidate —— 有数据立刻返回，过期就在后台刷新，永不阻塞请求。
     """
 
-    def __init__(self, mine=None, live=None) -> None:
+    def __init__(self, mine=None, live=None, on_update=None) -> None:
         self.lock = threading.Lock()
         self.rows: list[dict] = []
         self.ts = 0.0
@@ -97,6 +97,9 @@ class PublicMarket:
         self._last_try = 0.0
         self._attempts = 0
         self._last_rates: dict[str, float] = {}
+        self._catalog = None      # 最近一次 /v1/models（挂单阶梯）：推来新行情时用它就地重算
+        self._market_ts = None    # 平台那一帧的时间戳（去重：同一帧不重复推）
+        self._on_update = on_update   # 有新行情时通知上层（推给浏览器）
         self.mine = mine          # () -> {模型: 我的 pctOff}，用于把"我自己"从公开挂单里剔掉
         self.live = live          # () -> {upstreamSlug: 在架账号数}，剔自己时要扣几家
 
@@ -131,6 +134,42 @@ class PublicMarket:
             self._last_try = time.time()
         threading.Thread(target=self._refresh, args=(dict(cfg),), daemon=True).start()
 
+    # -- 推送：平台一发布就重算（纯内存，不发请求）--------------------------
+    def push_market(self, payload, cfg: dict) -> bool:
+        """收到平台推来的一帧行情：立刻用缓存里的目录重算一遍，再补拉目录。
+
+        为什么能"立刻"：面板每一行 = 目录里的挂单阶梯（`/v1/models`）+ 这一帧的最近
+        成交价（`/market`）。重算是纯内存（<5ms），所以平台一发，浏览器就能收到；
+        目录（价位档）那份数据随后在后台补拉一次（每帧最多一次）。
+        """
+        if not isinstance(payload, dict) or not isinstance(payload.get("models"), list):
+            return False
+        ts = payload.get("ts")
+        with self.lock:
+            if ts is not None and ts == self._market_ts:
+                return False                      # 同一帧，别重复推
+            self._market_ts = ts
+            catalog = self._catalog
+        rows, err = [], ""
+        if isinstance(catalog, dict):
+            try:
+                rows, err = self._build(cfg, {"market": payload, "catalog": catalog})
+            except Exception as e:  # noqa: BLE001
+                rows, err = [], f"行情组装失败: {type(e).__name__}: {e}"
+        with self.lock:
+            if err:
+                self.error = err
+            if rows:
+                self.rows = rows
+                self.ts = time.time()
+        self._start(cfg)                          # 补拉目录（价位档要跟着刷新）
+        if self._on_update:
+            try:
+                self._on_update()
+            except Exception:  # noqa: BLE001
+                pass
+        return bool(rows)
+
     # -- 刷新 --
     def _refresh(self, cfg: dict) -> None:
         parts: dict = {}
@@ -150,6 +189,10 @@ class PublicMarket:
             t.start()
         for t in threads:
             t.join(PUBLIC_TIMEOUT + 5)
+        catalog = parts.get("catalog")
+        if isinstance(catalog, dict):
+            with self.lock:
+                self._catalog = catalog       # 给 push_market 就地重算用
         try:
             rows, err = self._build(cfg, parts)
         except Exception as e:  # noqa: BLE001
@@ -251,6 +294,8 @@ class PublicMarket:
             rows = self.rows
             return {
                 "ts": self.ts,
+                # 平台那一帧自己的时间戳（毫秒）。用来核对"我们到底是几秒后才看到"。
+                "marketTs": self._market_ts,
                 "age": round(time.time() - self.ts, 1) if self.ts else None,
                 "refreshing": self._refreshing,
                 "error": self.error,
@@ -310,12 +355,15 @@ class Console:
         self._income: dict = dict((self.state or {}).get("income") or {})
         self._live: dict = {}
         self._live_ts = 0.0
-        self.public = PublicMarket(mine=self._my_positions, live=self._my_live)
+        self.public = PublicMarket(mine=self._my_positions, live=self._my_live,
+                                   on_update=self.bump)
+        self._market_stop = threading.Event()
         self._wake = threading.Event()
         self._last_attempt = 0.0
         self._fail_streak = 0
         threading.Thread(target=self._auto_loop, name="auto-pricer", daemon=True).start()
         threading.Thread(target=self._pause_loop, name="pause-watcher", daemon=True).start()
+        threading.Thread(target=self._market_loop, name="market-stream", daemon=True).start()
 
     # ---------- 配置 / 状态 ----------
     def _load_cfg(self) -> dict:
@@ -958,6 +1006,37 @@ class Console:
             if self.last is not None:
                 self.last = {**self.last, "rows": rows, "ts": time.time()}
             return
+
+    # ---------- 行情推送（SSE）--------------------------------------------
+    def _market_loop(self) -> None:
+        """行情：优先用平台的 `/market/stream`（一发布就到），断了退回轮询。
+
+        平台自己的快照是 30~60 秒一帧（实测），这就是"实时"的上限；但以前我们是
+        "缓存过期了才去拉"，发布之后最长再等 30 秒才看到 —— 现在是它一发就到。
+        流断了先轮询兜底一次，再按退避重连，面板不会停在旧数据上。
+        """
+        fails = 0
+        while not self._market_stop.is_set():
+            cfg = dict(self.cfg)
+            if self.demo or not cfg.get("api_key"):
+                self._market_stop.wait(10.0)
+                continue
+            try:
+                for payload in market_stream(cfg.get("base_url"), cfg.get("api_key"),
+                                             insecure_tls=bool(cfg.get("insecure_tls"))):
+                    if self._market_stop.is_set():
+                        return
+                    fails = 0
+                    self.public.push_market(payload, cfg)
+            except Exception as e:  # noqa: BLE001
+                fails += 1
+                if fails == 1:
+                    self.log.warn(f"行情推送断开（{type(e).__name__}: {e}），先按轮询兜底")
+            try:
+                self.public.snapshot(cfg, force=True, wait=3.0)
+            except Exception:  # noqa: BLE001
+                pass
+            self._market_stop.wait(min(30.0, 2.0 ** min(max(fails, 1), 5)))
 
     # ---------- 后台自动 ----------
     def _auto_loop(self) -> None:

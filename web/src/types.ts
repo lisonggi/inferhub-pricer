@@ -245,6 +245,8 @@ export interface MarketRow {
 
 export interface MarketSnapshot {
   ts: number
+  /** 平台那一帧自己的时间戳（毫秒）；null = 还没收到过推送 */
+  marketTs?: number | null
   age: number | null
   error: string
   refreshing?: boolean

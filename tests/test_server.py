@@ -801,7 +801,8 @@ class TestAuth(ServerTestBase):
 class TestPublicMarket(ServerTestBase):
     def setUp(self):
         self.catalog = copy.deepcopy(CATALOG_JSON)
-        self.console.public = srv.PublicMarket(mine=self.console._my_positions)
+        self.console.public = srv.PublicMarket(mine=self.console._my_positions,
+                                              on_update=self.console.bump)
 
     def _patch(self):
         catalog = self.catalog
@@ -816,6 +817,40 @@ class TestPublicMarket(ServerTestBase):
     def test_public_rows_are_never_older_than_the_platform_snapshot(self):
         """行情面板最多跟平台一样旧（30 秒一帧）：以前缓存 120 秒 = 白白多陈旧 90 秒。"""
         self.assertLessEqual(srv.PUBLIC_TTL, 35.0)
+
+    def test_pushed_snapshot_shows_up_immediately(self):
+        """平台推来一帧：**不发请求**就用缓存目录重算，行立刻变，rev 也跟着涨。"""
+        with self._patch():
+            self.get("/api/market?force=1")            # 先有目录缓存（真实路径）
+        before = self.get("/api/market")
+        rev0 = self.console.rev
+        payload = copy.deepcopy(MARKET_JSON)
+        payload["ts"] = 1234567890
+        for m in payload["models"]:
+            if m["slug"] == "cc/opus":
+                m["lastRate"] = 0.33
+        # 只测"推送本身立刻生效"：先占住 _refreshing，免得后台补拉把这一帧盖回去
+        self.console.public._refreshing = True
+        try:
+            self.assertTrue(self.console.public.push_market(payload, self.console.cfg))
+        finally:
+            self.console.public._refreshing = False
+        after = self.get("/api/market")
+        opus = next(r for r in after["rows"] if r["model"] == "cc/opus")
+        self.assertAlmostEqual(opus["lastRate"], 0.33)   # 推送的那一帧立刻可见
+        self.assertGreater(self.console.rev, rev0, "新行情要把 rev 推上去，浏览器才会来取")
+
+    def test_the_same_frame_is_not_pushed_twice(self):
+        with self._patch():
+            self.get("/api/market?force=1")
+            payload = copy.deepcopy(MARKET_JSON)
+            payload["ts"] = 42
+            self.console.public._refreshing = True
+            try:
+                self.assertTrue(self.console.public.push_market(payload, self.console.cfg))
+                self.assertFalse(self.console.public.push_market(payload, self.console.cfg))
+            finally:
+                self.console.public._refreshing = False
 
     def test_market_rows(self):
         with self._patch():
