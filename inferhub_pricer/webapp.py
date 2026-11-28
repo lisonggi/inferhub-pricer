@@ -68,28 +68,11 @@ def _resolve_web_dist() -> Path:
 WEB_DIST = _resolve_web_dist()
 PUBLIC_TTL = 30.0             # 公开行情缓存（秒）：平台快照本身就是 30 秒一帧，别再多存 90 秒
 PUBLIC_RETRY = 15.0           # 拉取失败后的重试间隔
-MARKET_POLL = 5.0             # 挂单/行情刷新节奏（秒）：/v1/models 实测约 4 秒就变一次
-BOOK_POLL = 10.0              # 撮合簿探活节奏（秒）：/catalog 实测约 35 秒一帧
-BOOK_MIN_GAP = 25.0           # 簿变了也至少隔这么久才跑一轮（同模型另有 90 秒冷却）
+# 两份数据的节拍完全不同，所以分开刷（实测：挂单 ~4 秒一变，行情 8~62 秒一变）。
+# 挂单是"页面看起来实不实时"的关键，能压多快压多快；行情慢一半都没关系。
+LEVELS_POLL = 2.0             # 公开挂单（/v1/models）
+RATES_POLL = 8.0              # 行情快照（/market）
 PUBLIC_TIMEOUT = 45.0         # 公开接口超时（/v1/models 实测最慢 25s+）
-
-
-def _book_sig(cards) -> str:
-    """撮合簿指纹：所有模型的 pricePointsIn（[价, 家数]）拼成的规范串。
-
-    只认"簿自己"有没有变：/catalog 里别的字段每帧都可能是同一个值，拿整份 body 比
-    会把"没变"误判成"变了"，于是白跑一轮。
-    """
-    h = hashlib.sha1()
-    for up in cards or []:
-        if not isinstance(up, dict):
-            continue
-        for m in up.get("models") or []:
-            if not isinstance(m, dict):
-                continue
-            h.update(str(m.get("upstreamModelId") or m.get("id") or "").encode())
-            h.update(json.dumps(m.get("pricePointsIn") or [], sort_keys=True).encode())
-    return h.hexdigest()
 
 
 def mask_key(key: str | None) -> str:
@@ -119,8 +102,9 @@ class PublicMarket:
         self._last_try = 0.0
         self._attempts = 0
         self._last_rates: dict[str, float] = {}
+        self._parts: dict = {}    # 最近一次成功拉到的 {"levels": /v1/models, "rates": /market}
         self._market_ts = None    # 平台那一帧 /market 自己的时间戳（给界面/排障看）
-        self._on_update = on_update   # 行情真的变了才通知（推给浏览器）
+        self._on_update = on_update   # 内容真的变了才通知（推给浏览器）
         self.mine = mine          # () -> {模型: 我的 pctOff}，用于把"我自己"从公开挂单里剔掉
         self.live = live          # () -> {upstreamSlug: 在架账号数}，剔自己时要扣几家
 
@@ -134,7 +118,7 @@ class PublicMarket:
             cooling = t0 - self._last_try < PUBLIC_RETRY
             attempts0 = self._attempts
         if force or (not busy and not cooling and ((not have) or age > PUBLIC_TTL)):
-            self._start(cfg)
+            self.refresh(cfg)
         if wait:
             deadline = t0 + wait
             while time.time() < deadline:
@@ -147,41 +131,62 @@ class PublicMarket:
                 time.sleep(0.05)
         return self._pack()
 
-    def _start(self, cfg: dict) -> None:
+    def refresh(self, cfg: dict, keys=("levels", "rates")) -> None:
+        """后台刷新指定的几份数据（其余那份用缓存），重算完变了才推给浏览器。
+
+        keys:
+            "levels" = /v1/models（公开挂单，约 4 秒一变）—— 2 秒刷一次
+            "rates"  = /market（最近成交价，8~62 秒一变）—— 8 秒刷一次
+        两份拆开是因为节拍差 10 倍：行情跟着挂单一起 2 秒刷是白烧额度。
+        """
         with self.lock:
             if self._refreshing:
                 return
             self._refreshing = True
             self._last_try = time.time()
-        threading.Thread(target=self._refresh, args=(dict(cfg),), daemon=True).start()
+        threading.Thread(target=self._refresh, args=(dict(cfg), tuple(keys)),
+                         daemon=True).start()
 
-    # -- 刷新：行情 + 目录一起拉（两个请求并发），只有真的变了才通知 ----
-    def _refresh(self, cfg: dict) -> None:
-        parts: dict = {}
+    # -- 刷新 --
+    def _refresh(self, cfg: dict, keys=("levels", "rates")) -> None:
+        base = (cfg.get("base_url") or "https://inferhub.dev/api").rstrip("/")
+        urls = {"rates": f"{base}/market", "levels": PUBLIC_CATALOG_URL}
+        fetched: dict = {}
+        errs: list[str] = []
 
-        def fetch(key: str, url: str) -> None:
+        def one(key: str) -> None:
             try:
-                parts[key] = get_public_json(
-                    url, timeout=PUBLIC_TIMEOUT, transport=cfg.get("transport", "auto"),
+                fetched[key] = get_public_json(
+                    urls[key], timeout=PUBLIC_TIMEOUT, transport=cfg.get("transport", "auto"),
                     insecure_tls=bool(cfg.get("insecure_tls", False)))
             except Exception as e:  # noqa: BLE001
-                parts[key] = e
+                fetched[key] = e
 
-        base = (cfg.get("base_url") or "https://inferhub.dev/api").rstrip("/")
-        threads = [threading.Thread(target=fetch, args=("market", f"{base}/market"), daemon=True),
-                   threading.Thread(target=fetch, args=("catalog", PUBLIC_CATALOG_URL), daemon=True)]
+        todo = [k for k in keys if k in urls]
+        threads = [threading.Thread(target=one, args=(k,), daemon=True) for k in todo]
         for t in threads:
             t.start()
         for t in threads:
             t.join(PUBLIC_TIMEOUT + 5)
-        market = parts.get("market")
-        if isinstance(market, dict):
-            with self.lock:
-                self._market_ts = market.get("ts")
+        with self.lock:
+            parts = dict(self._parts)
+        for key in todo:
+            value = fetched.get(key)
+            if isinstance(value, dict):
+                parts[key] = value
+            else:
+                errs.append(f"{key} 接口失败: {type(value).__name__}: {value}")
+        with self.lock:
+            self._parts = parts
+            self._market_ts = (parts.get("rates") or {}).get("ts")
         try:
-            rows, err = self._build(cfg, parts)
+            rows, build_err = self._build(cfg, {"market": parts.get("rates"),
+                                                "catalog": parts.get("levels")})
         except Exception as e:  # noqa: BLE001
-            rows, err = [], f"行情组装失败: {type(e).__name__}: {e}"
+            rows, build_err = [], f"行情组装失败: {type(e).__name__}: {e}"
+        if build_err:
+            errs.append(build_err)
+        err = " / ".join(errs)
         with self.lock:
             changed = bool(rows) and rows != self.rows
             self._attempts += 1
@@ -190,7 +195,7 @@ class PublicMarket:
             if rows:
                 self.rows = rows
                 self.ts = time.time()
-        # 只有内容真的变了才推给浏览器：5 秒刷一次，但平台没换帧时不该让界面闪
+        # 只有内容真的变了才推给浏览器：2 秒刷一次，平台没换的时候界面不该闪
         if changed and self._on_update:
             try:
                 self._on_update()
@@ -350,15 +355,12 @@ class Console:
         self.public = PublicMarket(mine=self._my_positions, live=self._my_live,
                                    on_update=self.bump)
         self._market_stop = threading.Event()
-        self._book_stop = threading.Event()
-        self._book_sig = ""
         self._wake = threading.Event()
         self._last_attempt = 0.0
         self._fail_streak = 0
         threading.Thread(target=self._auto_loop, name="auto-pricer", daemon=True).start()
         threading.Thread(target=self._pause_loop, name="pause-watcher", daemon=True).start()
         threading.Thread(target=self._market_loop, name="market-tick", daemon=True).start()
-        threading.Thread(target=self._book_loop, name="book-watch", daemon=True).start()
 
     # ---------- 配置 / 状态 ----------
     def _load_cfg(self) -> dict:
@@ -1002,59 +1004,34 @@ class Console:
                 self.last = {**self.last, "rows": rows, "ts": time.time()}
             return
 
-    # ---------- 行情探活 / 撮合簿探活 ---------------------------------------
+    # ---------- 数据同步：挂单 2 秒、行情 8 秒 ------------------------------
     def _market_loop(self) -> None:
-        """每 MARKET_POLL 秒刷一次挂单/行情（两个请求并发，只有变了才推给浏览器）。
+        """把"挂单"和"行情"按它们各自的节拍刷到最新（变了才推给浏览器）。
 
-        平台没有给"挂单"用的推送：唯一的 `/market/stream` 实测比 REST **更旧**
-        （同一帧晚 12~30 秒），所以这里只能轮询 —— 但 `/v1/models` 是 4 秒一变的，
-        5 秒刷一次就够跟上它（gzip 之后一次只有十几 KB）。
+        为什么只能轮询：平台唯一的推送 `/market/stream` 实测比 REST 旧 12~30 秒。
+        为什么要分两个节奏（实测）：
+            /v1/models（每价一档的挂单）  ~4 秒一变  -> 2 秒刷，几乎贴着平台
+            /market（最近成交 / 最高最低）8~62 秒一变 -> 8 秒刷就够，跟着挂单刷是白烧额度
+        跑一轮的节奏不在这里 —— 那个由 `interval_seconds`（用户设）决定。
         """
         fails = 0
+        last_rates = 0.0
         while not self._market_stop.is_set():
             cfg = dict(self.cfg)
             if self.demo or not cfg.get("api_key"):
                 self._market_stop.wait(10.0)
                 continue
+            want = ("levels", "rates") if time.time() - last_rates >= RATES_POLL else ("levels",)
             try:
-                self.public.snapshot(cfg, force=True)
+                self.public.refresh(cfg, want)
+                if "rates" in want:
+                    last_rates = time.time()
                 fails = 0
             except Exception as e:  # noqa: BLE001
                 fails += 1
                 if fails == 1:
-                    self.log.warn(f"行情刷新失败（{type(e).__name__}: {e}），继续重试")
-            self._market_stop.wait(min(60.0, MARKET_POLL * min(fails + 1, 6)))
-
-    def _book_loop(self) -> None:
-        """撮合簿（决策用的那一份）一变就立刻跑一轮。
-
-        平台大约 35 秒发布一帧新簿，以前要等到 60 秒的定时才看到 —— 决策永远落后一拍。
-        现在探到簿换了，就在 BOOK_MIN_GAP 之后立刻跑一轮（同模型另有 90 秒冷却，
-        所以不会变成狂改价）。`interval_seconds` 仍然保留：簿不动时也按时跑。
-        """
-        while not self._book_stop.is_set():
-            cfg = dict(self.cfg)
-            if self.demo or not cfg.get("api_key") or not cfg.get("auto_run"):
-                self._book_stop.wait(5.0)
-                continue
-            try:
-                cards = self.get_hub().catalog()
-            except Exception:  # noqa: BLE001
-                self._book_stop.wait(BOOK_POLL)
-                continue
-            sig = _book_sig(cards)
-            if sig and sig != self._book_sig:
-                first = not self._book_sig
-                self._book_sig = sig
-                if (not first
-                        and time.time() - self._last_attempt >= BOOK_MIN_GAP
-                        and self.job.get("state") != "running"):
-                    self.log.info("撮合簿变了：立刻按新簿跑一轮（不用等定时）")
-                    try:
-                        self.start_run(live_requested=not bool(cfg.get("dry_run", True)))
-                    except Exception as e:  # noqa: BLE001
-                        self.log.warn(f"按新簿触发运行失败: {e}")
-            self._book_stop.wait(BOOK_POLL)
+                    self.log.warn(f"数据刷新失败（{type(e).__name__}: {e}），继续重试")
+            self._market_stop.wait(min(30.0, LEVELS_POLL * min(fails + 1, 6)))
 
     # ---------- 后台自动 ----------
     def _auto_loop(self) -> None:

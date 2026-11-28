@@ -841,22 +841,30 @@ class TestPublicMarket(ServerTestBase):
         opus = next(r for r in self.get("/api/market")["rows"] if r["model"] == "cc/opus")
         self.assertAlmostEqual(opus["lastRate"], 0.37)
 
-    def test_book_signature_ignores_everything_but_the_book(self):
-        """簿指纹只认 pricePointsIn：官方价 / 说明变了不算"簿变了"，不该白跑一轮。"""
-        a = [{"slug": "cc", "label": "x", "models": [
-            {"upstreamModelId": "m1", "officialIn": "1", "pricePointsIn": [[1.0, 2], [2.0, 1]]}]}]
-        b = copy.deepcopy(a)
-        b[0]["label"] = "renamed"                       # 与簿无关的字段
-        b[0]["models"][0]["officialIn"] = "999"
-        self.assertEqual(srv._book_sig(a), srv._book_sig(b))
+    def test_data_poll_keeps_up_with_the_platform(self):
+        """挂单约 4 秒一变、行情 8~62 秒一变：探活要比它们快，又不能把额度烧光。"""
+        self.assertLessEqual(srv.LEVELS_POLL, 3.0)
+        self.assertLessEqual(srv.RATES_POLL, 10.0)
+        # 稳态请求量：挂单 60/2 + 行情 60/8 = 37.5 次/分钟（额度 100）
+        self.assertLess(60.0 / srv.LEVELS_POLL + 60.0 / srv.RATES_POLL, 60.0)
 
-        b[0]["models"][0]["pricePointsIn"] = [[0.5, 1]]   # 真的换了一格挂单
-        self.assertNotEqual(srv._book_sig(a), srv._book_sig(b))
+    def test_refresh_can_update_one_side_only(self):
+        """只刷挂单：行情那份用缓存，别为了 2 秒节奏把 /market 也一起拉着刷。"""
+        with self._patch():
+            self.get("/api/market?force=1")
+        calls = []
 
-    def test_market_poll_is_fast_enough(self):
-        """挂单约 4 秒一变、簿约 35 秒一变；探活节奏必须比它们快。"""
-        self.assertLessEqual(srv.MARKET_POLL, 6.0)
-        self.assertLessEqual(srv.BOOK_POLL, 15.0)
+        def fake_get(url, timeout=45.0, transport="auto", insecure_tls=False):
+            calls.append(url)
+            return copy.deepcopy(CATALOG_JSON if "/v1/models" in url else MARKET_JSON)
+
+        with mock.patch.object(srv, "get_public_json", side_effect=fake_get):
+            self.console.public.refresh(self.console.cfg, ("levels",))
+            deadline = time.time() + 5
+            while self.console.public._refreshing and time.time() < deadline:
+                time.sleep(0.02)
+        self.assertEqual(len(calls), 1, "只该拉挂单那一份")
+        self.assertIn("/v1/models", calls[0])
 
     def test_market_rows(self):
         with self._patch():

@@ -215,8 +215,9 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
   同一模型两次改价之间 90 秒冷却（`BOOK_SETTLE_SECONDS`）
 - **平台没有推送**（`/openapi.json` 无 webhook / 无 WebSocket）。唯一的 `/market/stream`
   实测**比 REST 旧 12~30 秒**、还会重复推同一帧 —— 别用它做实时，用轮询（见下）
-- 轮询节奏按"数据自己的节拍"定，别拍脑袋：`/v1/models` ~4 秒一变（挂单页，5 秒刷）、
-  `/catalog` ~35 秒一变（决策，10 秒探、变了立刻跑一轮）、`/market` 8~62 秒（跟着一起刷）
+- 轮询节奏按"数据自己的节拍"定，别拍脑袋：`/v1/models` ~4 秒一变 -> **2 秒**刷（挂单页）、
+  `/market` 8~62 秒一变 -> **8 秒**刷（行情，单独节奏）、`/catalog` ~35 秒一变 -> 只在跑一轮时读。
+  **跑一轮的节奏只由 `interval_seconds` 决定**（用户设，最低 60 秒；别在后台悄悄抢跑）
 - **必须开 gzip**：`/catalog` 252KB、`/v1/models` 164KB，压完十几 KB；不开 gzip 就只能
   把轮询节奏调粗（`transport._ungzip` + 请求头 `Accept-Encoding: gzip`）
 - 实测延迟基线（同一台服务器，2026-11-28）：一轮演练 **0.9s**（旧版 3.2s），
@@ -495,8 +496,8 @@ ssh srv "df -h /"                                          # 磁盘（data.bak.*
 ```
 strategy = steady               # 卖法=稳价（跟到市场主力价就停）
 dry_run = false                 # 实盘
-auto_run = true                 # 自动跑（关掉时 book-watch 也一起停：不自动写价）
-interval_seconds = 60           # 定时兜底；撮合簿一变就提前跑（≥25 秒间隔）
+auto_run = true                 # 自动跑
+interval_seconds = 60           # 跑一轮的节奏（用户设，最低 60 秒）；数据刷新不受它影响
 max_pct_off = 99.0              # 最高折扣
 min_price_pct_of_official = 0.1 # 绝对底价（官方价的 0.1%）
 suspicious_price_pct_of_official = 0.05   # 恶意砸价线（很低 = 只挡真正的僵尸挂单）
