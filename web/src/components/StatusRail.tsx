@@ -33,10 +33,6 @@ interface Props {
   /** 档位选项（来自 /api/schema，别在前端再抄一份词） */
   strategies?: { value: string; label: string }[]
   onStrategy?: (v: string) => void
-  /** 快照时间（秒级时间戳） */
-  lastUpdate: number | null
-  /** 每秒走一次的当前时间（用来显示"快照多旧"） */
-  nowAt: number
 }
 
 function pad(n: number) {
@@ -56,11 +52,6 @@ function Countdown({ at, fallback }: { at: number | null | undefined; fallback?:
       {pad(Math.floor(left / 60))}:{pad(left % 60)}
     </span>
   )
-}
-
-/** "快照 12 秒前" —— 数据新不新，一眼就有答案。 */
-function ageText(ts: number, nowMs: number): string {
-  return timeAgo(nowMs / 1000 - ts)
 }
 
 function Counter({
@@ -127,6 +118,31 @@ function fmtSpan(seconds: number): string {
   if (m < 60) return `${m} 分 ${s % 60} 秒`
   const h = Math.floor(m / 60)
   return `${h} 小时 ${m % 60} 分`
+}
+
+/**
+ * 钱包：收益（平台累计）+ 余额（消费）。合成一个元素而不是两个 Counter ——
+ * 状态条本来就挤，两个"标签+数字"要多占一格。
+ */
+function WalletBadge({ balances, mineAge }: {
+  balances?: Record<string, string>
+  mineAge?: number | null
+}) {
+  const earn = Number(balances?.publisherEarningsUsdc ?? balances?.publisher_earnings ?? 0)
+  const cash = Number(balances?.consumerBalanceUsdc ?? balances?.consumer_balance ?? 0)
+  const age = typeof mineAge === "number"
+    ? `，${Math.max(0, mineAge).toFixed(0)} 秒前读到`
+    : ""
+  return (
+    <span
+      className="flex items-baseline gap-1"
+      title={`平台累计收益 $${fmtUsd(earn)}；消费余额 $${fmtUsd(cash)}（每 5 秒读一次${age}）`}
+    >
+      <span className="text-[10px] uppercase tracking-wide text-muted-foreground">钱包</span>
+      <span className="num text-[13px] font-semibold brass">${fmtUsd(earn)}</span>
+      <span className="text-[10px] text-muted-foreground">/ 余 ${fmtUsd(cash)}</span>
+    </span>
+  )
 }
 
 /**
@@ -198,7 +214,7 @@ export function StatusRail(props: Props) {
 
   return (
     <header className="sticky top-0 z-30 border-b border-border bg-background/95 backdrop-blur">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-3 py-2 lg:flex-nowrap">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
         {/* 身份 */}
         <div className="flex items-baseline gap-2">
           <h1 className="text-[15px] font-semibold tracking-tight">出价台</h1>
@@ -277,19 +293,12 @@ export function StatusRail(props: Props) {
             at={status?.nextRunAt}
             fallback={running ? "运行中" : status?.autoRun ? "—" : "手动"}
           />
-          {typeof props.lastUpdate === "number" && (
-            <span
-              className="num text-[10px] text-muted-foreground"
-              title="这一份决策是什么时候算出来的（倒计时看左边）"
-            >
-              · 数据 {ageText(props.lastUpdate, props.nowAt)}
-            </span>
-          )}
+
         </div>
 
-        {/* 本轮计数 */}
+        {/* 本轮计数：单独一行（w-full 强制换行），窄屏也不会把上面的按钮挤扁 */}
         <div
-          className="flex flex-wrap items-center gap-x-3 gap-y-1 border-l border-border pl-3 text-[11px]"
+          className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/60 pt-1 text-[11px]"
           aria-live="polite"
           aria-atomic="true"
         >
@@ -302,28 +311,7 @@ export function StatusRail(props: Props) {
             tone={(sum?.mismatch ?? 0) > 0 ? "down" : "up"}
             title={`回读校验通过 ${sum?.verified ?? 0} 个${sum?.mismatch ? `，不一致 ${sum.mismatch} 个` : ""}`}
           />
-          <Counter
-            label="收益"
-            value={`$${fmtUsd(Number(
-              status?.balances?.publisherEarningsUsdc ??
-                status?.balances?.publisher_earnings ??
-                0
-            ))}`}
-            tone="brass"
-            title={`平台累计收益（每 5 秒读一次${typeof status?.mineAge === "number"
-              ? `，${Math.max(0, status.mineAge).toFixed(0)} 秒前读到`
-              : ""}）`}
-          />
-          <Counter
-            label="余额"
-            value={`$${fmtUsd(Number(
-              status?.balances?.consumerBalanceUsdc ??
-                status?.balances?.consumer_balance ??
-                0
-            ))}`}
-            tone="plain"
-            title="消费余额（每 5 秒读一次）"
-          />
+          <WalletBadge balances={status?.balances} mineAge={status?.mineAge} />
           <IncomeMeter
             perSecond={status?.income?.perSecond ?? sum?.incomePerSecond}
             usd={status?.income?.usd ?? sum?.incomeUsd}

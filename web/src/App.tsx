@@ -110,22 +110,6 @@ export default function App() {
     }
   }, [])
 
-  /**
-   * 静默刷新行情：平台推来新快照时后端会 rev+1（SSE 立刻到），这里只换数据。
-   *
-   * 不走 loadMarket 是因为它会打开 loading 态 —— 一轮跑起来每次进度都会 rev+1，
-   * 那样面板会一直闪。整份没变就保留旧对象，React 也就不重渲染。
-   */
-  const refreshMarketQuiet = useCallback(async () => {
-    try {
-      const next = await api.market(false)
-      setMarket((prev) =>
-        prev && prev.ts === next.ts && prev.attempts === next.attempts ? prev : next
-      )
-    } catch {
-      /* 下一次事件再试 */
-    }
-  }, [])
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -285,18 +269,8 @@ export default function App() {
     void loadMarket(false)
   }, [loadMarket])
 
-  // 停在「全市场」页时定时问一次（兜底：推送断了也不会停在旧数据上）
-  useEffect(() => {
-    if (view !== "book") return
-    const t = setInterval(() => void loadMarket(false), 15000)
-    return () => clearInterval(t)
-  }, [view, loadMarket])
-
-  // 后端收到平台推送的新行情 -> rev+1 -> 这里立刻把面板换成新数据（不闪 loading）
-  useEffect(() => {
-    if (view !== "book") return
-    void refreshMarketQuiet()
-  }, [view, snap?.rev, refreshMarketQuiet])
+  // 「全市场」不后台轮询：那页不是实时要看的东西，点面板上的刷新按钮即可
+  // （`loadMarket(true)`）。挂单与决策那两页才是要贴着市场的。
 
   // 后端在后台刷新行情时自动再来问一次
   useEffect(() => {
@@ -668,8 +642,6 @@ export default function App() {
         }
         onStrategy={(v) => void setStrategy(v)}
         onRefresh={() => void runCycle({ live: false, readOnly: true })}
-        lastUpdate={snap?.ts ?? null}
-        nowAt={nowTs}
       />
 
       {/* 没有 key / 已连接：两条细带，不占地方 */}
@@ -696,42 +668,32 @@ export default function App() {
           {(account.roles ?? []).map((r) => (
             <span key={r} className="rounded-sm border border-border px-1 text-[10px]">{r}</span>
           ))}
-          {moneyRows(account.balances).map(([k, label, value]) => (
-            <span key={k} className="flex items-center gap-1" title={k}>
-              <span className="text-[10px] text-muted-foreground">{label}</span>
-              <span
-                className={cn(
-                  "num",
-                  k === "publisher_earnings" ? "font-semibold text-foreground" : "text-muted-foreground"
-                )}
-              >
-                ${fmtUsd(value)}
+          {/* 累计收益 / 余额 在状态条顶部那个「钱包」里（每 5 秒一刷），这里只留待结，
+              同一个数不显示两遍 */}
+          {moneyRows(account.balances)
+            .filter(([k]) => k === "payout_pending")
+            .map(([k, label, value]) => (
+              <span key={k} className="flex items-center gap-1" title={k}>
+                <span className="text-[10px] text-muted-foreground">{label}</span>
+                <span className="num text-muted-foreground">${fmtUsd(value)}</span>
               </span>
-              {k === "publisher_earnings" && (
-                <button
-                  type="button"
-                  onClick={() => void refreshIncome()}
-                  disabled={incomeBusy}
-                  className="rounded-sm border border-border p-[2px] text-muted-foreground hover:border-primary/60 hover:text-primary disabled:opacity-50"
-                  aria-label="刷新收入"
-                  title="只刷新收入 / 待结 / 余额（1 次请求，不跑市场、不改价）"
-                >
-                  {incomeBusy ? (
-                    <Loader2 aria-hidden="true" className="h-3 w-3 animate-spin" />
-                  ) : (
-                    <RefreshCw aria-hidden="true" className="h-3 w-3" />
-                  )}
-                </button>
-              )}
-            </span>
-          ))}
-          <span className="num ml-auto flex items-center gap-2">
-            {selfAt !== null && (
-              <span className="text-[10px]" title="上一次把收入 / 待结 / 余额拉下来的时刻">
-                收入 {timeAgo((nowTs - selfAt) / 1000)}
-              </span>
+            ))}
+          <button
+            type="button"
+            onClick={() => void refreshIncome()}
+            disabled={incomeBusy}
+            className="flex items-center gap-1 rounded-sm border border-border px-1 py-[1px] text-[10px] text-muted-foreground hover:border-primary/60 hover:text-primary disabled:opacity-50"
+            title="立刻读一次余额 / 收益 / 我的报价，顺带更新收入速率（不跑市场、不改价）"
+          >
+            {incomeBusy ? (
+              <Loader2 aria-hidden="true" className="h-3 w-3 animate-spin" />
+            ) : (
+              <RefreshCw aria-hidden="true" className="h-3 w-3" />
             )}
-            <span>{status?.keyMasked}</span>
+            刷新收入
+          </button>
+          <span className="num ml-auto flex items-center gap-2">
+            <span title="这把 key（脱敏）">{status?.keyMasked}</span>
           </span>
         </div>
       )}

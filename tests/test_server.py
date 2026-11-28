@@ -838,6 +838,39 @@ class TestMine(ServerTestBase):
         self.assertAlmostEqual(row["myPctOff"], 55.0)
         self.assertAlmostEqual(row["myPrice"], 4.5)
 
+    def test_desk_rows_take_the_live_book_but_keep_the_decision(self):
+        """决策页的市场数字跟着撮合簿走；目标价 / 原因属于上一轮，绝不能被改。"""
+        c = self.console
+        c.last = {"ts": time.time(), "rows": [{
+            "model": "cc/opus", "slug": "cc", "uuid": "cc-m1", "official": 10.0,
+            "myPctOff": 60.0, "myPrice": 4.0, "floor": 9.0, "floorUnits": 1,
+            "sellers": 99, "refPrice": 9.0, "refUnits": 1, "thinUnits": 0,
+            "targetPctOff": 60.0, "targetPrice": 4.0, "reason": "aligned",
+            "action": "hold", "dumping": False,
+        }]}
+        ask = {"upstreamCatalogModelId": "cc-m1", "upstreamModelId": "opus",
+               "pctOff": 60.0, "enabled": True, "modelStatus": "ok",
+               "officialInputPerMtok": "10.0", "officialOutputPerMtok": "50.0",
+               "askInputPerMtok": "4.0", "askOutputPerMtok": "20.0"}
+        c.mine = {
+            "pool": {"upstreams": [{"upstreamSlug": "cc", "total": 3, "routable": 3}]},
+            "asks": {"cc": {"cc-m1": 60.0}},
+            "ask_rows": {"cc": {"cc-m1": ask}},
+        }
+        cards = [{"slug": "cc", "prefix": "cc", "models": [
+            {"id": "cc-m1", "upstreamModelId": "opus", "officialIn": "10.0",
+             "officialOut": "50.0", "pricePointsIn": [[2.0, 5], [3.0, 2]]}]}]
+        rev0 = c.rev
+        c._refresh_desk(cards)
+        row = c.last["rows"][0]
+        self.assertAlmostEqual(row["floor"], 2.0)          # 簿变了 -> 最低价跟着变
+        self.assertGreater(row["floorUnits"], 0)
+        self.assertLess(row["sellers"], 99)
+        self.assertAlmostEqual(row["targetPctOff"], 60.0)  # 决策不许被改
+        self.assertEqual(row["reason"], "aligned")
+        self.assertEqual(row["action"], "hold")
+        self.assertGreater(c.rev, rev0, "市场数字变了就该推给浏览器")
+
     def test_api_mine_refreshes_on_request(self):
         """GET /api/mine = 立刻刷一次（"刷新收入"按钮就是打这个）。"""
         c = self.console
@@ -892,12 +925,11 @@ class TestPublicMarket(ServerTestBase):
         opus = next(r for r in self.get("/api/market")["rows"] if r["model"] == "cc/opus")
         self.assertAlmostEqual(opus["lastRate"], 0.37)
 
-    def test_data_poll_keeps_up_with_the_platform(self):
-        """挂单约 4 秒一变、行情 8~62 秒一变：探活要比它们快，又不能把额度烧光。"""
-        self.assertLessEqual(srv.LEVELS_POLL, 3.0)
-        self.assertLessEqual(srv.RATES_POLL, 10.0)
-        # 稳态请求量：挂单 60/2 + 行情 60/8 = 37.5 次/分钟（额度 100）
-        self.assertLess(60.0 / srv.LEVELS_POLL + 60.0 / srv.RATES_POLL, 60.0)
+    def test_desk_poll_keeps_up_with_the_book(self):
+        """实时只做「挂单与决策」：撮合簿约 35 秒一变，3 秒一看就够，且不烧额度。"""
+        self.assertLessEqual(srv.DESK_POLL, 5.0)
+        # 稳态：簿 20 次/分钟 + 我的数据 10 次/分钟 ≈ 30 次/分钟（额度 100）
+        self.assertLess(60.0 / srv.DESK_POLL * (1 + 2.0 / srv.MINE_EVERY), 45.0)
 
     def test_refresh_can_update_one_side_only(self):
         """只刷挂单：行情那份用缓存，别为了 2 秒节奏把 /market 也一起拉着刷。"""

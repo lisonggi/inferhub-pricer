@@ -71,9 +71,10 @@ PUBLIC_TTL = 30.0             # 公开行情缓存（秒）：平台快照本身
 PUBLIC_RETRY = 15.0           # 拉取失败后的重试间隔
 # 两份数据的节拍完全不同，所以分开刷（实测：挂单 ~4 秒一变，行情 8~62 秒一变）。
 # 挂单是"页面看起来实不实时"的关键，能压多快压多快；行情慢一半都没关系。
-LEVELS_POLL = 2.0             # 公开挂单（/v1/models）
-RATES_POLL = 8.0              # 行情快照（/market）
-MINE_POLL = 5.0               # 我自己的数据（余额/收益/我的报价）：两个小请求，5 秒一次
+# 实时只做"挂单与决策"：决策用的对手簿在 /catalog 的 pricePointsIn（[价, 家数]）。
+# 全市场那个公开接口（/v1/models）只服务"全市场"页，那页手动刷新就够，不值得后台常轮询。
+DESK_POLL = 3.0               # 撮合簿（/catalog）多久看一次
+MINE_EVERY = 2                # 每 N 个 tick 顺带刷一次余额 + 我的报价（3s × 2 = 6s）
 PUBLIC_TIMEOUT = 45.0         # 公开接口超时（/v1/models 实测最慢 25s+）
 
 
@@ -359,14 +360,13 @@ class Console:
         self._live_ts = 0.0
         self.public = PublicMarket(mine=self._my_positions, live=self._my_live,
                                    on_update=self.bump)
-        self._market_stop = threading.Event()
+        self._desk_stop = threading.Event()
         self._wake = threading.Event()
         self._last_attempt = 0.0
         self._fail_streak = 0
         threading.Thread(target=self._auto_loop, name="auto-pricer", daemon=True).start()
         threading.Thread(target=self._pause_loop, name="pause-watcher", daemon=True).start()
-        threading.Thread(target=self._market_loop, name="market-tick", daemon=True).start()
-        threading.Thread(target=self._mine_loop, name="mine-tick", daemon=True).start()
+        threading.Thread(target=self._desk_loop, name="desk-tick", daemon=True).start()
 
     # ---------- 配置 / 状态 ----------
     def _load_cfg(self) -> dict:
@@ -1010,6 +1010,173 @@ class Console:
             if self.last is not None:
                 self.last = {**self.last, "rows": rows, "ts": time.time()}
             return
+
+    # ---------- 我自己的数据：余额 / 收益 / 我的报价（5 秒）------------------
+
+    def refresh_mine(self, cfg: dict | None = None) -> dict:
+        """读一次"我自己的数据"：余额/收益 + 我每个 upstream 的报价。
+
+        返回给界面的那份（`/api/mine`）。余额读数同时推进收入速率。
+        """
+        hub = self.get_hub()
+        pool = hub.pool() or {}
+        asks: dict = {}
+        ask_rows: dict = {}
+        for u in (pool.get("upstreams") or []):
+            slug = u.get("upstreamSlug")
+            if not slug or not (u.get("total") or 0) > 0:
+                continue
+            try:
+                tab = hub.upstream_asks(slug) or {}
+            except Exception:  # noqa: BLE001  一个 upstream 失败不影响别的
+                continue
+            rows = [r for r in (tab.get("asks") or [])
+                    if isinstance(r, dict) and r.get("upstreamCatalogModelId")]
+            ask_rows[slug] = {r["upstreamCatalogModelId"]: r for r in rows}
+            asks[slug] = {r["upstreamCatalogModelId"]: r.get("pctOff") for r in rows}
+        raw_total = (pool.get("balances") or {}).get("publisherEarningsUsdc")
+        try:
+            total = float(raw_total) if raw_total not in (None, "") else None
+        except (TypeError, ValueError):
+            total = None
+        now = time.time()
+        with self._mine_lock:
+            if total is not None:
+                self._income = income_mod.advance(self._income, total, now)
+            inc = income_mod.fields(self._income)
+        with self.lock:
+            changed = (pool != self.mine.get("pool")) or (asks != self.mine.get("asks"))
+            self.mine = {"ts": now, "pool": pool, "asks": asks, "ask_rows": ask_rows,
+                         "error": ""}
+            snap = {"ts": now, "balances": pool.get("balances") or {},
+                    "upstreams": pool.get("upstreams") or [], "totals": pool.get("totals") or {},
+                    "asks": asks, "income": inc}
+        if changed:
+            self._patch_my_prices(asks)
+            self.bump()
+        return snap
+
+    def _patch_my_prices(self, asks: dict) -> None:
+        """平台上「我的报价」变了（比如你在官方后台改的）-> 立刻改到行上。
+
+        只改「我的价」这几个字段：目标价 / 原因 / 决策都属于上一轮，不能跟着变。
+        """
+        last = self.last
+        if not last:
+            return
+        rows = list(last.get("rows") or [])
+        touched = False
+        for i, row in enumerate(rows):
+            pct = (asks.get(row.get("slug")) or {}).get(row.get("uuid"))
+            if pct is None:
+                continue
+            try:
+                pct = round(float(pct), 1)
+            except (TypeError, ValueError):
+                continue
+            if row.get("myPctOff") is not None and abs(float(row["myPctOff"]) - pct) < 1e-9:
+                continue
+            official = row.get("official")
+            price = round(float(official) * (1 - pct / 100.0), 8) if official else None
+            rows[i] = rowview.patch(row, {"myPctOff": pct, "myPrice": price})
+            touched = True
+        if touched:
+            self.last = {**last, "rows": rows}
+
+    # ---------- 挂单与决策：撮合簿 3 秒一看 ---------------------------------
+    def _desk_loop(self) -> None:
+        """把「挂单与决策」这两页的数据刷到最新：撮合簿 3 秒，余额/我的报价 6 秒。
+
+        实时**只做这两页**：决策用的对手簿就在 `/catalog` 的 `pricePointsIn`
+        （[价, 家数]）。"全市场"那页看的是公开接口，手动刷新就够 —— 不值得后台
+        2 秒一次烧额度（那是 30 次/分钟）。
+        """
+        n = 0
+        fails = 0
+        while not self._desk_stop.is_set():
+            cfg = dict(self.cfg)
+            if self.demo or not cfg.get("api_key"):
+                self._desk_stop.wait(10.0)
+                continue
+            try:
+                if n % MINE_EVERY == 0:
+                    self.refresh_mine(cfg)        # 余额 / 我的报价（顺带推进收入速率）
+                cards = self.get_hub().catalog()  # 决策的那本簿
+                self._refresh_desk(cards)
+                n += 1
+                fails = 0
+            except Exception as e:  # noqa: BLE001
+                fails += 1
+                if fails == 1:
+                    self.log.warn(f"挂单/决策数据刷新失败（{type(e).__name__}: {e}），继续重试")
+            self._desk_stop.wait(min(30.0, DESK_POLL * min(fails + 1, 6)))
+
+    def _refresh_desk(self, cards) -> None:
+        """用刚读到的撮合簿，把决策页每一行的**市场数字**刷成最新的。
+
+        只改市场侧（最低价 / 档数 / 卖家数 / 主力价 …）：目标价、原因、动作都属于
+        上一轮决策，绝不能在这里变 —— 那会变成"没跑一轮却偷偷改了决策"。
+        """
+        last = self.last
+        if not last or not cards:
+            return
+        index: dict = {}
+        for card in cards:
+            slug = card.get("slug") if isinstance(card, dict) else None
+            if not slug:
+                continue
+            by_uuid, by_upid = {}, {}
+            for m in card.get("models") or []:
+                if not isinstance(m, dict):
+                    continue
+                if m.get("id"):
+                    by_uuid[m["id"]] = m
+                if m.get("upstreamModelId"):
+                    by_upid[m["upstreamModelId"]] = m
+            index[slug] = (by_uuid, by_upid)
+        pool = self.mine.get("pool") or {}
+        live = {u.get("upstreamSlug"): u.get("routable") for u in (pool.get("upstreams") or [])}
+        total = {u.get("upstreamSlug"): u.get("total") for u in (pool.get("upstreams") or [])}
+        ask_rows = self.mine.get("ask_rows") or {}
+        sus = float((self.cfg.get("suspicious_price_pct_of_official") or 0.0) or 0.0)
+        rows = list(last.get("rows") or [])
+        touched = False
+        for i, row in enumerate(rows):
+            slug, uuid = row.get("slug"), row.get("uuid")
+            by_uuid, by_upid = index.get(slug) or ({}, {})
+            card = by_uuid.get(uuid) or by_upid.get(str(row.get("model") or "").split("/")[-1])
+            ask = (ask_rows.get(slug) or {}).get(uuid)
+            if not card or not ask:
+                continue
+            try:
+                facts = sensing.build(
+                    ask, card, None, str(row.get("model") or ""),
+                    my_live=live.get(slug), also_mine=(row.get("myPctOff"),),
+                    my_total=total.get(slug), sus_pct=sus, sales={})
+            except Exception:  # noqa: BLE001  一行的簿畸形不该拖垮整页
+                continue
+            if facts is None:
+                continue
+            official = row.get("official")
+            changes = {
+                "floor": facts.floor,
+                "floorPctOff": (round(100 * (1 - facts.floor / official), 2)
+                                if (official and facts.floor) else None),
+                "floorUnits": facts.floor_units,
+                "depth": facts.depth_below,
+                "sellers": facts.sellers,
+                "refPrice": facts.ref_price,
+                "refUnits": facts.ref_units,
+                "thinUnits": facts.thin_units,
+                "dumping": facts.market_flag == "dump",
+            }
+            if all(row.get(k) == v for k, v in changes.items()):
+                continue
+            rows[i] = rowview.patch(row, changes)
+            touched = True
+        if touched:
+            self.last = {**last, "rows": rows}
+            self.bump()
 
     # ---------- 我自己的数据：余额 / 收益 / 我的报价（5 秒）------------------
     def _mine_loop(self) -> None:
