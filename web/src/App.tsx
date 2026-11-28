@@ -669,7 +669,9 @@ export default function App() {
       {account && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-3 py-1 text-[11px] text-muted-foreground">
           <PoolBar pool={status?.accounts} busy={poolBusy} onClearInvalid={clearInvalid} />
-          <span aria-hidden="true" className="h-3 w-px bg-border" />
+          {status?.accounts?.total ? (
+            <span aria-hidden="true" className="h-3 w-px bg-border" />
+          ) : null}
           <span className="text-up">●</span>
           <span className="text-foreground">{account.email ?? account.id}</span>
           <span>{account.status ?? "active"}</span>

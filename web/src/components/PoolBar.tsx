@@ -1,13 +1,21 @@
 /**
- * 账号池：账号数量 / 在售 / 有效 / 失效 / 耗尽（各带剩余积分）+「清除失效」。
+ * 账号池：账号数量 / 在售 / 有效 / 失效（各带剩余积分）+ 耗尽 +「清除失效」。
  *
  * 数据来自 `/api/status` 的 `accounts`（后端 30 秒一刷，`/publisher/providers` 两页）。
  * 计数用平台口径（totals），剩余积分从账号行算；`—` = 没读数，不是 0。
+ *
+ * 只显示用户要的：账号（只有数量）、在售/有效/失效（各带剩余积分）、耗尽（只有数量）。
+ * 「全部账号合计还剩多少」放在「账号」的悬停提示里 —— 不然同一行会出现三次一样的「余 3.2万」。
  */
 import { Loader2, Trash2 } from "lucide-react"
 
 import { fmtTokens } from "@/lib/utils"
-import type { PoolSummary } from "@/types"
+import type { PoolCat, PoolSummary } from "@/types"
+
+/** 百分比统一一位小数：同一行里不许 `63.9%` 和 `68%` 混着出现。 */
+function pctText(pct: number | null | undefined): string {
+  return typeof pct === "number" ? `${pct.toFixed(1)}%` : ""
+}
 
 function Stat({
   label,
@@ -19,26 +27,35 @@ function Stat({
 }: {
   label: string
   value: number
+  /** 给了才显示「余 …」；null = 没有额度读数（显示 `—`） */
   remaining?: number | null
   pct?: number | null
   title: string
   tone?: "up" | "down" | "brass"
 }) {
+  const hasRemaining = remaining !== undefined
+  const pctLabel = pctText(pct)
   return (
     <span className="flex items-baseline gap-1" title={title}>
       <span className="text-[10px] uppercase tracking-wide text-muted-foreground">{label}</span>
       <span
         className={
           "num text-[12px] font-semibold " +
-          (tone === "up" ? "text-up" : tone === "down" ? "text-down" : tone === "brass" ? "brass" : "text-foreground")
+          (tone === "up"
+            ? "text-up"
+            : tone === "down"
+              ? "text-down"
+              : tone === "brass"
+                ? "brass"
+                : "text-foreground")
         }
       >
         {value}
       </span>
-      {remaining !== undefined && (
+      {hasRemaining && (
         <span className="num text-[10px] text-muted-foreground">
           余 {fmtTokens(remaining)}
-          {typeof pct === "number" ? ` · ${pct}%` : ""}
+          {pctLabel ? ` · ${pctLabel}` : ""}
         </span>
       )}
     </span>
@@ -55,18 +72,21 @@ export function PoolBar({
   onClearInvalid: () => void
 }) {
   if (!pool || !pool.total) return null
-  const r = (k: "onsale" | "valid" | "invalid" | "drained" | "all") => pool.remaining[k]
-  const p = (k: "onsale" | "valid" | "invalid" | "drained" | "all") => pool.pct[k]
+  const r = (k: PoolCat) => pool.remaining[k]
+  const p = (k: PoolCat) => pool.pct[k]
+
+  /** 没读数就说"没有额度读数"，别把 `—` 当数字念 */
+  const readingText = (k: PoolCat, subject: string) =>
+    r(k) === null
+      ? `${subject}还没有额度读数（平台没探测到 limit/used）`
+      : `${subject}还剩 ${fmtTokens(r(k))} 积分${pctText(p(k)) ? `（${pctText(p(k))}）` : ""}`
+
   return (
     <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <Stat
         label="账号"
         value={pool.total}
-        remaining={r("all")}
-        pct={p("all")}
-        title={`我在这条上游一共 ${pool.total} 个账号；全部账号合计还剩 ${fmtTokens(r("all"))} 积分${
-          typeof p("all") === "number" ? `（${p("all")}%）` : "（还没读到额度）"
-        }`}
+        title={`我在这条上游一共 ${pool.total} 个账号；${readingText("all", "全部账号合计")}`}
       />
       <Stat
         label="在售"
@@ -74,34 +94,35 @@ export function PoolBar({
         remaining={r("onsale")}
         pct={p("onsale")}
         tone="up"
-        title={`此刻平台认定能接单的账号数（启用 + 有效 + 没耗尽 + 不在冷却）；这些账号还剩 ${fmtTokens(
-          r("onsale")
-        )} 积分${
-          typeof p("onsale") === "number" ? `（${p("onsale")}%）` : ""
-        }；没有额度的账号不会被当成「在售」`}
+        title={`此刻平台认定能接单的账号数（启用 + key 有效 + 没耗尽 + 不在冷却）；${readingText(
+          "onsale",
+          "这些账号合计"
+        )}；没有额度的账号不会被算成「在售」`}
       />
       <Stat
         label="有效"
         value={pool.valid}
         remaining={r("valid")}
-        pct={p("valid")}
-        title={`key 检查通过的账号数（含正在耗尽等待重置的）；合计还剩 ${fmtTokens(r("valid"))} 积分`}
+        title={`key 检查通过的账号数（含正在耗尽、等额度重置的）；${readingText(
+          "valid",
+          "这些账号合计"
+        )}`}
       />
       <Stat
         label="失效"
         value={pool.invalid}
         remaining={r("invalid")}
-        pct={p("invalid")}
         tone={pool.invalid ? "down" : undefined}
-        title={`key 检查不通过的账号数；合计还剩 ${fmtTokens(r("invalid"))} 积分（失效账号通常没有读数）`}
+        title={`key 检查不通过的账号数；${readingText(
+          "invalid",
+          "这些账号合计"
+        )}；可以用右边的按钮一键删掉`}
       />
       <Stat
         label="耗尽"
         value={pool.drained}
-        remaining={r("drained")}
-        pct={p("drained")}
         tone={pool.drained ? "brass" : undefined}
-        title={`被平台停用、等额度重置的账号数；合计还剩 ${fmtTokens(r("drained"))} 积分`}
+        title={`被平台停用、等额度重置的账号数；${readingText("drained", "这些账号合计")}`}
       />
       <button
         type="button"
