@@ -21,7 +21,6 @@ import time
 from typing import Callable, Dict, List, Optional
 
 from . import feed
-from .feed import Snapshot
 from .log import Log
 from .pricing import (DECISION_FRESH_SECONDS, Context, Policy, Pricing, Tick,
                       card_index)
@@ -116,11 +115,7 @@ class PricingSession:
     # -- 一拍 --------------------------------------------------------------
     def tick(self) -> dict:
         self._n += 1
-        workers = max(1, int(getattr(self.hub, "read_workers", 1) or 1))
-        self._read_catalog(workers)
-        self._read_mine(workers)
-        self._read_market(workers)
-        self._read_ledger(workers)
+        self._read_phase(max(1, int(getattr(self.hub, "read_workers", 1) or 1)))
         if not self._cards:
             return {"ok": False, "reason": "no_catalog"}
 
@@ -171,23 +166,58 @@ class PricingSession:
                 "latency_ms": self.stats["latencyMs"]}
 
     # -- 读 ----------------------------------------------------------------
-    def _read_catalog(self, workers: int) -> None:
-        try:
-            cards = self.hub.catalog()
-        except Exception as e:                # noqa: BLE001
-            self.log.warn(f"读撮合簿失败（沿用上一拍）: {type(e).__name__}: {e}")
-            return
-        if cards:
+    def _read_phase(self, workers: int) -> None:
+        """一拍的所有读**一次并发打完**。
+
+        撮合簿 / 账号池 / 行情 / 成交流水彼此不依赖，串行就是白等四次往返
+        （实测一拍 1.4s，其中 1s 是排队等握手）。只有"我的报价"要等账号池
+        回来才知道有哪些 upstream，所以它是第二段。
+        """
+        mine_due = self._n % MINE_EVERY == 1 or not self._asks
+        market_due = self._market_at <= 0 or self._n % MARKET_EVERY == 1
+        ledger_due = self._n == 1 or self.clock() - self._sales_at >= LEDGER_EVERY
+
+        tasks = {"catalog": self.hub.catalog}
+        if mine_due:
+            tasks["pool"] = self.hub.pool
+        if market_due:
+            tasks["market"] = self.hub.market
+        if ledger_due:
+            tasks["sales"] = lambda: feed.read_sales(self.hub, self.state, self.log)
+        got = feed.gather(tasks, workers)
+
+        cards = got.get("catalog")
+        if isinstance(cards, Exception) or not cards:
+            self.log.warn(f"读撮合簿失败（沿用上一拍）: {cards}")
+        else:
             self._cards = cards
             self._cards_at = self.clock()
 
-    def _read_mine(self, workers: int) -> None:
-        if self._n % MINE_EVERY != 1 and self._asks:
+        if "pool" in got:
+            pool = got.get("pool")
+            if isinstance(pool, Exception) or pool is None:
+                self.log.warn(f"读账号池失败（沿用上一份）: {pool}")
+            else:
+                self._pool = pool or {}
+
+        if "market" in got:
+            market = got.get("market")
+            if isinstance(market, Exception) or market is None:
+                self.log.warn(f"读行情快照失败（只影响展示）: {market}")
+            else:
+                self._market = market or {}
+                self._market_at = self.clock()
+
+        if "sales" in got:
+            sales = got.get("sales")
+            if isinstance(sales, Exception) or sales is None:
+                self.log.warn(f"读成交流水失败（沿用上一份）: {sales}")
+            else:
+                self._sales = sales
+            self._sales_at = self.clock()
+
+        if not mine_due:
             return
-        try:
-            self._pool = self.hub.pool() or {}
-        except Exception as e:                # noqa: BLE001
-            self.log.warn(f"读账号池失败（沿用上一份）: {type(e).__name__}: {e}")
         ups = feed.upstreams(self._cards, self._pool, self.cfg)
         slugs = [s for s, m in ups.items() if m.get("prefix")]
         if not slugs:
@@ -199,23 +229,6 @@ class PricingSession:
             self._asks_at = self.clock()
             if self.on_mine is not None:
                 self.on_mine(self._pool, tabs)
-
-    def _read_market(self, workers: int) -> None:
-        if self._market and self._n % MARKET_EVERY != 1:
-            return
-        try:
-            self._market = self.hub.market() or {}
-            self._market_at = self.clock()
-        except Exception as e:                # noqa: BLE001
-            self.log.warn(f"读行情快照失败（只影响展示）: {type(e).__name__}: {e}")
-
-    def _read_ledger(self, workers: int) -> None:
-        if self._n == 1 or self.clock() - self._sales_at >= LEDGER_EVERY:
-            try:
-                self._sales = feed.read_sales(self.hub, self.state, self.log)
-            except Exception as e:            # noqa: BLE001
-                self.log.warn(f"读成交流水失败（沿用上一份）: {type(e).__name__}: {e}")
-            self._sales_at = self.clock()
 
     # -- 杂务 --------------------------------------------------------------
     def _housekeeping(self, store: Store) -> None:

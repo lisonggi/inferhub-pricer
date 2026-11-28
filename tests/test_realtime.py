@@ -210,6 +210,24 @@ class TestSession(unittest.TestCase):
         self.assertTrue(out["ok"])
         self.assertEqual(len(hub.writes), 1, "30 秒内不许再写同一个模型")
 
+    def test_request_count_per_tick(self):
+        """一拍打几次请求 —— 这是"预算"这条不变量在实时模式下的落点。
+
+        第 1 拍：撮合簿 1 + 账号池 1 + 行情 1 + 流水 1 + 我的报价 1 = 5
+        第 2 拍：只有撮合簿                                     = 1
+        第 3 拍：撮合簿 + 账号池 + 我的报价                       = 3
+        """
+        rows = [row()]
+        session, hub, _, clock = self._session(rows, {"dry_run": True})
+        session.tick()
+        self.assertEqual(hub.calls, 5)
+        clock.advance(3.5)
+        session.tick()
+        self.assertEqual(hub.calls, 6)
+        clock.advance(3.5)
+        session.tick()
+        self.assertEqual(hub.calls, 9)
+
     def test_estimate_is_not_rewritten_without_new_sales(self):
         rows = [row()]
         session, _, state, clock = self._session(rows)
