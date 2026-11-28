@@ -414,7 +414,20 @@ class Console:
         self.mine = {"ts": now, "pool": pool, "asks": asks, "ask_rows": ask_rows,
                      "income": inc, "error": ""}
         self._patch_my_prices(asks)
-        self.refresh_accounts(summary=pool)      # 内部 30 秒节流，不会每拍都读
+        # 账号池要读两页（~0.6s），放在后台：它进不进来都不该拖慢这一拍的定价。
+        if (time.time() - float(self._acct.get("ts") or 0) >= ACCOUNTS_TTL
+                and not getattr(self, "_acct_busy", False)):
+            self._acct_busy = True
+            threading.Thread(target=self._refresh_accounts_bg, args=(pool,),
+                             name="accounts-refresh", daemon=True).start()
+
+    def _refresh_accounts_bg(self, pool: dict) -> None:
+        try:
+            self.refresh_accounts(summary=pool)
+        except Exception as e:                # noqa: BLE001
+            self.log.warn(f"账号池刷新失败（不影响定价）: {type(e).__name__}: {e}")
+        finally:
+            self._acct_busy = False
 
     def _apply_session_rows(self, rows: list) -> None:
         """实时模式：行表由 session 每拍整体给出（投影已经做好）。"""

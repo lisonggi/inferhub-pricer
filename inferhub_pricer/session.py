@@ -71,6 +71,7 @@ class PricingSession:
         self._tick = Tick()
         self._last_prune = 0.0
         self._last_recheck = 0.0
+        self._rechecking = False
         self._n = 0
         self.on_save: Optional[Callable[[], None]] = None
         self.on_mine: Optional[Callable[[dict, dict], None]] = None
@@ -239,9 +240,22 @@ class PricingSession:
             if dropped:
                 self.log.info(f"清掉 {dropped} 条过期的跨轮记录（过期手动锁 / 老版本残留）")
                 self._save()
-        if now - self._last_recheck >= RECHECK_EVERY and self._live():
+        if (now - self._last_recheck >= RECHECK_EVERY and self._live()
+                and not self._rechecking):
+            # 账号重探是**真实上游探测**（一批 6 个、最多 5 批），实测能把一拍拖到 7 秒。
+            # 它跟定价无关，放到后台线程，绝不占拍的预算。
             self._last_recheck = now
+            self._rechecking = True
+            threading.Thread(target=self._recheck_bg, args=(store,),
+                             name="pricing-recheck", daemon=True).start()
+
+    def _recheck_bg(self, store: Store) -> None:
+        try:
             self._recheck(store)
+        except Exception as e:                # noqa: BLE001
+            self.log.warn(f"账号重探失败（不影响定价）: {type(e).__name__}: {e}")
+        finally:
+            self._rechecking = False
 
     def _recheck(self, store: Store) -> None:
         """账号 token/额度更新后平台不会自己重探；不重探的话新额度永远不生效。"""
