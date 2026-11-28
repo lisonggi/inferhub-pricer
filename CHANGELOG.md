@@ -2,6 +2,40 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [5.8.0] - 2026-11-28
+
+### 冷却设置真正生效：`cooldown_seconds_per_model = 0` 就是"不冷却"
+
+**用户报的**：冷却设成 0，界面上还是会出现「刚改过价，冷却完再下发」。
+
+**根因**：引擎里有一个内部常数 `BOOK_SETTLE_SECONDS = 90`，取的是
+`max(用户设的冷却, 90)`。所以 0 永远等于 90 —— 参数看起来"无效"。
+
+**这个 90 秒本来就是多余的，而且文档把它写错了**：
+
+- `/openapi.json` 里 `PUT /publisher/upstreams/{slug}/asks/{modelId}` **没有**任何冷却参数，
+  只校验 0.1 步进与 50~99.9 区间（422 只有这两种原因）。之前 AGENTS 把它写成
+  "平台侧的天花板：同一模型两次改价之间 90 秒冷却"，实际那是我们自己的代码。
+- 它想防的事（簿刷新滞后 40~60 秒，导致"我自己的旧价"被当成对手）已经由数据解决了：
+  `sensing.build` 把**我最近写入过的价**一起交给 `market.minus_me` 扣掉，
+  再用 `market.drop_my_stale` 兜住"平台还没发布新价"的情况。
+
+**改动**
+
+- 引擎：`left = prev.cooldown_left(now, cooldown)`（不再与内部常数取 max），删掉
+  `BOOK_SETTLE_SECONDS`；冷却中的说明改成「你设的每模型冷却 N 秒」，不再是"等簿刷新"。
+- 参数说明（界面上那句提示）同步：**0 = 不冷却**，并说明平台没有每模型改价冷却。
+- 文档改正：AGENTS / `docs/core-logic.md` / GLOSSARY 都不再把 90 秒说成平台限制。
+
+**测试**
+
+- 删掉 `test_book_settle_blocks_a_second_write_even_with_zero_cooldown`（钉的是旧行为），
+  换成两条：
+  - `test_zero_cooldown_lets_the_next_round_act`：0 冷却时下一轮该改就改，不再出现 `hold_cooldown`；
+  - `test_stale_book_tier_of_mine_is_not_a_competitor`：簿里只剩我上一次的价（平台还没搬走）时，
+    那一档按我自己扣掉，目标价跟市场主力（70%）而不是回到我的旧价（80%）。
+- 470 → **471** 全绿。
+
 ## [5.7.1] - 2026-11-28
 
 ### 账号池信息条对齐用户要的那五项，去掉重复与不一致

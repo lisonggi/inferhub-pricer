@@ -159,12 +159,11 @@ class TestCycle(unittest.TestCase):
         self.assertIn("冷却", r.note)
         self.assertIsNotNone(r.target_pct_off, "冷却中的行也要显示待下发的目标")
 
-    def test_book_settle_blocks_a_second_write_even_with_zero_cooldown(self):
-        """用户把冷却设成 0 也不许在撮合簿刷新窗口（90 秒）里二次改价。
+    def test_zero_cooldown_lets_the_next_round_act(self):
+        """冷却设 0 = 不冷却：下一轮该改就改。
 
-        为什么：那个窗口里读到的是"我还没搬走"的旧簿 —— 剔自己按新价剔不到东西，
-        我自己的旧价那一档会被当成"比我更便宜的对手"，刚抬上去的价又被自己追回来。
-        允许自由改价时（cooldown=0）所以这个保护只能靠内部常数，不能靠参数。
+        平台侧没有「每模型改价冷却」（`PUT .../asks/{modelId}` 只校验 0.1 步进与
+        50~99.9 区间，见 /openapi.json），所以这里不该再有一个偷偷生效的内部下限。
         """
         hub = FakeHub(market={}, cards=[card([[1.5, 50]])], pool=pool(), asks=asks(rows=[row()]))
         c = cfg(cooldown_seconds_per_model=0, verify_writes=False)
@@ -172,8 +171,28 @@ class TestCycle(unittest.TestCase):
         ih.Engine(hub, c, state, LOG).run(live=True)
         self.assertEqual(len(hub.writes), 1)
         report = ih.Engine(hub, c, state, LOG).run(live=True)
-        self.assertEqual(len(hub.writes), 1, "撮合簿还没刷新，不许第二次改价")
-        self.assertEqual(report.rows[0].reason, "hold_cooldown")
+        self.assertEqual(len(hub.writes), 2, "cooldown=0 时不许被内部窗口挡住")
+        self.assertNotEqual(report.rows[0].reason, "hold_cooldown")
+
+    def test_stale_book_tier_of_mine_is_not_a_competitor(self):
+        """簿里还挂着「我上一次的价」（平台还没搬走）-> 扣成我自己，不追。
+
+        这才是 90 秒窗口真正要防的事。现在靠数据解决（sensing 把最近写过的价一起
+        交给 `market.minus_me`），所以不需要再靠"等一会儿"。
+        """
+        state = {"models": {"cc/m1": {
+            "pct_off": 90.0, "price": 1.0, "ts": time.time() - 70,
+            "prev_pcts": [80.0], "reason": "", "slug": "cc", "uuid": "cc-m1"}}}
+        hub = FakeHub(market={}, cards=[card([[2.0, 3], [3.0, 10]])],
+                      pool=pool(routable=3), asks=asks(rows=[row(pct=90.0)]))
+        report = ih.Engine(hub, cfg(cooldown_seconds_per_model=0), state, LOG).run(live=False)
+        r = report.rows[0]
+        # 2.0（pctOff 80）那一档的 3 家是我自己 —— 扣掉之后最低价是 3.0
+        self.assertAlmostEqual(r.floor, 3.0)
+        self.assertAlmostEqual(r.ref_price, 3.0)
+        # 跟市场主力（pctOff 70），而不是"回到我自己的旧价 80"
+        self.assertAlmostEqual(r.target_pct_off, 70.0)
+        self.assertNotAlmostEqual(r.target_pct_off, 80.0)
 
     def test_verify_mismatch_triggers_retry(self):
         """平台没收下改价（回读不一致）-> 清掉冷却，下一轮立刻重试，并记下来。"""

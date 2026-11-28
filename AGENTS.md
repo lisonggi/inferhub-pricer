@@ -212,8 +212,9 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
   —— **与模型数无关**，不要写出"每个模型一次读"的代码
 - **写入不设本轮上限**：算出来的决策一律当轮下发。平台限流由 `RateLimiter.wait(n)` 自己阻塞等待，
   绝不允许写"这一轮最多改 N 个"、"剩余预算不足就顺延"这类逻辑（用户明确否掉过，见 `hold_write_cap` 已删除）
-- 平台侧的天花板（改不了，别在这上面优化）：新报价 ~30 秒才被路由；公开撮合簿 40~60 秒刷新一次；
-  同一模型两次改价之间 90 秒冷却（`BOOK_SETTLE_SECONDS`）
+- 平台侧的天花板（改不了，别在这上面优化）：新报价 ~30 秒才被路由；公开撮合簿 40~60 秒刷新一次。
+  平台**没有**每模型改价冷却（`PUT .../asks/{modelId}` 只校验 0.1 步进与 50~99.9 区间，见 `/openapi.json`）；
+  改价间隔**只听** `cooldown_seconds_per_model`（0 = 不冷却）
 - **平台没有推送**（`/openapi.json` 无 webhook / 无 WebSocket）。唯一的 `/market/stream`
   实测**比 REST 旧 12~30 秒**、还会重复推同一帧 —— 别用它做实时，用轮询（见下）
 - **实时只做「挂单与决策」**：`/catalog`（决策用的撮合簿）**3 秒一读**，只 `rowview.patch`
@@ -336,7 +337,7 @@ git push origin main; git push origin v4.6.1
 - `FakeHub` 必须实现：`market / catalog / pool / upstream_asks / set_ask / ledger / providers / provider_asks`
 - 涉及"改价后行为"的测试，`set_ask` 要**真的把新价写回去**（模拟平台），否则回读校验会判不一致
   （回读不一致会清冷却并让下一轮立刻重试 —— 那是另一条路径，别混着测）
-- 关键不变量：`0.1` 网格、不越 `max_pct_off` / 绝对底价、冷却（≥90 秒，撮合簿刷新窗口）、**决策不漏发**、
+- 关键不变量：`0.1` 网格、不越 `max_pct_off` / 绝对底价、冷却只听配置（0 = 不冷却）、**决策不漏发**、
   **价格只由档位决定**、**让价必须穿过不领跌**、**换档位解锁手动价**
 - 改定价判定必看 `tests/test_control.py` / `tests/test_sensing.py` / `tests/test_estimate.py`；
   改状态交互必看 `tests/test_state_machine.py`；改流程必看 `tests/test_engine.py`；
@@ -514,7 +515,7 @@ max_pct_off = 99.0              # 最高折扣
 min_price_pct_of_official = 0.1 # 绝对底价（官方价的 0.1%）
 suspicious_price_pct_of_official = 0.05   # 恶意砸价线（很低 = 只挡真正的僵尸挂单）
 model_max_pct_off = {}          # 没有单模型覆盖
-cooldown_seconds_per_model = 0  # 不额外冷却（另有 90 秒内部下限：撮合簿刷新窗口）
+cooldown_seconds_per_model = 0  # 不冷却（平台没有每模型改价冷却；簿滞后靠扣掉我的旧价处理）
 max_requests_per_minute = 90    # 平台上限 100/分钟
 recheck_minutes = 30            # 每 30 分钟让平台重新探测账号
 verify_writes = true
