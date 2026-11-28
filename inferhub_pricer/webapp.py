@@ -37,6 +37,7 @@ from .__about__ import __version__ as VERSION
 from .api import PUBLIC_CATALOG_URL, ApiError, Hub, get_public_json, is_not_served
 from . import income as income_mod
 from . import analysis as analysis_mod
+from . import timeline as timeline_mod
 from . import bounds as bounds_mod
 from . import control, ladder, market as market_mod, rowview, sensing
 from .store import MANUAL_LOCK_SECONDS, ManualRecord, ModelRecord, Store
@@ -374,6 +375,10 @@ class Console:
         self._fail_streak = 0
         # 分析数据：平台 /publisher/analytics（服务端缓存 ~2 分钟），本地再缓存 60 秒
         self._analytics: dict = {"ts": 0.0, "data": {}, "pool": {}, "error": ""}
+        # 时间线：只读决策日志（当前 + .1），增量读尾巴；分析页的「历史」就靠它
+        log_path = str(self.log.path or "")
+        self.timeline = timeline_mod.Timeline(
+            [Path(log_path + ".1"), Path(log_path)] if log_path else [])
         self.session = None                  # 实时定价（realtime_repricing 打开时才有）
         threading.Thread(target=self._auto_loop, name="auto-pricer", daemon=True).start()
         threading.Thread(target=self._pause_loop, name="pause-watcher", daemon=True).start()
@@ -1207,7 +1212,26 @@ class Console:
         rows = analysis_mod.models(payload, window, live, capacity)
         return {"ok": True, "ts": now, "window": window, "error": error,
                 "totals": analysis_mod.summary(payload, window, rows),
-                "daily": analysis_mod.daily(payload), "models": rows}
+                "models": rows}
+
+    def analysis_timeline(self, model: str = "", hours: float = 6.0) -> dict:
+        """一个模型（或全部模型合计）的时间线 —— 直接读决策日志，不额外打接口。
+
+        日志里每个 decision 行都带着当时的成交笔数 / 我的价 / 市场最低价 / 对手家数，
+        所以这里能回答「销量掉的那几个小时，市场在干什么」。只读、增量读尾巴。
+        """
+        try:
+            hours = max(0.2, min(48.0, float(hours or 6.0)))
+        except (TypeError, ValueError):
+            hours = 6.0
+        self.timeline.poll()
+        if model:
+            rows = self.timeline.series(model, hours)
+        else:
+            rows = self.timeline.aggregate(hours)
+        return {"ok": True, "ts": time.time(), "hours": hours,
+                "model": model or None, "coverage": self.timeline.coverage,
+                "rows": rows, "models": self.timeline.models()}
 
     def refresh_accounts(self, force: bool = False, summary: dict | None = None) -> dict:
         """读一次账号池并聚合：账号数 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分。
@@ -1653,6 +1677,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/analysis":
                 return self._json(CONSOLE.analytics((q.get("window") or ["24h"])[0],
                                                      force=(q.get("force") or [""])[0] in ("1", "true")))
+            if path == "/api/analysis/timeline":
+                return self._json(CONSOLE.analysis_timeline(
+                    (q.get("model") or [""])[0],
+                    (q.get("hours") or ["6"])[0]))
             if path == "/api/accounts":
                 return self._json(CONSOLE.accounts((q.get("slug") or [""])[0]))
             if path == "/api/logs":

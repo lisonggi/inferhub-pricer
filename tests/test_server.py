@@ -15,6 +15,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -994,7 +995,6 @@ class TestAnalysis(ServerTestBase):
     PAYLOAD = {
         "totals": {"usage": {"24h": 12.5, "7d": 80.0, "30d": 300.0, "all": 400.0},
                    "reqs": {"24h": 1200, "7d": 8000, "30d": 30000, "all": 40000}},
-        "daily": [{"d": "2026-11-27", "amt": 88.5}, {"d": "2026-11-28", "amt": 179.0}],
         "upstreams": [
             {"slug": "cbcn", "prefix": "cbcn", "models": [
                 {"key": "m1", "label": "M1",
@@ -1016,6 +1016,7 @@ class TestAnalysis(ServerTestBase):
     def setUp(self):
         c = self.console
         c._analytics = {"ts": 0.0, "data": {}, "error": ""}
+        c.timeline.reset()
         c.last = {"ts": 1.0, "rows": [
             {"model": "cbcn/m1", "myPctOff": 82.0, "refPctOff": 82.0,
              "floorPctOff": 82.0, "sellers": 178},
@@ -1048,7 +1049,6 @@ class TestAnalysis(ServerTestBase):
         self.assertEqual(rows["cbcn/m2"]["verdict"], "no_demand")
         self.assertEqual(rows["ocg/m3"]["verdict"], "not_listed")
         self.assertEqual(rows["cbcn/m1"]["sellers"], 178)
-        self.assertEqual(len(out["daily"]), 2)
 
     def test_window_switch_changes_numbers_not_rules(self):
         hub = self._hub()
@@ -1088,6 +1088,57 @@ class TestAnalysis(ServerTestBase):
         self.assertIn("boom", second["error"])
         self.assertEqual(len(second["models"]), len(first["models"]))
         self.assertEqual(second["totals"]["earnings"], first["totals"]["earnings"])
+
+    # -- 时间线（读的是决策日志）------------------------------------------
+    def _log(self, name):
+        """给这一条测试一个独立的日志文件，避免和其它用例互相污染。"""
+        path = self.tmp / f"tl-{name}.log"
+        path.write_text("", encoding="utf-8")
+        self.console.timeline.files = [path]
+        self.console.timeline.reset()
+        return path
+
+    def _decision(self, path, ts, model, **kw):
+        row = {"ts": datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+               "level": "decision", "model": model, "farm_sales": 10,
+               "sales_rate": 1.0, "my_price": 0.04, "my_pct_off": 82.0,
+               "floor": 0.039, "official": 0.22, "sellers": 100}
+        row.update(kw)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    def test_timeline_reads_my_volume_and_the_market_from_the_log(self):
+        path = self._log("one")
+        now = time.time()
+        self._decision(path, now - 600, "cbcn/t1", farm_sales=10)
+        self._decision(path, now - 300, "cbcn/t1", farm_sales=20, sellers=130)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": "2026-11-28T00:00:00Z", "level": "info", "msg": "x"}) + "\n")
+        out = self.get("/api/analysis/timeline?model=cbcn/t1&hours=1")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["model"], "cbcn/t1")
+        self.assertEqual(len(out["rows"]), 2)
+        self.assertEqual(out["rows"][-1]["n"], 20)
+        self.assertEqual(out["rows"][-1]["sellers"], 130)
+        self.assertAlmostEqual(out["rows"][-1]["floorPct"], 82.27, places=2)
+        self.assertIn("cbcn/t1", [m["model"] for m in out["models"]])
+
+    def test_timeline_without_a_model_sums_the_models(self):
+        path = self._log("all")
+        now = time.time()
+        self._decision(path, now - 300, "cbcn/t2a", farm_sales=7)
+        self._decision(path, now - 300, "cbcn/t2b", farm_sales=5, sellers=40)
+        out = self.get("/api/analysis/timeline?hours=1")
+        self.assertIsNone(out["model"])
+        self.assertEqual(out["rows"][-1]["n"], 12)
+        self.assertEqual(out["rows"][-1]["sellers"], 140)
+
+    def test_timeline_survives_a_missing_log(self):
+        self.console.timeline.files = [self.tmp / "no-such-file.log"]
+        self.console.timeline.reset()
+        out = self.get("/api/analysis/timeline?hours=1")
+        self.assertEqual(out["rows"], [])
+        self.assertEqual(out["coverage"], {"from": None, "to": None})
 
 
 class TestPublicMarket(ServerTestBase):

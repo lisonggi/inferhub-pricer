@@ -1,20 +1,18 @@
 /**
- * 分析面板的图表基元 —— 手写 SVG，不引图表库。
+ * 分析页的图表 —— 手写 SVG，不引图表库。
  *
- * 三张图回答三件不同的事：
- *   DailyEarnings  最近 30 天的收入走势（整体需求有没有变）
- *   GapVolume      每个模型「我比主力贵多少」×「卖了多少」（贵的到底卖不卖得掉）
- *   GapBar         表格里的价差小条（扫一眼就知道谁贵）
+ * 两张图共用一条时间轴（数据都来自决策日志，见 inferhub_pricer/timeline.py）：
+ *   VolumeChart  我的成交笔数（面积）+ 对手家数（右轴线）
+ *   PriceChart   我的挂单价 vs 市场最低价
  *
- * 约定：坐标轴只标首/中/尾，数据点用 <title> 做原生悬浮提示；颜色只借设计系统的
- * 语义色（success / destructive / warning / primary），不新造色。
+ * 日志只在「结论变化」时写一行，所以这是稀疏采样：线连起来、不补零、不插值；
+ * 每个采样点都能悬停看到具体数值。
  */
 import { useEffect, useRef, useState, type RefObject } from "react"
 
-import { cn, fmtFixed, fmtTokens } from "@/lib/utils"
-import type { AnalysisModelRow } from "@/types"
+import { cn, fmtFixed, fmtPrice, fmtTokens } from "@/lib/utils"
+import type { TimelinePoint } from "@/types"
 
-/** 容器的真实像素宽度（SVG 不用 viewBox 拉伸，文字才不会被拽变形）。 */
 function useWidth<T extends HTMLElement>(): [RefObject<T | null>, number] {
   const ref = useRef<T | null>(null)
   const [width, setWidth] = useState(0)
@@ -31,260 +29,233 @@ function useWidth<T extends HTMLElement>(): [RefObject<T | null>, number] {
   return [ref, width]
 }
 
-/** 金额的紧凑写法（轴标签用）：大额不带小数，小额留两位。 */
-function money(v: number): string {
-  if (!Number.isFinite(v)) return "—"
-  if (Math.abs(v) >= 100) return `$${v.toFixed(0)}`
-  if (Math.abs(v) >= 10) return `$${v.toFixed(1)}`
-  return `$${v.toFixed(2)}`
-}
-
-/** 笔数：一万以下原样，以上缩写（轴标签不要挤成一团）。 */
 function count(v: number): string {
   return v >= 10_000 ? fmtTokens(v) : String(Math.round(v))
 }
 
+function money(v: number): string {
+  if (!Number.isFinite(v)) return "—"
+  if (Math.abs(v) >= 10) return v.toFixed(2)
+  if (Math.abs(v) >= 1) return v.toFixed(3)
+  return v.toFixed(4)
+}
+
+/** 时间轴：4 个刻度，跨天时带上日期。 */
+function timeLabels(t0: number, t1: number): { t: number; label: string }[] {
+  const out = []
+  const span = t1 - t0
+  for (let i = 0; i < 4; i++) {
+    const t = t0 + (span * i) / 3
+    const d = new Date(t * 1000)
+    const hhmm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`
+    out.push({
+      t,
+      label: span > 20 * 3600 ? `${d.getMonth() + 1}/${d.getDate()} ${hhmm}` : hhmm,
+    })
+  }
+  return out
+}
+
+const PAD_L = 40
+const PAD_R = 42
+const PAD_T = 10
+const PAD_B = 18
+
+interface Frame {
+  width: number
+  height: number
+  x: (t: number) => number
+  y: (v: number) => number
+  y2: (v: number) => number
+  innerW: number
+  innerH: number
+  t0: number
+  t1: number
+  lo: number
+  hi: number
+  lo2: number
+  hi2: number
+}
+
+function frame(rows: TimelinePoint[], width: number, height: number,
+               pick: (r: TimelinePoint) => number | null | undefined,
+               pick2?: (r: TimelinePoint) => number | null | undefined,
+               zeroBase = false): Frame | null {
+  if (rows.length === 0) return null
+  const t0 = rows[0].t
+  const t1 = Math.max(rows[rows.length - 1].t, t0 + 60)
+  const values = rows.map(pick).filter((v): v is number => typeof v === "number" && Number.isFinite(v))
+  const values2 = (pick2 ? rows.map(pick2) : []).filter(
+    (v): v is number => typeof v === "number" && Number.isFinite(v)
+  )
+  const hiRaw = Math.max(1e-9, ...values)
+  const loRaw = Math.min(...values)
+  const pad = (hiRaw - loRaw) * 0.12 || Math.abs(hiRaw) * 0.08 || 1
+  const lo = zeroBase ? 0 : Math.max(0, loRaw - pad)
+  const hi = hiRaw + pad
+  const hi2 = Math.max(1, ...values2) * 1.15
+  const innerW = width - PAD_L - PAD_R
+  const innerH = height - PAD_T - PAD_B
+  const x = (t: number) => PAD_L + (innerW * (t - t0)) / (t1 - t0)
+  const y = (v: number) => PAD_T + innerH * (1 - (v - lo) / (hi - lo || 1))
+  const y2 = (v: number) => PAD_T + innerH * (1 - v / (hi2 || 1))
+  return { width, height, x, y, y2, innerW, innerH, t0, t1, lo, hi, lo2: 0, hi2 }
+}
+
+function path(rows: TimelinePoint[], f: Frame,
+              pick: (r: TimelinePoint) => number | null | undefined,
+              scale: "y" | "y2" = "y"): string {
+  const fn = scale === "y" ? f.y : f.y2
+  let d = ""
+  let open = false
+  for (const r of rows) {
+    const v = pick(r)
+    if (typeof v !== "number" || !Number.isFinite(v)) {
+      open = false
+      continue
+    }
+    const px = f.x(r.t)
+    const py = fn(v)
+    d += `${open ? "L" : "M"}${px.toFixed(1)},${py.toFixed(1)}`
+    open = true
+  }
+  return d
+}
+
 function ChartEmpty({ text }: { text: string }) {
   return (
-    <div className="flex h-full min-h-[96px] items-center justify-center px-3 text-[11px] text-muted-foreground">
+    <div className="flex h-full min-h-[110px] items-center justify-center px-3 text-[11px] text-muted-foreground">
       {text}
     </div>
   )
 }
 
-const AXIS = "hsl(var(--muted-foreground))"
 const GRID = "hsl(var(--border))"
+const AXIS = "hsl(var(--muted-foreground))"
 const BRASS = "hsl(var(--primary))"
-const UP = "hsl(var(--success))"
-const DOWN = "hsl(var(--destructive))"
+const MUTED = "hsl(var(--muted-foreground) / 0.75)"
+
+function Axis({ f, ticks }: { f: Frame; ticks: { v: number; label: string }[] }) {
+  return (
+    <>
+      {ticks.map((t) => (
+        <g key={t.v}>
+          <line x1={PAD_L} x2={PAD_L + f.innerW} y1={f.y(t.v)} y2={f.y(t.v)} stroke={GRID} />
+          <text x={PAD_L - 5} y={f.y(t.v) + 3} textAnchor="end" fontSize={10} fill={AXIS} className="num">
+            {t.label}
+          </text>
+        </g>
+      ))}
+    </>
+  )
+}
+
+function TimeAxis({ f }: { f: Frame }) {
+  return (
+    <>
+      {timeLabels(f.t0, f.t1).map((tick, i) => (
+        <text
+          key={`${tick.t}-${i}`}
+          x={Math.max(PAD_L + 12, Math.min(PAD_L + f.innerW - 12, f.x(tick.t)))}
+          y={f.height - 4}
+          textAnchor={i === 0 ? "start" : i === 3 ? "end" : "middle"}
+          fontSize={10}
+          fill={AXIS}
+          className="num"
+        >
+          {tick.label}
+        </text>
+      ))}
+    </>
+  )
+}
 
 // ---------------------------------------------------------------------------
-// 日收入
+// 成交 + 对手家数
 // ---------------------------------------------------------------------------
-export function DailyEarnings({ data }: { data: { d: string; amount: number }[] }) {
+export function VolumeChart({ rows }: { rows: TimelinePoint[] }) {
   const [ref, measured] = useWidth<HTMLDivElement>()
-  const width = Math.max(260, measured || 420)
-  const height = 148
-  const padL = 42
-  const padR = 10
-  const padT = 12
-  const padB = 18
-  const innerW = width - padL - padR
-  const innerH = height - padT - padB
-  const max = Math.max(0, ...data.map((p) => p.amount))
-  const top = max > 0 ? max : 1
-  const slot = innerW / Math.max(1, data.length)
-  const barW = Math.max(2, Math.min(16, slot - 2))
-  const y = (v: number) => padT + innerH * (1 - v / top)
-
-  // 7 日均线：窗口不足 7 天就有几天算几天
-  const ma = data.map((_, i) => {
-    const slice = data.slice(Math.max(0, i - 6), i + 1)
-    return slice.reduce((s, p) => s + p.amount, 0) / slice.length
-  })
-  const line = ma
-    .map((v, i) => `${i === 0 ? "M" : "L"}${(padL + slot * (i + 0.5)).toFixed(1)},${y(v).toFixed(1)}`)
-    .join(" ")
-  const ticks = [0, top / 2, top]
-  const last = data.length - 1
-  const labelAt = [0, Math.floor(last / 3), Math.floor((last * 2) / 3), last]
+  const width = Math.max(280, measured || 480)
+  const height = 150
+  const f = frame(rows, width, height, (r) => r.n, (r) => r.sellers, true)
+  if (!f) {
+    return (
+      <div ref={ref}>
+        <ChartEmpty text="日志里还没有这个模型的成交记录" />
+      </div>
+    )
+  }
+  const line = path(rows, f, (r) => r.n)
+  const area = `${line}L${f.x(rows[rows.length - 1].t).toFixed(1)},${(PAD_T + f.innerH).toFixed(1)}L${f.x(rows[0].t).toFixed(1)},${(PAD_T + f.innerH).toFixed(1)}Z`
+  const sellers = path(rows, f, (r) => r.sellers, "y2")
+  const ticks = [f.lo, (f.lo + f.hi) / 2, f.hi].map((v) => ({ v, label: count(v) }))
 
   return (
     <div ref={ref} className="w-full">
-      {data.length === 0 ? (
-        <ChartEmpty text="还没有日收入数据" />
-      ) : (
-        <svg width={width} height={height} role="img" aria-label="最近 30 天日收入">
-          {ticks.map((t) => (
-            <g key={t}>
-              <line x1={padL} x2={width - padR} y1={y(t)} y2={y(t)} stroke={GRID} strokeWidth={1} />
-              <text x={padL - 5} y={y(t) + 3} textAnchor="end" fontSize={10} fill={AXIS} className="num">
-                {money(t)}
-              </text>
-            </g>
-          ))}
-          {data.map((p, i) => {
-            const bh = innerH * (p.amount / top)
-            return (
-              <rect
-                key={p.d}
-                x={padL + slot * i + (slot - barW) / 2}
-                y={padT + innerH - bh}
-                width={barW}
-                height={Math.max(0, bh)}
-                fill={i === last ? BRASS : "hsl(var(--primary) / 0.5)"}
-              >
-                <title>{`${p.d} · $${fmtFixed(p.amount, 2)}`}</title>
-              </rect>
-            )
-          })}
-          <path d={line} fill="none" stroke={BRASS} strokeWidth={1.5} strokeLinejoin="round">
-            <title>7 日均线</title>
-          </path>
-          {labelAt.map((i) => {
-            const cx = padL + slot * (i + 0.5)
-            return (
-              <text
-                key={data[i].d}
-                x={Math.max(padL + 14, Math.min(width - padR - 14, cx))}
-                y={height - 5}
-                textAnchor="middle"
-                fontSize={10}
-                fill={AXIS}
-                className="num"
-              >
-                {data[i].d.slice(5)}
-              </text>
-            )
-          })}
-        </svg>
-      )}
+      <svg width={width} height={height} role="img" aria-label="我的成交量与对手家数">
+        <Axis f={f} ticks={ticks} />
+        <path d={area} fill="hsl(var(--primary) / 0.14)" stroke="none" />
+        <path d={line} fill="none" stroke={BRASS} strokeWidth={1.6} strokeLinejoin="round" />
+        <path d={sellers} fill="none" stroke={MUTED} strokeWidth={1.2} strokeDasharray="3 3" />
+        <text x={PAD_L + f.innerW} y={PAD_T + 8} textAnchor="end" fontSize={10} fill={AXIS}>
+          对手轴 0–{count(f.hi2 / 1.15)}
+        </text>
+        {rows.map((r) => (
+          <circle key={r.t} cx={f.x(r.t)} cy={f.y(r.n)} r={2.2} fill={BRASS} fillOpacity={0.9}>
+            <title>{`${new Date(r.t * 1000).toLocaleTimeString("zh-CN", { hour12: false })}\n成交 ${r.n} 笔（30 分钟滚动）${r.sellers == null ? "" : ` · 对手 ${r.sellers} 家`}`}</title>
+          </circle>
+        ))}
+        <TimeAxis f={f} />
+      </svg>
     </div>
   )
 }
 
 // ---------------------------------------------------------------------------
-// 价差 × 成交
+// 我的价 vs 市场最低价
 // ---------------------------------------------------------------------------
-const TONE: Record<AnalysisModelRow["verdict"], string> = {
-  selling: UP,
-  no_demand: AXIS,
-  too_expensive: DOWN,
-  borderline: "hsl(var(--warning))",
-  not_listed: GRID,
-  paused: GRID,
-  unknown: GRID,
-}
-
-export function GapVolume({
-  rows,
-  selected,
-  onPick,
-}: {
-  rows: AnalysisModelRow[]
-  selected: string | null
-  onPick: (model: string) => void
-}) {
+export function PriceChart({ rows }: { rows: TimelinePoint[] }) {
   const [ref, measured] = useWidth<HTMLDivElement>()
-  const width = Math.max(260, measured || 420)
-  const height = 148
-  const padL = 42
-  const padR = 12
-  const padT = 16
-  const padB = 20
-  const innerW = width - padL - padR
-  const innerH = height - padT - padB
-
-  const points = rows.filter((r) => r.gapPp !== null && r.reqs !== null)
-  const priced = points.length
-  if (priced === 0) {
+  const width = Math.max(280, measured || 480)
+  const height = 150
+  const hasPrice = rows.some((r) => r.my != null || r.floor != null)
+  const f = hasPrice ? frame(rows, width, height, (r) => r.my ?? r.floor ?? null) : null
+  if (!f) {
     return (
       <div ref={ref}>
-        <ChartEmpty text="没有挂单价 —— 跑一轮之后这里才有价差" />
+        <ChartEmpty text="日志里还没有这个模型的价格记录" />
       </div>
     )
   }
-
-  // x：价差（pp）。域按数据自适应（不居中），否则 +22pp 这种离群点会画到画布外
-  const gaps = points.map((p) => p.gapPp as number)
-  const lo = Math.min(-1, Math.floor(Math.min(...gaps)))
-  const hi = Math.max(1, Math.ceil(Math.max(...gaps)))
-  const span = hi - lo || 2
-  const x = (gap: number) => padL + innerW * ((gap - lo) / span)
-  const zero = x(0)
-
-  const maxReqs = Math.max(1, ...points.map((p) => p.reqs as number))
-  const maxEarn = Math.max(1e-9, ...points.map((p) => p.earnings))
-  const y = (reqs: number) => padT + innerH * (1 - Math.sqrt(Math.max(0, reqs) / maxReqs))
-  // 面积 ∝ 收入（半径按平方根缩），再给一个可见下限
-  const radius = (earn: number) => Math.max(2.5, 10 * Math.sqrt(Math.max(0, earn) / maxEarn))
-
-  const yTicks = [0, maxReqs / 2, maxReqs]
-  // 没成交的点落在基线上：按出现顺序抬高几像素，别叠成一排黑点
-  const flatOrder = points.filter((p) => p.reqs === 0).map((p) => p.model)
-  const placed = points.map((p) => {
-    const real = p.gapPp as number
-    const r = radius(p.earnings)
-    const lift = p.reqs === 0 ? 5 + (flatOrder.indexOf(p.model) % 3) * 3 : 0
-    const cx = Math.max(padL + r, Math.min(padL + innerW - r, x(real)))
-    const cy = Math.max(padT + r, Math.min(padT + innerH - lift, y(p.reqs as number) - lift))
-    return { p, real, r, cx, cy, flat: p.reqs === 0 }
-  })
-  // 只给收入最高的 3 个点标名字（再多就糊了）
-  const labeled = new Set(
-    [...placed].sort((a, b) => b.p.earnings - a.p.earnings).slice(0, 3).map((d) => d.p.model)
-  )
+  const mine = path(rows, f, (r) => r.my)
+  const floor = path(rows, f, (r) => r.floor)
+  const ticks = [f.lo, (f.lo + f.hi) / 2, f.hi].map((v) => ({ v, label: money(v) }))
 
   return (
     <div ref={ref} className="w-full">
-      <svg width={width} height={height} role="img" aria-label="价差与成交">
-        <rect x={padL} y={padT} width={zero - padL} height={innerH} fill="hsl(var(--destructive) / 0.07)" />
-        <rect x={zero} y={padT} width={padL + innerW - zero} height={innerH} fill="hsl(var(--success) / 0.09)" />
-        <text x={padL + 3} y={padT + 10} fontSize={10} fill={DOWN}>
-          我更贵
-        </text>
-        <text x={padL + innerW - 3} y={padT + 10} fontSize={10} fill={UP} textAnchor="end">
-          我不比主力贵
-        </text>
-        {yTicks.map((t) => (
-          <g key={t}>
-            <line x1={padL} x2={padL + innerW} y1={y(t)} y2={y(t)} stroke={GRID} strokeWidth={1} />
-            <text x={padL - 5} y={y(t) + 3} textAnchor="end" fontSize={10} fill={AXIS} className="num">
-              {count(t)}
-            </text>
-          </g>
-        ))}
-        <line x1={zero} x2={zero} y1={padT} y2={padT + innerH} stroke={GRID} strokeDasharray="3 3" />
-        {[lo, 0, hi].map((g) => (
-          <text
-            key={g}
-            x={x(g)}
-            y={height - 6}
-            textAnchor={g === lo ? "start" : g === hi ? "end" : "middle"}
-            fontSize={10}
-            fill={AXIS}
-            className="num"
-          >
-            {g > 0 ? `+${g}` : g}pp
-          </text>
-        ))}
-        {placed.map(({ p, real, r, cx, cy, flat }) => {
-          const active = p.model === selected
+      <svg width={width} height={height} role="img" aria-label="我的挂单价与市场最低价">
+        <Axis f={f} ticks={ticks} />
+        <path d={floor} fill="none" stroke={MUTED} strokeWidth={1.3} strokeDasharray="4 3" />
+        <path d={mine} fill="none" stroke={BRASS} strokeWidth={1.7} strokeLinejoin="round" />
+        {rows.map((r) => {
+          if (r.my == null && r.floor == null) return null
+          const gap = r.gapPp
           return (
-            <g key={p.model} onClick={() => onPick(p.model)} className="cursor-pointer">
-              <circle
-                cx={cx}
-                cy={cy}
-                r={r}
-                fill={flat ? "none" : TONE[p.verdict]}
-                fillOpacity={active ? 0.95 : 0.6}
-                stroke={flat ? TONE[p.verdict] : active ? "hsl(var(--foreground))" : "none"}
-                strokeWidth={flat || active ? 1.2 : 0}
-              >
-                <title>
-                  {`${p.model}\n成交 ${p.reqs ?? 0} 笔 · 收入 $${fmtFixed(p.earnings, 2)}\n价差 ${real > 0 ? "+" : ""}${real.toFixed(1)}pp（正 = 我更便宜）`}
-                </title>
-              </circle>
-              {labeled.has(p.model) && (() => {
-                const name = (p.model.split("/").pop() ?? "").slice(0, 16)
-                const right = cx + r + 3
-                const flip = right + name.length * 6 > width - padR
-                return (
-                  <text
-                    x={flip ? cx - r - 3 : right}
-                    y={cy + 3}
-                    textAnchor={flip ? "end" : "start"}
-                    fontSize={10}
-                    fill={AXIS}
-                    className="num"
-                  >
-                    {name}
-                  </text>
-                )
-              })()}
+            <g key={r.t}>
+              {r.my != null && (
+                <circle cx={f.x(r.t)} cy={f.y(r.my)} r={2.2} fill={BRASS}>
+                  <title>{`${new Date(r.t * 1000).toLocaleTimeString("zh-CN", { hour12: false })}\n我的 ${fmtPrice(r.my, 6)} $/Mtok（${r.myPct ?? "—"}%）`}</title>
+                </circle>
+              )}
+              {r.floor != null && (
+                <circle cx={f.x(r.t)} cy={f.y(r.floor)} r={2.2} fill={MUTED}>
+                  <title>{`${new Date(r.t * 1000).toLocaleTimeString("zh-CN", { hour12: false })}\n市场最低 ${fmtPrice(r.floor, 6)} $/Mtok（${r.floorPct ?? "—"}%）${gap == null ? "" : `\n我比最低价 ${gap >= 0 ? "便宜" : "贵"} ${Math.abs(gap).toFixed(1)}pp`}`}</title>
+                </circle>
+              )}
             </g>
           )
         })}
+        <TimeAxis f={f} />
       </svg>
     </div>
   )
@@ -311,7 +282,7 @@ export function GapBar({ gap }: { gap: number | null }) {
           y={1.5}
           width={Math.max(1, w)}
           height={5}
-          fill={positive ? UP : DOWN}
+          fill={positive ? "hsl(var(--success))" : "hsl(var(--destructive))"}
           opacity={0.75}
         />
       </svg>

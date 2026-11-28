@@ -172,14 +172,3 @@ def summary(payload: Optional[dict], window: str,
         "notListed": sum(1 for r in rows if r["verdict"] == "not_listed"),
         "paused": sum(1 for r in rows if r["verdict"] == "paused"),
     }
-
-
-def daily(payload: Optional[dict]) -> List[dict]:
-    """最近 30 天日收入（平台已经按天聚合，缺的天不补）。"""
-    out = []
-    for item in (payload or {}).get("daily") or []:
-        day = str(item.get("d") or "")
-        amount = _f(item.get("amt"))
-        if day and amount is not None:
-            out.append({"d": day, "amount": round(float(amount), 6)})
-    return out

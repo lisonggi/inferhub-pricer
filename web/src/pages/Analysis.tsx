@@ -1,29 +1,30 @@
 /**
- * 分析面板：回答「没成交是市场没需求，还是我贵了」。
+ * 分析面板：回答「没成交是市场没需求，还是我卖贵了」。
  *
- * 数据只有两条腿（都是平台给的原话，不推测）：
- *   · 我的销量 / 收入 / 实际单价 —— /publisher/analytics，精确到每个模型 × 24h/7d/30d/全期
- *   · 市场价 / 主力价 / 对手家数 —— 撮合簿实时快照（**没有别人的成交量**，平台不提供）
+ * 三份数据，各管一件事：
+ *   · 窗口合计 / 逐模型销量金额单价 —— 平台 /publisher/analytics（精确，服务端已聚合）
+ *   · 时间线（成交笔数 / 我的价 / 市场最低价 / 对手家数）—— 决策日志（`timeline.py`）
+ *   · 当前撮合簿（我的折扣 / 主力价 / 价差 / 在售）—— 上一拍的行契约
  *
- * 所以这里不画「市场销量」这种不存在的线：只把「我比主力贵多少」和「我卖了多少」
- * 摆在同一张图上，贵不贵、卖不卖得动，一眼就能对出来。
- *
- * 表里混着两个时间基准，表头因此分两组：左边是选中的那个窗口，右边是**现在**的撮合簿。
+ * 平台**不给别人的成交量**，所以没有「市场销量」这条线；能比的只有价格与对手家数。
+ * 时间线是稀疏采样（日志只在结论变化时写一行），所以线断在哪里就是哪里。
  */
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { Loader2, RefreshCw, Search } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { DailyEarnings, GapBar, GapVolume } from "@/components/charts"
+import { GapBar, PriceChart, VolumeChart } from "@/components/charts"
 import { api } from "@/lib/api"
 import { useNow } from "@/lib/use-now"
-import { cn, fmtFixed, fmtPct, fmtPrice, fmtTokens, timeAgo } from "@/lib/utils"
+import { cn, fmtFixed, fmtPct, fmtPrice, fmtTokens } from "@/lib/utils"
 import type {
   Analysis as AnalysisData,
   AnalysisModelRow,
+  AnalysisTimeline,
   AnalysisVerdict,
   AnalysisWindow,
+  TimelinePoint,
 } from "@/types"
 
 const WINDOWS: { key: AnalysisWindow; label: string }[] = [
@@ -31,6 +32,14 @@ const WINDOWS: { key: AnalysisWindow; label: string }[] = [
   { key: "7d", label: "7 天" },
   { key: "30d", label: "30 天" },
   { key: "all", label: "全期" },
+]
+
+const RANGES: { hours: number; label: string }[] = [
+  { hours: 1, label: "1h" },
+  { hours: 3, label: "3h" },
+  { hours: 6, label: "6h" },
+  { hours: 12, label: "12h" },
+  { hours: 24, label: "24h" },
 ]
 
 /** 结论的展示口径：标签 / 徽章颜色 / 一句话（唯一一份）。 */
@@ -90,10 +99,18 @@ const numeric = (r: AnalysisModelRow, key: SortKey): number => {
   }
 }
 
+function clock(ts: number | null | undefined): string {
+  if (!ts) return "—"
+  return new Date(ts * 1000).toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" })
+}
+
 export function Analysis() {
   const [win, setWin] = useState<AnalysisWindow>("24h")
+  const [hours, setHours] = useState(6)
+  const [model, setModel] = useState<string | null>(null)
   const [data, setData] = useState<AnalysisData | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [line, setLine] = useState<AnalysisTimeline | null>(null)
+  const [busy, setBusy] = useState(false)
   const [err, setErr] = useState("")
   const [q, setQ] = useState("")
   const [filter, setFilter] = useState<AnalysisVerdict | null>(null)
@@ -101,27 +118,43 @@ export function Analysis() {
   const [picked, setPicked] = useState<string | null>(null)
   const now = useNow(1000)
 
-  const load = useCallback(
+  const loadAnalytics = useCallback(
     async (force = false) => {
-      setLoading(true)
+      setBusy(true)
       try {
-        const out = await api.analysis(win, force)
-        setData(out)
+        setData(await api.analysis(win, force))
         setErr("")
       } catch (e) {
         setErr((e as Error).message)
       } finally {
-        setLoading(false)
+        setBusy(false)
       }
     },
     [win]
   )
 
+  // 时间线的模型默认跟着「最活跃的那个」走（全部模型看不到价格）
+  const active = model ?? line?.models[0]?.model ?? ""
+
+  const loadTimeline = useCallback(async () => {
+    try {
+      setLine(await api.timeline(active, hours))
+    } catch (e) {
+      setErr((e as Error).message)
+    }
+  }, [active, hours])
+
   useEffect(() => {
-    void load()
-    const t = setInterval(() => void load(), 60_000)
+    void loadAnalytics()
+    const t = setInterval(() => void loadAnalytics(), 60_000)
     return () => clearInterval(t)
-  }, [load])
+  }, [loadAnalytics])
+
+  useEffect(() => {
+    void loadTimeline()
+    const t = setInterval(() => void loadTimeline(), 30_000)
+    return () => clearInterval(t)
+  }, [loadTimeline])
 
   const totals = data?.totals
   const all = useMemo(() => data?.models ?? [], [data])
@@ -151,18 +184,48 @@ export function Analysis() {
     })
   }, [all, filter, q, sort])
 
-  const selected = useMemo(() => {
-    // 选中的模型不在这个窗口里（切了窗口 / 筛选掉了）就落到第一名；
-    // 优先选一个「有挂单价」的行 —— 否则右侧明细全是破折号
-    return (
-      all.find((r) => r.model === picked) ??
-      all.find((r) => r.inPool) ??
-      all[0] ??
-      null
-    )
-  }, [all, picked])
-  const active = selected?.model ?? null
-  const unpriced = all.filter((r) => r.gapPp === null).length
+  const selected = useMemo(
+    () => all.find((r) => r.model === picked) ?? all.find((r) => r.inPool) ?? all[0] ?? null,
+    [all, picked]
+  )
+
+  const points: TimelinePoint[] = line?.rows ?? []
+  const last = points[points.length - 1]
+  const first = points[0]
+  const priceRows = active ? points : []
+  const coverage = line?.coverage
+  const coveredHours = coverage?.from && coverage?.to ? (coverage.to - coverage.from) / 3600 : 0
+
+  /** 窗口首尾对比：量在跌、对手在涨？这是「市场差还是我差」唯一能算出来的证据。 */
+  const trend = useMemo(() => {
+    if (points.length < 3) return null
+    const a = points[0]
+    const b = points[points.length - 1]
+    const delta = (x: number | null | undefined, y: number | null | undefined) =>
+      typeof x === "number" && typeof y === "number" && x !== 0 ? ((y - x) / x) * 100 : null
+    const n = delta(a.n, b.n)
+    const sellers = delta(a.sellers, b.sellers)
+    const my = delta(a.my ?? a.floor, b.my ?? b.floor)
+    let hint = "量基本持平"
+    if (n === null) hint = ""
+    else if (n <= -15) {
+      if (sellers !== null && sellers >= 10) hint = "量跌、对手在涨：更像竞争 / 市场"
+      else if (my !== null && my <= -3) hint = "量跌、价也降过（市场在降价）：降价没换来量"
+      else if (my !== null && my >= 3) hint = "量跌、价还抬过：价贵了"
+      else if (sellers === null || Math.abs(sellers) < 10) hint = "量跌、价与对手都没动：更像需求"
+    } else if (n >= 15) hint = "量在涨"
+    return { n, sellers, my, hint }
+  }, [points])
+
+  const deltaText = (v: number | null) =>
+    v === null ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(0)}%`
+
+  const options = useMemo(() => {
+    const list = (line?.models ?? []).map((m) => m.model)
+    if (active && !list.includes(active)) list.unshift(active)
+    if (selected && !list.includes(selected.model)) list.push(selected.model)
+    return list
+  }, [line, active, selected])
 
   const head = (key: SortKey, label: string, align = "text-right", hint?: string) => (
     <th
@@ -184,79 +247,88 @@ export function Analysis() {
 
   return (
     <section className="flex min-h-0 flex-1 flex-col">
-      {/* 控制条 */}
+      {/* 控制条：合计窗口 / 时间线窗口 / 模型 */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border bg-card px-3 py-1.5 text-[11px]">
-        <div className="flex items-center rounded-sm border border-border p-0.5" role="group" aria-label="时间窗口">
-          {WINDOWS.map((w) => (
-            <button
-              key={w.key}
-              type="button"
-              aria-pressed={win === w.key}
-              onClick={() => setWin(w.key)}
-              className={cn(
-                "px-2 py-0.5 text-[11px] transition-colors",
-                win === w.key ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              {w.label}
-            </button>
-          ))}
+        <div className="flex items-center gap-1">
+          <span className="text-[10px] text-muted-foreground">合计</span>
+          <div className="flex items-center rounded-sm border border-border p-0.5" role="group" aria-label="合计窗口">
+            {WINDOWS.map((w) => (
+              <button
+                key={w.key}
+                type="button"
+                aria-pressed={win === w.key}
+                onClick={() => setWin(w.key)}
+                className={cn(
+                  "px-1.5 py-0.5 text-[11px] transition-colors",
+                  win === w.key ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                {w.label}
+              </button>
+            ))}
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="按结论筛选">
-          {[{ key: null as AnalysisVerdict | null, label: "全部", n: all.length }, ...ORDER.map((key) => ({
-            key,
-            label: VERDICT[key].label,
-            n: counts[key] ?? 0,
-          }))].filter((c) => c.key === null || c.n > 0).map((c) => (
-            <button
-              key={c.label}
-              type="button"
-              aria-pressed={filter === c.key}
-              onClick={() => setFilter((cur) => (cur === c.key ? null : c.key))}
-              className={cn(
-                "num rounded-sm border px-1.5 py-0.5 text-[10px] transition-colors",
-                filter === c.key
-                  ? "border-primary/60 bg-primary/[0.12] text-foreground"
-                  : "border-border text-muted-foreground hover:text-foreground"
-              )}
-            >
-              {c.label} {c.n}
-            </button>
-          ))}
+        <div className="flex items-center gap-1">
+          <span className="text-[10px] text-muted-foreground">时间线</span>
+          <div className="flex items-center rounded-sm border border-border p-0.5" role="group" aria-label="时间线范围">
+            {RANGES.map((r) => (
+              <button
+                key={r.hours}
+                type="button"
+                aria-pressed={hours === r.hours}
+                onClick={() => setHours(r.hours)}
+                className={cn(
+                  "num px-1.5 py-0.5 text-[11px] transition-colors",
+                  hours === r.hours ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                {r.label}
+              </button>
+            ))}
+          </div>
         </div>
 
-        <div className="relative ml-auto">
-          <Search className="pointer-events-none absolute left-1.5 top-1/2 h-3 w-3 -translate-y-1/2 text-muted-foreground" />
-          <input
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="搜索模型 / 上游…"
-            type="search"
-            name="analysis-filter"
-            autoComplete="off"
-            spellCheck={false}
-            aria-label="搜索模型或上游"
-            className="h-6 w-40 rounded-sm border border-input bg-background pl-6 pr-1.5 text-[11px] focus-visible:border-primary"
-          />
-        </div>
+        <select
+          value={active}
+          onChange={(e) => {
+            setModel(e.target.value)
+            if (e.target.value) setPicked(e.target.value)
+          }}
+          aria-label="选择模型"
+          className="h-6 max-w-[260px] rounded-sm border border-input bg-background px-1.5 text-[11px] focus-visible:border-primary"
+        >
+          <option value="">全部模型（合计成交 / 对手）</option>
+          {options.map((m) => (
+            <option key={m} value={m}>{m}</option>
+          ))}
+        </select>
 
         <span className="num text-muted-foreground">
-          {data
-            ? `${timeAgo((now - data.ts * 1000) / 1000)} · 数据读于 ${new Date(data.ts * 1000).toLocaleTimeString("zh-CN", { hour12: false })}`
-            : "读取中…"}
+          {coverage?.from
+            ? `日志 ${clock(coverage.from)}–${clock(coverage.to)}（${points.length} 个采样点${coveredHours < hours * 0.8 ? "，历史还不够长" : ""}）`
+            : "日志里还没有数据"}
         </span>
-        <Button
-          size="sm"
-          variant="outline"
-          className="h-6 px-2 text-[11px]"
-          onClick={() => void load(true)}
-          disabled={loading}
-          title="重新向平台要一份分析数据（只读，不改价；平台自己缓存约 2 分钟）"
-        >
-          {loading ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
-          刷新数据
-        </Button>
+
+        <div className="ml-auto flex items-center gap-2">
+          <span className="num text-muted-foreground">
+            {data ? `合计读于 ${clock(data.ts)}` : "读取中…"}
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-6 px-2 text-[11px]"
+            onClick={() => {
+              void loadAnalytics(true)
+              void loadTimeline()
+            }}
+            disabled={busy}
+            title="重新读平台合计（只读，不改价）与决策日志"
+          >
+            {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
+            刷新
+          </Button>
+        </div>
       </div>
 
       {(err || data?.error) && (
@@ -282,30 +354,94 @@ export function Analysis() {
         />
       </div>
 
-      {/* 两张图 */}
+      {/* 时间线：成交 + 对手 / 我的价 vs 市场最低价 */}
       <div className="grid shrink-0 border-b border-border lg:grid-cols-2">
         <div className="border-b border-border px-3 pb-1.5 pt-2 lg:border-b-0 lg:border-r">
-          <div className="flex items-baseline justify-between">
-            <h2 className="text-[11px] font-medium">最近 30 天 · 每日收入</h2>
-            <span className="text-[10px] text-muted-foreground">不随窗口变化 · 线 = 7 日均线</span>
+          <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+            <h2 className="text-[11px] font-medium">成交量 · 30 分钟滚动</h2>
+            <span className="num text-[10px] text-muted-foreground">
+              {last ? `成交 ${last.n} 笔 · 对手 ${last.sellers ?? "—"} 家 · 实线=我 / 虚线=对手` : "—"}
+            </span>
           </div>
-          <DailyEarnings data={data?.daily ?? []} />
+          <VolumeChart rows={points} />
         </div>
         <div className="px-3 pb-1.5 pt-2">
-          <div className="flex items-baseline justify-between">
-            <h2 className="text-[11px] font-medium">每个模型：价差 × 成交</h2>
-            <span className="text-[10px] text-muted-foreground">气泡 = 收入 · 点一下看明细</span>
+          <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+            <h2 className="text-[11px] font-medium">我的挂单价 vs 市场最低价</h2>
+            <span className="num text-[10px] text-muted-foreground">
+              {active && last
+                ? `我 ${fmtPrice(last.my ?? null, 6)}（${fmtPct(last.myPct ?? null)}）· 最低 ${fmtPrice(last.floor ?? null, 6)}（${fmtPct(last.floorPct ?? null)}）${
+                    last.gapPp == null
+                      ? ""
+                      : Math.abs(last.gapPp) < 0.05
+                        ? " · 两条线重合（我在最低价）"
+                        : ` · ${last.gapPp > 0 ? "便宜" : "贵"} ${Math.abs(last.gapPp).toFixed(1)}pp`
+                  }`
+                : "选一个模型看价格"}
+            </span>
           </div>
-          <GapVolume rows={all} selected={active} onPick={setPicked} />
-          {unpriced > 0 && (
-            <div className="num text-[10px] text-muted-foreground">{unpriced} 个模型没有挂单价，未上图</div>
-          )}
+          <PriceChart rows={priceRows} />
         </div>
       </div>
 
-      {/* 表 + 明细 */}
+      {/* 窗口首尾对比：一句话回答「量为什么掉了」 */}
+      {trend && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 border-b border-border bg-card/40 px-3 py-1 text-[10px] text-muted-foreground">
+          <span>首尾对比（{hours}h）</span>
+          <span className="num">
+            成交 {first?.n ?? "—"} → {last?.n ?? "—"}（{deltaText(trend.n)}）
+          </span>
+          <span className="num">
+            对手 {first?.sellers ?? "—"} → {last?.sellers ?? "—"}（{deltaText(trend.sellers)}）
+          </span>
+          {last?.my != null && (
+            <span className="num">
+              我的价 {fmtPrice(first?.my ?? null, 6)} → {fmtPrice(last.my, 6)}（{deltaText(trend.my)}）
+            </span>
+          )}
+          {trend.hint && <span className="brass">{trend.hint}</span>}
+        </div>
+      )}
+
+      {/* 表 */}
       <div className="flex min-h-0 flex-1">
-        <div className="flex min-h-[180px] min-w-0 flex-1 flex-col">
+        <div className="flex min-h-[170px] min-w-0 flex-1 flex-col">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-3 py-1 text-[11px]">
+            {[{ key: null as AnalysisVerdict | null, label: "全部", n: all.length }, ...ORDER.map((key) => ({
+              key,
+              label: VERDICT[key].label,
+              n: counts[key] ?? 0,
+            }))].filter((c) => c.key === null || c.n > 0).map((c) => (
+              <button
+                key={c.label}
+                type="button"
+                aria-pressed={filter === c.key}
+                onClick={() => setFilter((cur) => (cur === c.key ? null : c.key))}
+                className={cn(
+                  "num rounded-sm border px-1.5 py-0.5 text-[10px] transition-colors",
+                  filter === c.key
+                    ? "border-primary/60 bg-primary/[0.12] text-foreground"
+                    : "border-border text-muted-foreground hover:text-foreground"
+                )}
+              >
+                {c.label} {c.n}
+              </button>
+            ))}
+            <div className="relative ml-auto">
+              <Search className="pointer-events-none absolute left-1.5 top-1/2 h-3 w-3 -translate-y-1/2 text-muted-foreground" />
+              <input
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder="搜索模型 / 上游…"
+                type="search"
+                name="analysis-filter"
+                autoComplete="off"
+                spellCheck={false}
+                aria-label="搜索模型或上游"
+                className="h-6 w-40 rounded-sm border border-input bg-background pl-6 pr-1.5 text-[11px] focus-visible:border-primary"
+              />
+            </div>
+          </div>
           <div className="min-h-0 flex-1 overflow-auto">
             <table
               className="w-full min-w-[1000px] table-fixed border-separate border-spacing-0 text-[12px]"
@@ -351,18 +487,22 @@ export function Analysis() {
                 {rows.map((r) => (
                   <tr
                     key={r.model}
-                    onClick={() => setPicked(r.model)}
+                    onClick={() => {
+                      setPicked(r.model)
+                      setModel(r.model)
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault()
                         setPicked(r.model)
+                        setModel(r.model)
                       }
                     }}
                     tabIndex={0}
-                    aria-selected={active === r.model}
+                    aria-selected={selected?.model === r.model}
                     className={cn(
                       "row-skip cursor-pointer border-b border-border/70 hover:bg-accent/50",
-                      active === r.model && "desk-row-selected"
+                      selected?.model === r.model && "desk-row-selected"
                     )}
                   >
                     <td className="max-w-0 truncate px-2 py-[6px] font-medium" translate="no" title={r.model}>
@@ -387,16 +527,19 @@ export function Analysis() {
                       {r.onsale ?? "—"}
                     </td>
                     <td className="px-2 py-[6px]">
-                      <Badge variant={VERDICT[r.verdict].tone} title={VERDICT[r.verdict].why}>
-                        {VERDICT[r.verdict].label}
-                      </Badge>
+                      <div className="flex items-center gap-2">
+                        <Badge variant={VERDICT[r.verdict].tone}>{VERDICT[r.verdict].label}</Badge>
+                        <span className="truncate text-[10px] text-muted-foreground" title={VERDICT[r.verdict].why}>
+                          {VERDICT[r.verdict].why}
+                        </span>
+                      </div>
                     </td>
                   </tr>
                 ))}
                 {rows.length === 0 && (
                   <tr>
-                    <td colSpan={10} className="px-3 py-10 text-center text-[12px] text-muted-foreground">
-                      {loading && !data ? "正在读分析数据…" : q || filter ? "没有匹配的模型" : "这个窗口里没有模型数据"}
+                    <td colSpan={10} className="px-3 py-8 text-center text-[12px] text-muted-foreground">
+                      {busy && !data ? "正在读分析数据…" : q || filter ? "没有匹配的模型" : "这个窗口里没有模型数据"}
                     </td>
                   </tr>
                 )}
@@ -404,7 +547,7 @@ export function Analysis() {
             </table>
           </div>
           <div className="border-t border-border px-3 py-1 text-[10px] text-muted-foreground">
-            平台只给自己的流水，<b className="text-foreground">不提供别人的成交量</b>；
+            平台只给自己的流水，<b className="text-foreground">不提供别人的成交量</b>；时间线来自决策日志（结论不变时不写新点）。
             「需求差」= 不比主力贵却零成交，「价贵了」= 比主力贵 0.5pp 以上。
           </div>
           <div className="border-t border-border xl:hidden">

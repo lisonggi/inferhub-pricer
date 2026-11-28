@@ -123,9 +123,9 @@ python -m inferhub_pricer.webapp --host 0.0.0.0  # 监听非本机地址 -> 自�
 
 - **我的挂单 & 决策**：市场主力价 / 我的折扣 / **差额（便宜几 pp）** / **最低档对手数 + 对手总数** / 次低 / 决策 / 目标折扣 / 锚点
 - **全市场行情**：所有模型的最低价折扣、对手家数、价差、最近成交（不需要 key；扣我和剔恶意竞价走同一套算法）
-- **分析**：平台按模型给的 24h / 7d / 30d / 全期 **成交数 / 收入 / 实际单价**，配「价差 × 成交」散点与 30 天日收入；
-  结论分七种（有成交 / 需求差 / 价贵了 / 几乎持平 / 无在售 / 停售中 / 无数据）—— 用来分辨「市场没需求」还是「我卖贵了」。
-  平台不提供别人的成交量，所以没有「市场销量」这条线（见 `inferhub_pricer/analysis.py` 顶部口径）
+- **分析**：按模型看**时间线**（来自决策日志）—— 成交量（30 分钟滚动）+ 对手家数、我的挂单价 vs 市场最低价，
+  配「窗口内成交 / 收入 / 单价」；结论分七种（有成交 / 需求差 / 价贵了 / 几乎持平 / 无在售 / 停售中 / 无数据）。
+  平台不提供别人的成交量，所以没有「市场销量」这条线（见 `inferhub_pricer/timeline.py` 与 `analysis.py` 顶部口径）
 - **参数**：核心 7 项（演练 / 自动跑 / 间隔 / 卖法 / 最高折扣 / 绝对底价 / 砸价线），其余收在「高级」；由 `/api/schema` 驱动
 - **运行日志**：SSE 实时推送，一行一个决策
 - 右上角切换 **白天 / 黑夜 / 跟随系统**；首屏有内联脚本防闪白
@@ -136,7 +136,8 @@ python -m inferhub_pricer.webapp --host 0.0.0.0  # 监听非本机地址 -> 自�
 和「窗口重新聚焦时刷新」，防漏事件。
 
 接口：`/api/status`、`/api/job`、`/api/schema`、`/api/config`(GET/PUT)、`/api/verify`、
-`/api/market?force=1`、`/api/snapshot`、`/api/analysis?window=24h`、`/api/run`、`/api/run-sync`、`/api/ask`、`/api/auto`、
+`/api/market?force=1`、`/api/snapshot`、`/api/analysis?window=24h`、`/api/analysis/timeline?hours=6`、
+`/api/run`、`/api/run-sync`、`/api/ask`、`/api/auto`、
 `/api/logs?since=`、`/api/events`(SSE)、`/api/health`
 
 ---

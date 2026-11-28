@@ -17,8 +17,6 @@ from inferhub_pricer import analysis as an
 PAYLOAD = {
     "totals": {"usage": {"24h": 12.5, "7d": 80.0, "30d": 300.0, "all": 400.0},
                "reqs": {"24h": 1200, "7d": 8000, "30d": 30000, "all": 40000}},
-    "daily": [{"d": "2026-11-27", "amt": 88.9}, {"d": "2026-11-28", "amt": 179.6},
-              {"d": "2026-11-28", "amt": None}],
     "upstreams": [
         {"slug": "cbcn", "prefix": "cbcn", "models": [
             {"key": "m1", "label": "M1",
@@ -143,17 +141,11 @@ class TestSummary(unittest.TestCase):
         self.assertEqual(s["paused"], 1)
         self.assertIsNotNone(s["unitPrice"])
 
-    def test_daily_drops_empty_days(self):
-        days = an.daily(PAYLOAD)
-        self.assertEqual(len(days), 2)
-        self.assertEqual(days[-1]["amount"], 179.6)
-
     def test_empty_payload_is_safe(self):
         rows = an.models({}, "24h", {}, {})
         self.assertEqual(rows, [])
         s = an.summary({}, "24h", rows)
         self.assertEqual((s["earnings"], s["reqs"], s["models"]), (0.0, 0, 0))
-        self.assertEqual(an.daily({}), [])
 
 
 if __name__ == "__main__":

@@ -424,12 +424,6 @@ export interface AnalysisTotals {
   paused: number
 }
 
-export interface AnalysisDaily {
-  /** 2026-11-28 */
-  d: string
-  amount: number
-}
-
 export interface Analysis {
   ok: boolean
   ts: number
@@ -437,7 +431,46 @@ export interface Analysis {
   /** 读分析数据失败时的说明（面板仍然显示上一份，不会空掉） */
   error: string
   totals: AnalysisTotals
-  daily: AnalysisDaily[]
   models: AnalysisModelRow[]
+}
+
+/** 时间线上的一个采样点（来自决策日志；日志只在结论变化时写，所以是稀疏采样）。 */
+export interface TimelinePoint {
+  /** 秒级时间戳（桶的起点） */
+  t: number
+  /** 我最近窗口（默认 30 分钟）的成交笔数 */
+  n: number
+  sellers?: number | null
+  /** 成交速率（笔/分钟） */
+  rate?: number | null
+  /** 我的挂单价（$/Mtok） */
+  my?: number | null
+  /** 市场最低价（$/Mtok） */
+  floor?: number | null
+  myPct?: number | null
+  floorPct?: number | null
+  /** 我的折扣 − 最低价折扣（pp）：> 0 = 我比最低价便宜 */
+  gapPp?: number | null
+}
+
+export interface TimelineModel {
+  model: string
+  points: number
+  /** 最后一个点是多少秒前 */
+  last: number
+  /** 最后一个点的成交笔数（用来排「谁最活跃」） */
+  n: number
+}
+
+export interface AnalysisTimeline {
+  ok: boolean
+  ts: number
+  hours: number
+  /** null = 全部模型合计 */
+  model: string | null
+  /** 日志实际覆盖到哪（比请求的窗口短就是日志不够长） */
+  coverage: { from: number | null; to: number | null }
+  rows: TimelinePoint[]
+  models: TimelineModel[]
 }
 

@@ -1,4 +1,16 @@
-import type { AccountInfo, Analysis, AnalysisWindow, Config, Job, MarketSnapshot, Schema, MineSnapshot, Snapshot, Status } from "@/types"
+import type {
+  AccountInfo,
+  Analysis,
+  AnalysisTimeline,
+  AnalysisWindow,
+  Config,
+  Job,
+  MarketSnapshot,
+  Schema,
+  MineSnapshot,
+  Snapshot,
+  Status,
+} from "@/types"
 
 // ---- 访问 token（绑定非本机地址时后端会要求）----
 function readToken(): string {
@@ -50,6 +62,11 @@ export const api = {
   /** 分析面板：平台按模型给的四窗口销量/收入/单价 + 30 天日收入（服务端缓存 60 秒） */
   analysis: (window: AnalysisWindow, force = false) =>
     req<Analysis>(`/api/analysis?window=${window}${force ? "&force=1" : ""}`),
+  /** 时间线：直接读决策日志（model 为空 = 全部模型合计） */
+  timeline: (model: string, hours: number) =>
+    req<AnalysisTimeline>(
+      `/api/analysis/timeline?hours=${hours}${model ? `&model=${encodeURIComponent(model)}` : ""}`
+    ),
   verify: () => req<AccountInfo>("/api/verify"),
   config: () => req<Config>("/api/config"),
   saveConfig: (patch: Partial<Config>) =>
