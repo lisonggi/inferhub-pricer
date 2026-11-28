@@ -355,6 +355,9 @@ class Console:
         self._income: dict = dict((self.state or {}).get("income") or {})
         self._mine_lock = threading.Lock()      # 保护 _income（ticker 和跑一轮都会推进它）
         self.mine: dict = {"ts": 0.0, "pool": {}, "asks": {}, "error": ""}
+        # 挂单/决策的刷新统计：ticks = 读了几次簿，patched = 有几轮真的改了行上的市场数字。
+        # 用来回答"数据到底刷没刷"（不靠猜），也方便排查"为什么界面不动"。
+        self._desk: dict = {"ticks": 0, "patched": 0, "ts": 0.0, "error": ""}
         self._mine_stop = threading.Event()
         self._live: dict = {}
         self._live_ts = 0.0
@@ -1102,7 +1105,11 @@ class Console:
                 if n % MINE_EVERY == 0:
                     self.refresh_mine(cfg)        # 余额 / 我的报价（顺带推进收入速率）
                 cards = self.get_hub().catalog()  # 决策的那本簿
-                self._refresh_desk(cards)
+                self._desk["ticks"] += 1
+                self._desk["ts"] = time.time()
+                self._desk["error"] = ""
+                if self._refresh_desk(cards):
+                    self._desk["patched"] += 1
                 n += 1
                 fails = 0
             except Exception as e:  # noqa: BLE001
@@ -1111,7 +1118,7 @@ class Console:
                     self.log.warn(f"挂单/决策数据刷新失败（{type(e).__name__}: {e}），继续重试")
             self._desk_stop.wait(min(30.0, DESK_POLL * min(fails + 1, 6)))
 
-    def _refresh_desk(self, cards) -> None:
+    def _refresh_desk(self, cards) -> bool:
         """用刚读到的撮合簿，把决策页每一行的**市场数字**刷成最新的。
 
         只改市场侧（最低价 / 档数 / 卖家数 / 主力价 …）：目标价、原因、动作都属于
@@ -1119,7 +1126,7 @@ class Console:
         """
         last = self.last
         if not last or not cards:
-            return
+            return False
         index: dict = {}
         for card in cards:
             slug = card.get("slug") if isinstance(card, dict) else None
@@ -1177,6 +1184,7 @@ class Console:
         if touched:
             self.last = {**last, "rows": rows}
             self.bump()
+        return touched
 
     # ---------- 我自己的数据：余额 / 收益 / 我的报价（5 秒）------------------
     def _mine_loop(self) -> None:
@@ -1422,6 +1430,12 @@ class Console:
             "income": income_mod.fields(self._income),
             "mineTs": mine_ts or None,
             "mineAge": round(time.time() - mine_ts, 1) if mine_ts else None,
+            # 挂单/决策的撮合簿刷新情况（几秒前读过、读了几次、改过几轮）
+            "deskTs": self._desk.get("ts") or None,
+            "deskAge": (round(time.time() - self._desk["ts"], 1)
+                        if self._desk.get("ts") else None),
+            "deskTicks": self._desk.get("ticks", 0),
+            "deskPatched": self._desk.get("patched", 0),
             "job": self.job.get("state"),
             "lastMode": last.get("mode"),
             "lastTs": last.get("ts"),
