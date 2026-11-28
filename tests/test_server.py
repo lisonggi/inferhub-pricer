@@ -826,6 +826,81 @@ class TestMine(ServerTestBase):
         self.assertAlmostEqual(float(st["balances"]["publisherEarningsUsdc"]), 10.0, places=6)
         self.assertIsNotNone(st["mineAge"])
 
+    def test_accounts_bar_aggregates_the_pool(self):
+        """账号池：账号数 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分（状态条读 /api/status）。"""
+        c = self.console
+        c._acct = {"ts": 0.0, "agg": srv.pool_mod.empty(0.0), "error": ""}
+        accounts = [
+            {"id": "a1", "upstreamSlug": "cc", "enabled": True, "apiKeyCheckStatus": "ok",
+             "observedLimitTokens": 1000, "observedUsedTokens": 250},
+            {"id": "a2", "upstreamSlug": "cc", "enabled": True, "apiKeyCheckStatus": "ok",
+             "observedLimitTokens": 500, "observedUsedTokens": 0},
+            {"id": "a3", "upstreamSlug": "cc", "enabled": True, "apiKeyCheckStatus": "ok",
+             "drainedUntil": "2026-12-01 00:00:00+00",
+             "observedLimitTokens": 400, "observedUsedTokens": 400},
+            {"id": "a4", "upstreamSlug": "cc", "enabled": True, "apiKeyCheckStatus": "failed"},
+        ]
+        pool = {"balances": {"publisherEarningsUsdc": "10.0"},
+                "totals": {"total": 4, "valid": 3, "invalid": 1, "routable": 2,
+                           "drained": 1, "coolingDown": 0, "unchecked": 0,
+                           "usedTokens": 650.0, "limitTokens": 1900.0},
+                "upstreams": [{"upstreamSlug": "cc", "total": 4, "routable": 2,
+                               "drained": 1}]}
+        hub = FakeHub(market={}, cards=[], pool=pool,
+                      asks={"cc": {"upstreamSlug": "cc", "providerCount": 4, "asks": []}},
+                      accounts=accounts)
+        with mock.patch.object(c, "get_hub", return_value=hub):
+            out = c.refresh_mine()
+        acc = out["accounts"]
+        self.assertEqual(acc["total"], 4)
+        self.assertEqual(acc["onsale"], 2)          # 平台口径（routable）
+        self.assertEqual(acc["valid"], 3)
+        self.assertEqual(acc["invalid"], 1)
+        self.assertEqual(acc["drained"], 1)
+        # 在售那两家还剩 750 + 500；耗尽的 0 不混进来
+        self.assertEqual(acc["remaining"]["onsale"], 1250)
+        self.assertEqual(acc["limit"]["onsale"], 1500)
+        self.assertEqual(acc["remaining"]["all"], 1250)   # 摘要 1900 - 650
+        st = self.get("/api/status")
+        self.assertEqual(st["accounts"]["total"], 4)
+        self.assertEqual(st["accounts"]["remaining"]["onsale"], 1250)
+        self.assertIsNotNone(st["accountsAge"])
+        # refresh_mine 必须写 ask_rows（旧版里重复定义的 refresh_mine 会把它盖掉，
+        # 于是决策页的 3 秒刷新永远拿不到报价 -> deskPatched 恒为 0）
+        self.assertIn("ask_rows", c.mine)
+        self.assertIn("cc", c.mine["ask_rows"])
+
+    def test_accounts_are_cached_between_ticks(self):
+        """30 秒内不重复读账号行（两页 14KB）：界面要准，但别把额度烧光。"""
+        c = self.console
+        c._acct = {"ts": 0.0, "agg": srv.pool_mod.empty(0.0), "error": ""}
+        hub = FakeHub(market={}, cards=[], pool={"upstreams": []}, accounts=[])
+        with mock.patch.object(c, "get_hub", return_value=hub):
+            c.refresh_accounts(force=True)
+            calls = hub.calls
+            c.refresh_accounts()                   # 立刻再来一次 -> 走缓存
+        self.assertEqual(hub.calls, calls)
+        self.assertLess(srv.ACCOUNTS_TTL, 120.0)
+
+    def test_deleting_invalid_accounts_refreshes_the_pool(self):
+        """「清除失效」之后界面上的失效数要立刻变 0（不等 30 秒缓存过期）。"""
+        c = self.console
+        c._acct = {"ts": 0.0, "agg": srv.pool_mod.empty(0.0), "error": ""}
+        c.mine = {"ts": 0.0, "pool": {}, "asks": {}, "error": ""}
+        accounts = [
+            {"id": "a1", "upstreamSlug": "cc", "enabled": True, "apiKeyCheckStatus": "ok",
+             "observedLimitTokens": 100, "observedUsedTokens": 0},
+            {"id": "a2", "upstreamSlug": "cc", "enabled": True, "apiKeyCheckStatus": "failed"},
+        ]
+        hub = FakeHub(market={}, cards=[], pool={"upstreams": []}, accounts=accounts)
+        with mock.patch.object(c, "get_hub", return_value=hub):
+            first = c.refresh_accounts(force=True)
+            self.assertEqual(first["invalid"], 1)
+            out = c.account_delete_invalid("cc")
+        self.assertEqual(out["deleted"], 1)
+        self.assertEqual(c._acct["agg"]["invalid"], 0)
+        self.assertEqual(c._acct["agg"]["total"], 1)
+
     def test_my_price_changes_show_up_on_the_rows(self):
         """平台上「我的报价」变了（比如在官方后台改的）-> 行上的我的价立刻跟着变。"""
         c = self.console

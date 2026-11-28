@@ -29,6 +29,9 @@ export interface Status {
   deskAge?: number | null
   deskTicks?: number
   deskPatched?: number
+  /** 账号池：账号数量 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分（30 秒一刷） */
+  accounts?: PoolSummary
+  accountsAge?: number | null
   running?: boolean
   job?: "idle" | "running" | "done" | "error"
   failStreak?: number
@@ -44,6 +47,44 @@ export interface Status {
   lastTs: number | null
   lastSummary: Summary | null
   seq: number
+}
+
+/** 账号池里的一个类别（在售 / 有效 / 失效 / 耗尽 / 全部）。 */
+export type PoolCat = "onsale" | "valid" | "invalid" | "drained" | "all"
+
+/**
+ * 账号池：账号数量 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分。
+ *
+ * 计数是平台自己的口径（`/publisher/pool` 的 totals）；剩余积分只能从账号行算
+ * （`observedLimitTokens - observedUsedTokens`），`remaining.*` 为 null = 没读数。
+ */
+export interface PoolSummary {
+  ts: number | null
+  total: number
+  /** 在售 = 平台判定的 routable（启用 + 有效 + 没耗尽 + 不在冷却） */
+  onsale: number
+  valid: number
+  invalid: number
+  /** 被平台停用、等额度重置 */
+  drained: number
+  cooling: number
+  unchecked: number
+  remaining: Record<PoolCat, number | null>
+  limit: Record<PoolCat, number | null>
+  pct: Record<PoolCat, number | null>
+  readings: Record<PoolCat, number>
+  upstreams: Array<{
+    slug: string
+    total: number
+    onsale: number
+    valid: number
+    invalid: number
+    drained: number
+    remaining: number | null
+    limit: number | null
+    pct: number | null
+    readings: number
+  }>
 }
 
 export interface Summary {

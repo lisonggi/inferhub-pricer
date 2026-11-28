@@ -40,6 +40,7 @@ from . import bounds as bounds_mod
 from . import control, ladder, market as market_mod, rowview, sensing
 from .store import MANUAL_LOCK_SECONDS, ManualRecord, ModelRecord, Store
 from . import pause as pause_mod
+from . import pool as pool_mod
 from .engine import Engine
 from .fsutil import atomic_write_json, read_json
 from .log import Log
@@ -51,6 +52,7 @@ PACKAGE_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = PACKAGE_DIR.parent          # 从源码运行时 = 仓库根目录
 # 配置 / 状态 / 日志放哪：默认当前工作目录，可用环境变量覆盖（Docker / 服务端部署）
 PAUSE_PROBE = 20              # 停售期间多久探一次市场（秒）：1~5 分钟的停售要靠它及时恢复
+ACCOUNTS_TTL = 30.0           # 账号池（/publisher/providers，两页 14KB gzip）多久重读一次
 
 DATA_DIR = Path(os.environ.get("INFERHUB_DATA_DIR") or Path.cwd())
 
@@ -358,7 +360,9 @@ class Console:
         # 挂单/决策的刷新统计：ticks = 读了几次簿，patched = 有几轮真的改了行上的市场数字。
         # 用来回答"数据到底刷没刷"（不靠猜），也方便排查"为什么界面不动"。
         self._desk: dict = {"ticks": 0, "patched": 0, "ts": 0.0, "error": ""}
-        self._mine_stop = threading.Event()
+        # 账号池的聚合结果（账号数 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分）。
+        # 计数用平台摘要，剩余积分从账号行算（见 pool.py 顶部的口径说明）。
+        self._acct: dict = {"ts": 0.0, "agg": pool_mod.empty(0.0), "error": ""}
         self._live: dict = {}
         self._live_ts = 0.0
         self.public = PublicMarket(mine=self._my_positions, live=self._my_live,
@@ -678,6 +682,11 @@ class Console:
             raise RuntimeError("需要 upstreamSlug")
         out = self.get_hub().delete_invalid_providers(slug)
         self.log.warn(f"已删除 {slug} 下失效账号: {out}")
+        # 删完立刻重读一次账号池（不等 30 秒），界面上数字马上对得上
+        try:
+            self.refresh_accounts(force=True)
+        except Exception as e:  # noqa: BLE001  删除已成功，刷新失败只记一笔
+            self.log.warn(f"删除失效账号后刷新账号池失败（{type(e).__name__}: {e}）")
         self.bump()
         return out
 
@@ -1054,10 +1063,44 @@ class Console:
             snap = {"ts": now, "balances": pool.get("balances") or {},
                     "upstreams": pool.get("upstreams") or [], "totals": pool.get("totals") or {},
                     "asks": asks, "income": inc}
+        # 账号池的剩余积分要读账号行（两页）；30 秒一次就够，额度变化没这么快。
+        snap["accounts"] = self.refresh_accounts(summary=pool)
         if changed:
             self._patch_my_prices(asks)
             self.bump()
         return snap
+
+    def refresh_accounts(self, force: bool = False, summary: dict | None = None) -> dict:
+        """读一次账号池并聚合：账号数 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分。
+
+        为什么不是每次 tick 都读：`/publisher/providers` 一页只给 100 个账号，
+        我 115 个账号要两页（14KB gzip），每 30 秒一次 ≈ 4 次/分钟。额度变化没这么快，
+        但「清除失效」和用户点「刷新」时要立刻看到结果 -> `force=True`。
+
+        `summary` 是 `/publisher/pool` 的原始返回（计数用它，平台口径为准）。
+        """
+        now = time.time()
+        cached = self._acct.get("agg") or pool_mod.empty(now)
+        if not force and self._acct.get("ts") and now - float(self._acct["ts"]) < ACCOUNTS_TTL:
+            return cached
+        if not self.cfg.get("api_key") and self.hub is None:
+            return cached
+        summary = summary if summary is not None else (self.mine.get("pool") or {})
+        try:
+            rows = self.get_hub().providers_all()
+        except Exception as e:  # noqa: BLE001  账号池读不到不该影响调价 / 界面其它部分
+            self._acct["error"] = f"{type(e).__name__}: {e}"
+            if not cached.get("total"):
+                self.log.warn(f"账号池读取失败（{type(e).__name__}: {e}），继续用上一次的数")
+            return cached
+        agg = pool_mod.aggregate(rows, summary or None, now)
+        old = self._acct.get("agg") or {}
+        changed = any(old.get(k) != agg.get(k)
+                      for k in ("total", "onsale", "valid", "invalid", "drained", "remaining"))
+        self._acct = {"ts": now, "agg": agg, "error": ""}
+        if changed:
+            self.bump()
+        return agg
 
     def _patch_my_prices(self, asks: dict) -> None:
         """平台上「我的报价」变了（比如你在官方后台改的）-> 立刻改到行上。
@@ -1185,123 +1228,6 @@ class Console:
             self.last = {**last, "rows": rows}
             self.bump()
         return touched
-
-    # ---------- 我自己的数据：余额 / 收益 / 我的报价（5 秒）------------------
-    def _mine_loop(self) -> None:
-        """我自己的数据 5 秒刷一次，并推进收入速率。
-
-        为什么可以这么快：`/publisher/pool` 648B、我的报价 23KB（gzip 后 ~3KB），
-        5 秒一次 ≈ 24 次/分钟。收入速率也用这份余额读数推进（`income.advance`），
-        所以「刷新收入」看到的数和状态条上的速率是同一个数 —— 不再只有跑一轮才更新。
-        """
-        while not self._mine_stop.is_set():
-            cfg = dict(self.cfg)
-            if self.demo or not cfg.get("api_key"):
-                self._mine_stop.wait(10.0)
-                continue
-            try:
-                self.refresh_mine(cfg)
-            except Exception as e:  # noqa: BLE001
-                if not self.mine.get("error"):
-                    self.log.warn(f"我的数据刷新失败（{type(e).__name__}: {e}），继续重试")
-                self.mine["error"] = f"{type(e).__name__}: {e}"
-            self._mine_stop.wait(MINE_POLL)
-
-    def refresh_mine(self, cfg: dict | None = None) -> dict:
-        """读一次"我自己的数据"：余额/收益 + 我每个 upstream 的报价。
-
-        返回给界面的那份（`/api/mine`）。余额读数同时推进收入速率。
-        """
-        hub = self.get_hub()
-        pool = hub.pool() or {}
-        asks: dict = {}
-        for u in (pool.get("upstreams") or []):
-            slug = u.get("upstreamSlug")
-            if not slug or not (u.get("total") or 0) > 0:
-                continue
-            try:
-                tab = hub.upstream_asks(slug) or {}
-            except Exception:  # noqa: BLE001  一个 upstream 失败不影响别的
-                continue
-            asks[slug] = {r.get("upstreamCatalogModelId"): r.get("pctOff")
-                          for r in (tab.get("asks") or [])
-                          if r.get("upstreamCatalogModelId")}
-        raw_total = (pool.get("balances") or {}).get("publisherEarningsUsdc")
-        try:
-            total = float(raw_total) if raw_total not in (None, "") else None
-        except (TypeError, ValueError):
-            total = None
-        now = time.time()
-        with self._mine_lock:
-            if total is not None:
-                self._income = income_mod.advance(self._income, total, now)
-            inc = income_mod.fields(self._income)
-        with self.lock:
-            changed = (pool != self.mine.get("pool")) or (asks != self.mine.get("asks"))
-            self.mine = {"ts": now, "pool": pool, "asks": asks, "error": ""}
-            snap = {"ts": now, "balances": pool.get("balances") or {},
-                    "upstreams": pool.get("upstreams") or [], "totals": pool.get("totals") or {},
-                    "asks": asks, "income": inc}
-        if changed:
-            self._patch_my_prices(asks)
-            self.bump()
-        return snap
-
-    def _patch_my_prices(self, asks: dict) -> None:
-        """平台上「我的报价」变了（比如你在官方后台改的）-> 立刻改到行上。
-
-        只改「我的价」这几个字段：目标价 / 原因 / 决策都属于上一轮，不能跟着变。
-        """
-        last = self.last
-        if not last:
-            return
-        rows = list(last.get("rows") or [])
-        touched = False
-        for i, row in enumerate(rows):
-            pct = (asks.get(row.get("slug")) or {}).get(row.get("uuid"))
-            if pct is None:
-                continue
-            try:
-                pct = round(float(pct), 1)
-            except (TypeError, ValueError):
-                continue
-            if row.get("myPctOff") is not None and abs(float(row["myPctOff"]) - pct) < 1e-9:
-                continue
-            official = row.get("official")
-            price = round(float(official) * (1 - pct / 100.0), 8) if official else None
-            rows[i] = rowview.patch(row, {"myPctOff": pct, "myPrice": price})
-            touched = True
-        if touched:
-            self.last = {**last, "rows": rows}
-
-    # ---------- 数据同步：挂单 2 秒、行情 8 秒 ------------------------------
-    def _market_loop(self) -> None:
-        """把"挂单"和"行情"按它们各自的节拍刷到最新（变了才推给浏览器）。
-
-        为什么只能轮询：平台唯一的推送 `/market/stream` 实测比 REST 旧 12~30 秒。
-        为什么要分两个节奏（实测）：
-            /v1/models（每价一档的挂单）  ~4 秒一变  -> 2 秒刷，几乎贴着平台
-            /market（最近成交 / 最高最低）8~62 秒一变 -> 8 秒刷就够，跟着挂单刷是白烧额度
-        跑一轮的节奏不在这里 —— 那个由 `interval_seconds`（用户设）决定。
-        """
-        fails = 0
-        last_rates = 0.0
-        while not self._market_stop.is_set():
-            cfg = dict(self.cfg)
-            if self.demo or not cfg.get("api_key"):
-                self._market_stop.wait(10.0)
-                continue
-            want = ("levels", "rates") if time.time() - last_rates >= RATES_POLL else ("levels",)
-            try:
-                self.public.refresh(cfg, want)
-                if "rates" in want:
-                    last_rates = time.time()
-                fails = 0
-            except Exception as e:  # noqa: BLE001
-                fails += 1
-                if fails == 1:
-                    self.log.warn(f"数据刷新失败（{type(e).__name__}: {e}），继续重试")
-            self._market_stop.wait(min(30.0, LEVELS_POLL * min(fails + 1, 6)))
 
     # ---------- 后台自动 ----------
     def _auto_loop(self) -> None:
@@ -1436,6 +1362,10 @@ class Console:
                         if self._desk.get("ts") else None),
             "deskTicks": self._desk.get("ticks", 0),
             "deskPatched": self._desk.get("patched", 0),
+            # 账号池：账号数量 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分
+            "accounts": self._acct.get("agg") or pool_mod.empty(),
+            "accountsAge": (round(time.time() - self._acct["ts"], 1)
+                            if self._acct.get("ts") else None),
             "job": self.job.get("state"),
             "lastMode": last.get("mode"),
             "lastTs": last.get("ts"),

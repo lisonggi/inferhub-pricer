@@ -52,6 +52,17 @@ BANNED = {
 }
 
 
+def hits(text: str, old: str) -> int:
+    """淘汰词出现几次。
+
+    `号池` 是淘汰词，但 **账号池** 是 v5.7 起新增的正词（界面上的账号信息条，
+    纯展示、不参与定价）—— 它字面上包含「号池」，这里把正词的次数减掉。
+    """
+    if old == "号池":
+        return text.count("号池") - text.count("账号池")
+    return text.count(old)
+
+
 def web_files():
     for p in list(SRC.rglob("*.tsx")) + list(SRC.rglob("*.ts")):
         yield p
@@ -64,7 +75,7 @@ class TestVocabulary(unittest.TestCase):
         for p in web_files():
             text = p.read_text(encoding="utf-8")
             for old, new in BANNED.items():
-                if old in text:
+                if hits(text, old):
                     bad.append(f"{p.relative_to(ROOT)}: 还在用「{old}」，应该用「{new}」")
         self.assertEqual(bad, [], "\n".join(bad))
 
@@ -74,7 +85,7 @@ class TestVocabulary(unittest.TestCase):
         for p in sorted((ROOT / "inferhub_pricer").glob("*.py")):
             text = p.read_text(encoding="utf-8")
             for old, new in BANNED.items():
-                if old in text:
+                if hits(text, old):
                     bad.append(f"{p.relative_to(ROOT)}: 还在用「{old}」，应该用「{new}」")
         self.assertEqual(bad, [], "\n".join(bad))
 
@@ -90,7 +101,7 @@ class TestVocabulary(unittest.TestCase):
         glossary = (ROOT / "GLOSSARY.md").read_text(encoding="utf-8")
         for term in ("折扣（pctOff）", "我的挂单价 / 我的出价", "最高折扣", "封顶", "绝对底价",
                      "撮合簿", "市场最低价", "市场主力价", "剔除自己（扣掉我自己）",
-                     "在架账号数", "对手家数",
+                     "在架账号数", "对手家数", "账号池", "在售", "耗尽",
                      "让价", "抬价", "跟平", "破价", "不领跌", "手动改价",
                      "刷新", "跑一轮", "自动跑", "回读校验", "演练 / 实盘",
                      "决策", "数据读于", "刷新是零副作用的",

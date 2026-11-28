@@ -14,6 +14,19 @@ export function fmtPrice(v: number | null | undefined, digits = 6): string {
   return s === "" ? "0" : s
 }
 
+/**
+ * 积分（tokens）按中文习惯缩写：33044 -> `3.3万`，1.2e8 -> `1.20亿`。
+ *
+ * null / NaN 显示 `—`（"没有读数" ≠ 0：平台没探测过额度时不能当 0 算）。
+ */
+export function fmtTokens(n: number | null | undefined): string {
+  if (n === null || n === undefined || !Number.isFinite(Number(n))) return "—"
+  const v = Number(n)
+  if (Math.abs(v) >= 1e8) return `${(v / 1e8).toFixed(2)}亿`
+  if (Math.abs(v) >= 1e4) return `${(v / 1e4).toFixed(1)}万`
+  return Math.round(v).toLocaleString("zh-CN")
+}
+
 export function fmtPct(v: number | null | undefined, digits = 1): string {
   if (v === null || v === undefined || Number.isNaN(v)) return DASH
   return `${v.toFixed(digits)}%`

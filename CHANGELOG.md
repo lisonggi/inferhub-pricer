@@ -2,6 +2,36 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [5.7.0] - 2026-11-28
+
+### 账号池信息条（账号 / 在售 / 有效 / 失效 / 耗尽 + 剩余积分 + 清除失效）；修掉重复定义的 `refresh_mine`
+
+**用户要的**：账号栏上直接看到「账号数量 · 在售(剩余积分) · 有效(剩余积分) · 失效(剩余积分) ·
+耗尽 · 清除失效」。
+
+**新模块 `inferhub_pricer/pool.py`（账号池唯一口径）**
+
+- 计数用**平台摘要**（`/publisher/pool` 的 `totals`）：`valid` / `routable` / `drained` 是平台
+  自己的定义，照抄不自己猜（`routable` = 在售；`drained` = 耗尽）。
+- 剩余积分只能从账号行算（`observedLimitTokens - observedUsedTokens`），按类别分别求和；
+  **没读数显示 `—`，不能当 0**（和"耗尽 = 0"是两件事）。
+- 读 `/publisher/providers`：一页只给 100 个账号，我 115 个要两页（≈14KB gzip）。**30 秒一刷**
+  （`ACCOUNTS_TTL`），「清除失效」和 `/api/mine` 会强制立刻重读。
+- `/api/status` 里多一个 `accounts`（+`accountsAge`）；界面上就是账号栏最左边那一条。
+
+**顺手修掉一个真 bug**：v5.6.0 改 `_desk_loop` 时把旧的 `refresh_mine` / `_patch_my_prices` /
+`_mine_loop` / `_market_loop` 整段留下了。Python 里**后定义的同名方法生效**，所以：
+`refresh_mine` 一直是旧版 —— 它不写 `ask_rows`，于是 3 秒一次的决策页刷新**永远拿不到我的报价**，
+`deskPatched` 恒为 0（"看起来没实时"的真正原因）。现在重复块已删，`tests` 里也钉了一条
+（`refresh_mine` 必须留下 `ask_rows`）。
+
+**术语**：`号池` 仍是淘汰词（定价与账号数无关）；「账号池」是正词（**纯展示**，不参与定价）。
+守卫用 `hits()` 区分两者，避免"账号池"被误伤。
+
+**预算**：+4 次/分钟（账号池两页 / 30 秒）→ 稳态约 **39 次/分钟**，额度 100。
+
+测试 458 → **470**（`tests/test_pool.py` 9 条 + 服务端 3 条）。
+
 ## [5.6.2] - 2026-11-28
 
 ### 状态条再收一遍：动作与数字各一行；金额只在「钱包」一处；数据年龄每秒自己走

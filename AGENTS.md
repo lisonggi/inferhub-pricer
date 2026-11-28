@@ -83,7 +83,8 @@ pctOff ∈ [50.0, 99.9]，步进 0.1（平台最小格）
 | `enabledProviderCount` | **upstream 级**：25 个模型全返回同一个数，连图像模型都一样 | ❌ 不能当"这个模型有几个账号" |
 | `totalProviderCount` | 同上，upstream 级 | ❌ 同上 |
 | `/publisher/providers/{id}/asks` 的 `totalTokenRequests` | 账号**生命周期累计**值，卖过 ≠ 现在有额度 | ❌ 不能当有效供给 |
-| **`/publisher/pool` 的 `routable`** | 此刻能接单的我的账号数（实时） | ✅ **只用于一个减法**：把我从簿里扣掉 |
+| **`/publisher/pool` 的 `routable`** | 此刻能接单的我的账号数（实时） | ✅ **只用于一个减法**：把我从簿里扣掉；界面上显示成「账号池 · 在售」（展示，不参与定价） |
+| `/publisher/providers` 的账号行 | 每个账号的 key 状态 / 额度读数 / 耗尽时间 | ✅ **只做展示**（账号池信息条：在售/有效/失效/耗尽的剩余积分） |
 | `/catalog` 的 `pricePointsIn` | `[[价位, 卖家数]]`，平台把**我的每个账号**也算一家 | ✅ 市场阶梯（不能去重） |
 | `/market` 的 `minAskIn` / `asks` 行的 `cheapestActivePct` | 全市场最便宜的挂单 —— 实测**就是我自己** | ❌ 自指，不能当参照 |
 | `asks` 行的 `avgPriceIn` | 跨 upstream 的成交均价（折算 pctOff 73~97） | ❌ 与同 upstream 的挂单簇差 5~20pp |
@@ -221,11 +222,15 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
   **跑一轮的节奏只由 `interval_seconds` 决定**（用户设，最低 60 秒；别在后台悄悄抢跑）
 - **必须开 gzip**：`/catalog` 252KB、`/v1/models` 164KB，压完十几 KB；不开 gzip 就只能
   把轮询节奏调粗（`transport._ungzip` + 请求头 `Accept-Encoding: gzip`）
-- **我自己的数据 5 秒一刷**（`mine-tick`：`/publisher/pool` + 我的 `/asks`），余额 / 收益 /
+- **我自己的数据 6 秒一刷**（`desk-tick` 每 2 拍：`/publisher/pool` + 我的 `/asks`），余额 / 收益 /
   我的报价都直接反映到状态条与行上；收入速率由同一份余额读数推进
-- **收入速率只有一份实现**：`income.py` 的 `advance()`。引擎每轮调它、`mine-tick` 每 5 秒也调它 ——
+- **账号池 30 秒一刷**（`/publisher/providers`，一页只给 100 个账号 -> 115 个要两页 ≈ 14KB gzip），
+  聚合口径只在 `pool.py`：计数用平台 `pool` 摘要（`valid`/`routable`/`drained`），
+  剩余积分从账号行算（`observedLimitTokens - observedUsedTokens`，没读数显示 `—`，**不能当 0**）。
+  它**只是展示**（`/api/status.accounts`），绝不参与定价
+- **收入速率只有一份实现**：`income.py` 的 `advance()`。引擎每轮调它、`desk-tick` 每 6 秒也调它 ——
   绝不允许再写第二份公式（否则状态条和"刷新收入"会给出两个数）
-- 稳态请求量约 35 次/分钟（撮合簿 20 + 我的数据 10 + 每轮约 5），额度 100
+- 稳态请求量约 39 次/分钟（撮合簿 20 + 我的数据 10 + 账号池 4 + 每轮约 5），额度 100
 - 实测延迟基线（同一台服务器，2026-11-28）：一轮演练 **0.9s**（旧版 3.2s），
   24 个模型全量改价 **~1s**（旧版 ~6s）。改完这一块务必重新量，别让本地 CPU 空转回来
   （踩过的坑：演练逐行 `copy.deepcopy(整份 state)`，一行 67ms，24 行就是 1.5 秒）
@@ -257,6 +262,7 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 | `inferhub_pricer/transport.py` | keep-alive 会话池（`_via_session`，每线程一条）+ urllib/curl 回退 + `RateLimiter` | `wait(n)` 自己阻塞等额度；**不许**用 `remaining()` 去砍本轮改价数量；被 TLS 拦截时自动退回一次性请求 |
 | `inferhub_pricer/ladder.py` | 撮合簿解析 `[(价位, 卖家数)]`（`build_ladder` 只是 `market.minus_me` 的包装） | **不能去重**：最低价那档的家数才是"货多不多" |
 | `inferhub_pricer/price.py` | pctOff ↔ 价格、0.1 格取整、`finalize_pct`（夹进区间 + 吸附） | 所有价格必须落回 0.1 网格 |
+| `inferhub_pricer/pool.py` | **账号池唯一口径**：`aggregate(rows, summary)` -> 账号数 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分 | 纯函数无 IO；计数用平台摘要，剩余积分从账号行算；只做展示 |
 | `inferhub_pricer/pause.py` | 停售：`PauseRecord`/`PauseStore`/`should_resume`/`status_text`/`row_fields` | **「回升一格就恢复」只此一份**；引擎与控制台都只调它 |
 | `inferhub_pricer/store.py` | **跨轮记忆的记录**：`ModelRecord`/`ManualRecord`/`RecheckRecord`/`Ledger` + `Store(state)` + `prune()`（顺手清老版本残留）+ 档位版本号 | 记录形状与过期规则只在这里；引擎里不许再 `setdefault(...)` 摸 state |
 | `inferhub_pricer/bounds.py` | **价格护栏唯一真源**：`bounds()` → `Bounds.lo/.hi` + `clamp`/`fits`/`explain` | 决策与手动改价共用；前端网格读 `/api/schema` 的 `grid` |
@@ -516,7 +522,10 @@ base_url = "https://inferhub.dev/api"
 transport = "auto"
 ```
 
-22 行模型，全部在比价（没有停售行）。实测 `pool.routable ≈ 20`（= 撮合簿里我这一档的家数）；
+22 行模型，全部在比价（没有停售行）。账号池实测（2026-11-28）：`115` 个账号，
+**在售 42**（= `pool.routable` = 撮合簿里我这一档的家数）、**有效 115**、**失效 0**、
+**耗尽 73**；在售那 42 个还剩约 `3.3 万` 积分（占它们额度的 64%）。账号数会随充值/耗尽变，
+别把这里的数字当常量（界面上的账号池是 30 秒一刷的实时值）；
 公共挂单是一个多家机器人互砍的战场（两个卖家每 30 秒各降 0.1pp），所以"跟跌"是常态。
 **一轮耗时 0.7~0.9s**（v5.2 起；以前 3.2~4s），端到端「刷新」约 1.0s。
 
@@ -535,6 +544,7 @@ transport = "auto"
 | 解除熔断 | 工具条「解除熔断 N」（**只对熔断有效**；防砸价/额度用完/价格异常当轮重判） |
 | 放宽某个模型的最高折扣 | 工具条「最高折扣」→ 设为选中；或「封顶的 N 个 → 放到 99.9%」 |
 | 让某个模型更便宜 / 更贵 | 换卖法（抢单/压价/清仓更便宜，惜售更贵）；不再有"校准/试价"这类自动找价 |
+| 看账号池 / 清掉失效账号 | 账号栏左侧「账号 / 在售 / 有效 / 失效 / 耗尽」+「清除失效」按钮 |
 | 只读看一遍（不改价、不写状态） | 状态条「刷新」 |
 | 真的跑一轮 | 状态条「跑一轮」（只在实盘模式出现） |
 | 命令行跑一轮 | `python -m inferhub_pricer.cli --once`（加 `--live` 才真下发） |

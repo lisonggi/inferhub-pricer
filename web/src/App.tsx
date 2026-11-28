@@ -7,6 +7,7 @@ import { DeskTable } from "@/components/DeskTable"
 import { Inspector } from "@/components/Inspector"
 import { LogStream } from "@/components/LogStream"
 import { MarketBook } from "@/components/MarketBook"
+import { PoolBar } from "@/components/PoolBar"
 import { RangeDialog } from "@/components/RangeDialog"
 import { SettingsPanel } from "@/components/SettingsPanel"
 import { StatusRail, type View } from "@/components/StatusRail"
@@ -129,6 +130,28 @@ export default function App() {
    * 一次请求（`/api/verify` -> `/me`，服务端强制不走 120 秒缓存）。平台上这几项跟成交量有关，
    * 几秒钟就会变，所以给了它自己的按钮 —— 不用为了看一眼收入去跑一整轮市场。
    */
+  /** 清除失效账号：删完服务端会立刻重读账号池，这里再刷一次状态就好 */
+  const [poolBusy, setPoolBusy] = useState(false)
+  const clearInvalid = useCallback(async () => {
+    const slug = snap?.upstreams?.[0]
+    if (!slug) {
+      toast.error("读不到上游标识，先跑一轮")
+      return
+    }
+    setPoolBusy(true)
+    try {
+      const out = await api.accountDeleteInvalid(slug)
+      toast.success(`已清除失效账号 ${out.deleted ?? 0} 个`, {
+        description: "账号池数字已重新统计",
+      })
+      await refreshStatus()
+    } catch (e) {
+      toast.error("清除失效账号失败", { description: (e as Error).message })
+    } finally {
+      setPoolBusy(false)
+    }
+  }, [snap?.upstreams, refreshStatus])
+
   const [incomeBusy, setIncomeBusy] = useState(false)
   const refreshIncome = useCallback(async () => {
     setIncomeBusy(true)
@@ -645,6 +668,8 @@ export default function App() {
       )}
       {account && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-3 py-1 text-[11px] text-muted-foreground">
+          <PoolBar pool={status?.accounts} busy={poolBusy} onClearInvalid={clearInvalid} />
+          <span aria-hidden="true" className="h-3 w-px bg-border" />
           <span className="text-up">●</span>
           <span className="text-foreground">{account.email ?? account.id}</span>
           <span>{account.status ?? "active"}</span>
