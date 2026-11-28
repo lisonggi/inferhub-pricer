@@ -272,7 +272,7 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 | `inferhub_pricer/market.py` | **市场唯一算法**：`collapse`/`minus_me`（扣自己）/`legit`（剔恶意竞价）/`view`（最低价/主力价） | 撮合簿与公开挂单两条管线都走它；**不许**再各写一份 |
 | `inferhub_pricer/webapp.py` | 控制台后端（`Console`、SSE、`/api/*`） | `--demo` 必须 `persist=False`，绝不碰真实 config/state |
 | `inferhub_pricer/log.py` | 结构化日志 + 轮转 + SSE sink | 接收器抛异常不能影响调价 |
-| `web/src/**` | 前端「出价台」（Vite + React + 少量 shadcn 原语） | 折扣为主、价格为辅；**颜色/字号/间距只用 `index.css` 里的 token**；`types.ts` 的 `Row` 由 `tests/test_rowview.py` 与字段表逐键对账；不许出现原因码字面量（`tests/test_reason_kind.py` 会扫） |
+| `web/src/**` | 前端「出价台」（Vite + React + 少量 shadcn 原语） | 折扣为主、价格为辅；**颜色/字号/间距只用 `index.css` 里的 token**；数字用 `AnimatedNumber` 平滑滚动（钱包 / 收入）；**涨跌色 = 涨红跌绿**（`.text-rise`/`.text-fall`，只给收入；`.text-up`/`.text-down` 是「好/坏」语义，别混用；收益不染涨跌色）；`types.ts` 的 `Row` 由 `tests/test_rowview.py` 与字段表逐键对账；不许出现原因码字面量（`tests/test_reason_kind.py` 会扫） |
 | `deploy/**` | **服务器上那套部署文件的备份**（`Dockerfile.deploy` / `_deploy.sh` / `docker-compose.yml` / 网关 nginx conf），以及本机 `cmdwrap.ps1`（`deploy/local/`） | 只读备份，线上/本机那份才是权威；见 §10.5 |
 | `tests/**` | 单元 + 契约测试（`FakeHub` / `SimPlatform`） | 新增行为必须带测试 |
 

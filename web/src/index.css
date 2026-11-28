@@ -196,4 +196,15 @@
   .text-down {
     color: hsl(var(--destructive));
   }
+  /*
+    涨红跌绿（中国习惯）：**只给"涨跌"用**。`.text-up` / `.text-down` 是"好/坏"语义
+    （回读通过=绿、熔断=红），两者方向相反，所以单独立两个类，免得以后有人按字面改回去。
+    目前只有「收入」速率用它：涨了红、跌了绿。
+  */
+  .text-rise {
+    color: hsl(var(--destructive));
+  }
+  .text-fall {
+    color: hsl(var(--success));
+  }
 }

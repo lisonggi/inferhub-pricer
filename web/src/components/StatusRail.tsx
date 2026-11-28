@@ -4,9 +4,10 @@
  * 左侧是身份与模式（LIVE / 演练），中间是本轮计数，右侧是动作。
  * 只有 LIVE 用黄铜色，演练模式是灰的 —— 免得把"在真花钱"看漏。
  */
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { CircleDot, Loader2, Moon, Play, RefreshCw, Sun, Wallet } from "lucide-react"
 
+import { AnimatedNumber } from "@/components/AnimatedNumber"
 import { Button } from "@/components/ui/button"
 import { cn, fmtUsd, timeAgo } from "@/lib/utils"
 import { resolveTheme, type Theme } from "@/lib/theme"
@@ -145,8 +146,14 @@ function WalletBadge({ balances, mineAge }: {
       }（后台每 6 秒读一次${age}）`}
     >
       <span className="text-[10px] uppercase tracking-wide text-muted-foreground">钱包</span>
-      <span className="num text-[13px] font-semibold brass">${fmtUsd(earn)}</span>
-      <span className="text-[10px] text-muted-foreground">/ 余 ${fmtUsd(cash)}</span>
+      <AnimatedNumber
+        value={earn}
+        format={(v) => `$${fmtUsd(v)}`}
+        className="num text-[13px] font-semibold brass"
+      />
+      <span className="text-[10px] text-muted-foreground">
+        / 余 <AnimatedNumber value={cash} format={(v) => fmtUsd(v)} />
+      </span>
       {pending > 0 && (
         <span className="text-[10px] text-muted-foreground">· 待结 ${fmtUsd(pending)}</span>
       )}
@@ -174,6 +181,24 @@ function IncomeMeter({ perSecond, usd, span, onRefresh, busy }: {
   const label = found[1]
   const rate = typeof perSecond === "number" ? perSecond * factor : null
   const since = typeof span === "number" && span >= 60 ? fmtSpan(span) : null
+  // 涨红跌绿（中国习惯）**只给收入**用：收益（钱包）不染涨跌色，保持黄铜。
+  // 0.5% 死区 + 至少隔 8 秒才换色，否则每 6 秒的窗口滑动会让红绿乱闪。
+  const trendRef = useRef<{ v: number; t: number }>({ v: 0, t: 0 })
+  const [trend, setTrend] = useState<"rise" | "fall" | "flat">("flat")
+  useEffect(() => {
+    if (rate === null) return
+    const now = Date.now()
+    const st = trendRef.current
+    if (!st.v) {                                  // 第一次：只记起点，不染色
+      trendRef.current = { v: rate, t: now }
+      return
+    }
+    const eps = Math.max(Math.abs(st.v) * 0.005, 1e-9)
+    if (Math.abs(rate - st.v) < eps || now - st.t < 8000) return
+    const next = rate > st.v ? "rise" : "fall"
+    trendRef.current = { v: rate, t: now }
+    setTrend(next)
+  }, [rate])
   const title = rate === null
     ? "还没有可比的两笔读数：跑一轮或点「刷新收入」之后，这里就按最近几分钟的平均一直更新"
     : `最近这一段（${since ?? "不到 1 分钟"}）赚了 $${fmtUsd(usd ?? 0)}`
@@ -182,11 +207,23 @@ function IncomeMeter({ perSecond, usd, span, onRefresh, busy }: {
       + "；后台每 6 秒读一次余额，点「刷新收入」立刻再算一遍"
 
   return (
-    <span className="flex items-baseline gap-1" title={title}>
+    <span
+      className="flex items-baseline gap-1"
+      title={
+        trend === "rise" ? `${title}；比刚才快（涨，红色）`
+          : trend === "fall" ? `${title}；比刚才慢（跌，绿色）`
+            : title
+      }
+    >
       <span className="text-[10px] uppercase tracking-wide text-muted-foreground">收入</span>
-      <span className="num text-[13px] font-semibold brass">
-        {rate === null ? "—" : `$${fmtRate(rate)}`}
-      </span>
+      <AnimatedNumber
+        value={rate}
+        format={(v) => `$${fmtRate(v)}`}
+        className={cn(
+          "num text-[13px] font-semibold",
+          trend === "rise" ? "text-rise" : trend === "fall" ? "text-fall" : "brass"
+        )}
+      />
       <span className="text-[10px] text-muted-foreground">/ {label}</span>
       <span className="ml-0.5 flex overflow-hidden rounded-sm border border-border"
             role="group" aria-label="收入速率的单位">
