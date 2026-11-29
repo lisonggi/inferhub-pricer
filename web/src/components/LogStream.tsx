@@ -12,6 +12,8 @@ import type { LogLine } from "@/types"
 
 interface Props {
   logs: LogLine[]
+  /** 只看这个平台（"" / 不传 = 全部平台）。只影响表头那一小段说明，过滤在调用方做 */
+  scope?: string
   onClear: () => void
 }
 
@@ -44,7 +46,7 @@ function lineText(l: LogLine): string {
   return String(l.msg ?? "")
 }
 
-export function LogStream({ logs, onClear }: Props) {
+export function LogStream({ logs, scope, onClear }: Props) {
   const [open, setOpen] = useState(true)
   const [tall, setTall] = useState(false)
   const [onlyImportant, setOnlyImportant] = useState(false)
@@ -74,6 +76,14 @@ export function LogStream({ logs, onClear }: Props) {
           {open ? <ChevronDown className="h-3 w-3" /> : <ChevronUp className="h-3 w-3" />}
           日志流
           <span className="num text-[10px]">({logs.length})</span>
+          {scope && (
+            <span
+              className="rounded-sm border border-border px-1 text-[10px] text-muted-foreground"
+              title={`只显示 ${scope} 的日志（启动 / 成交流水 / 限速这类全局行仍然保留）；切到「全部」看所有平台`}
+            >
+              {scope}
+            </span>
+          )}
         </button>
         {open && (
           <>
@@ -141,7 +151,9 @@ export function LogStream({ logs, onClear }: Props) {
             </div>
           ))}
           {shown.length === 0 && (
-            <div className="py-4 text-center text-[11px] text-muted-foreground">还没有日志</div>
+            <div className="py-4 text-center text-[11px] text-muted-foreground">
+              {scope ? `${scope} 还没有日志（切到「全部」看所有平台）` : "还没有日志"}
+            </div>
           )}
         </div>
       )}

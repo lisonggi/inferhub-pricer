@@ -91,3 +91,38 @@ export function fmtTime(ts: number | string | null | undefined): string {
   const d = typeof ts === "number" ? new Date(ts * 1000) : new Date(ts)
   return d.toLocaleTimeString("zh-CN", { hour12: false })
 }
+
+/**
+ * 一条日志是不是属于这个平台（`prefix` 为空 = 全部平台，全部保留）。
+ *
+ * 判据只认**结构化标记**，不猜自然语言 —— 猜错了会把人误导得更狠：
+ *   1. 决策 / 告警行带 `model`（`前缀/upstreamModelId`）-> 看前缀；
+ *   2. 引擎按上游打的那几行以 `[slug] ` 开头 -> 看 slug；
+ *   3. 句子里出现 `前缀/模型名`（例如 "cbcn/kimi-k3: 冷却中…"）-> 只看**已知前缀**的
+ *      那种 token（`60/60`、`1/2` 这种数字不会被误判成模型）；
+ *   4. 都没有的是**全局行**（启动 / 成交流水 / 限速 / 卖法汇总）—— 和平台无关，保留。
+ *      否则切到某个平台之后，连"跑了一轮"都看不见。
+ */
+export function logMatchesPlatform(
+  line: Record<string, unknown>,
+  prefix: string,
+  slug: string,
+  prefixes: string[] = []
+): boolean {
+  if (!prefix && !slug) return true
+
+  const model = typeof line.model === "string" ? line.model : ""
+  if (model && prefix) return model.startsWith(prefix + "/")
+
+  const text = typeof line.msg === "string" ? line.msg : ""
+  const tag = text.match(/^\s*\[([^\]]+)\]/)
+  if (tag) return !!slug && tag[1].trim() === slug
+
+  const known = prefixes.filter(Boolean)
+  const tokens = text.match(/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.:+~-]+/g) || []
+  const modelTokens = tokens.filter((t) => known.some((p) => t.startsWith(p + "/")))
+  if (modelTokens.length && prefix) {
+    return modelTokens.some((t) => t.startsWith(prefix + "/"))
+  }
+  return true
+}

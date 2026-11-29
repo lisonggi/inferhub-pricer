@@ -23,7 +23,7 @@ import {
 import { Toaster } from "@/components/ui/sonner"
 import { api, withToken } from "@/lib/api"
 import { applyTheme, getTheme, watchSystemTheme, type Theme } from "@/lib/theme"
-import { cn, fmtUsd, timeAgo } from "@/lib/utils"
+import { cn, fmtUsd, logMatchesPlatform, timeAgo } from "@/lib/utils"
 import { Analysis } from "@/pages/Analysis"
 import type {
   AccountInfo, Config, LogLine, MarketSnapshot, Row, Schema, Snapshot, Status,
@@ -662,6 +662,16 @@ export default function App() {
     }
   }, [snap, rows, platform])
 
+  /** 日志也跟着平台：只留这个平台的行（启动 / 成交流水这类全局行保留） */
+  const visibleLogs = useMemo(() => {
+    if (!platform) return logs
+    const prefix = platformInfo?.prefix ?? ""
+    const known = platforms.map((p) => p.prefix).filter(Boolean)
+    return logs.filter((l) =>
+      logMatchesPlatform(l as Record<string, unknown>, prefix, platform, known)
+    )
+  }, [logs, platform, platformInfo, platforms])
+
   // 选中的行跟着快照走（每轮都在变，不能存整行）
   const selectedRow = useMemo(
     () => rows.find((r) => r.model === pickedModel) ?? null,
@@ -825,7 +835,13 @@ export default function App() {
             />
           )}
           {/* 分析页不是操作台：日志（定价决策流水）放在这里只会挤掉图表和表格 */}
-          {view !== "analysis" && <LogStream logs={logs} onClear={() => setLogs([])} />}
+          {view !== "analysis" && (
+            <LogStream
+              logs={visibleLogs}
+              scope={platformInfo?.slug ?? ""}
+              onClear={() => setLogs([])}
+            />
+          )}
         </main>
 
         {view === "desk" && (
