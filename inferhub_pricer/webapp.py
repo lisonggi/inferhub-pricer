@@ -1450,11 +1450,18 @@ class Console:
             return {"resumed": []}
         by_uuid, by_upid = Engine._card_index(cards)
         now = time.time()
+        # 市场快照必须**扣掉我自己**：平台把我们的每个在架账号都算一个卖家，
+        # 不扣的话"主力价回升了没"其实是在拿我自己的价跟自己比。
+        live = {u.get("upstreamSlug"): u.get("routable")
+                for u in ((self.mine.get("pool") or {}).get("upstreams") or [])}
+        my_asks = self.mine.get("asks") or {}
         resumed, waiting, blocked = [], [], []
         for name, rec in store.items():
             card = by_uuid.get(rec.uuid) or by_upid.get(name.rsplit("/", 1)[-1])
             official = _official_of(cards, rec.uuid) or 0.0
-            ref_pct = Engine._market_snapshot(card, official)[0]   # 唯一的市场价算法
+            my_pct = (my_asks.get(rec.slug) or {}).get(rec.uuid)
+            ref_pct = Engine._market_snapshot(
+                card, official, my_pct=my_pct, my_live=live.get(rec.slug))[0]
             ok, why = pause_mod.should_resume(rec, ref_pct, now)
             if not ok:
                 waiting.append(name)

@@ -122,6 +122,29 @@ class TestNeverMyOwnReference(unittest.TestCase):
         self.assertEqual(f.floor_units, 100 - K)
 
 
+class TestPausedSnapshot(unittest.TestCase):
+    """停售行 / 停售探测用的市场快照：也必须是"扣掉我"之后的数。
+
+    「回升一格就恢复」拿 ref_pct 比大小；里面含我自己的话，等于拿自己的价当市场。
+    """
+
+    def test_market_snapshot_deducts_me(self):
+        from inferhub_pricer.pricing import market_snapshot
+        card = {"pricePointsIn": [[1.0, K], [2.0, 10]]}      # 1.0 = 官方价 10 的 90%
+        ref_pct, ref_units, floor_pct = market_snapshot(
+            card, 10.0, my_pct=90.0, my_live=K)
+        self.assertAlmostEqual(ref_pct, 80.0, places=1)       # 我那一档被扣光了
+        self.assertEqual(ref_units, 10)
+        self.assertAlmostEqual(floor_pct, 80.0, places=1)
+
+    def test_market_snapshot_without_me_keeps_the_whole_book(self):
+        from inferhub_pricer.pricing import market_snapshot
+        card = {"pricePointsIn": [[1.0, 5], [2.0, 10]]}
+        ref_pct, ref_units, _ = market_snapshot(card, 10.0)
+        self.assertAlmostEqual(ref_pct, 90.0, places=1)
+        self.assertEqual(ref_units, 5)
+
+
 class TestStaleBook(unittest.TestCase):
     """簿刷新滞后：旧价那一档里也全是我，必须一起扣掉。"""
 
