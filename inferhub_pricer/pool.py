@@ -146,12 +146,18 @@ def aggregate(rows: Iterable[Dict[str, Any]], summary: Optional[Dict[str, Any]] 
             up = by_up.setdefault(slug, {"slug": slug, "counts": {"total": 0, "onsale": 0,
                                                                  "valid": 0, "invalid": 0,
                                                                  "drained": 0},
-                                         "bucket": _blank()})
+                                         "bucket": _blank(),
+                                         "buckets": {kind: _blank() for kind in CATS}})
             up["counts"]["total"] += 1
             for key in ("onsale", "valid", "invalid", "drained"):
                 if flags.get(key):
                     up["counts"][key] += 1
             _add(up["bucket"], read)
+            # 每个平台也要分得清"在售的那几个还剩多少 / 失效的那几个还剩多少"
+            _add(up["buckets"]["all"], read)
+            for key in ("onsale", "valid", "invalid", "drained"):
+                if flags.get(key):
+                    _add(up["buckets"][key], read)
 
     # 平台摘要优先：它才是「平台认为有几个在售 / 几个耗尽」的权威
     if summary:
@@ -184,7 +190,9 @@ def aggregate(rows: Iterable[Dict[str, Any]], summary: Optional[Dict[str, Any]] 
             out["pct"]["all"] = round(100.0 * out["remaining"]["all"] / total_limit, 1)
 
     out["upstreams"] = [
-        {"slug": up["slug"], **up["counts"], **_finish(up["bucket"])}
+        {"slug": up["slug"], **up["counts"], **_finish(up["bucket"]),
+         # 每个平台、每一类各自的剩余积分（`—` = 那一类没有额度读数，不能当 0）
+         "byCat": {kind: _finish(up["buckets"][kind]) for kind in CATS}}
         for up in by_up.values()
     ]
     return out

@@ -119,7 +119,11 @@ export function SettingsPanel({ cfg, schema, dirty, saving, onChange, onSave, on
               /* 允许中间态不合法，保存时后端会校验 */
             }
           }}
-          placeholder='{"模型": 99.9}'
+          placeholder={
+            f.key === "upstream_strategy"
+              ? '{"codebuddy-cn": "steady", "opencode-go": "fast"}'
+              : '{"模型": 99.9}'
+          }
           className="num h-7 w-full rounded-sm border border-input bg-background px-1.5 text-[11px] focus-visible:border-primary"
           aria-label={f.label}
         />

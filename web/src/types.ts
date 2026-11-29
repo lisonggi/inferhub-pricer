@@ -47,6 +47,11 @@ export interface Status {
   /** 账号池：账号数量 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分（30 秒一刷） */
   accounts?: PoolSummary
   accountsAge?: number | null
+  /**
+   * 我能挂单的平台（平台切换器用它）：slug / 前缀 / 模型数 / 当前卖法。
+   * 多平台各认各的：决策、分析、账号管理都按这一个 slug 过滤。
+   */
+  upstreams?: PlatformInfo[]
   running?: boolean
   job?: "idle" | "running" | "done" | "error"
   failStreak?: number
@@ -99,7 +104,24 @@ export interface PoolSummary {
     limit: number | null
     pct: number | null
     readings: number
+    /** 这个平台、每一类各自的剩余积分（`null` = 那一类没有读数，别当 0） */
+    byCat?: Record<PoolCat, { remaining: number | null; limit: number | null; pct: number | null; readings: number }>
   }>
+}
+
+/**
+ * 一个平台（upstream）的摘要：平台切换器用它。
+ * `strategy` 是它当前实际生效的卖法，`strategyOwn` = 是否单独设过（没设过就跟全局）。
+ */
+export interface PlatformInfo {
+  slug: string
+  /** 模型名前缀（cbcn / ocg）：行里的 model = `prefix/upstreamModelId` */
+  prefix: string
+  label: string
+  /** 这个平台下我有多少行（挂单 / 停售都算） */
+  models: number
+  strategy: string
+  strategyOwn: boolean
 }
 
 export interface Summary {
@@ -265,6 +287,11 @@ export interface Config {
   auto_run: boolean
   /** 卖法（档位）：shy 惜售 / steady 稳价 / fast 抢单 / push 压价 / clear 清仓 */
   strategy: string
+  /**
+   * 每个平台各自的卖法（`{"codebuddy-cn": "steady", "opencode-go": "fast"}`）。
+   * 没写进这张表的平台用上面的全局 `strategy`；改一个平台不会动另一个平台。
+   */
+  upstream_strategy?: Record<string, string>
   interval_seconds: number
   base_url: string
   upstreams: string[]
@@ -428,6 +455,8 @@ export interface Analysis {
   ok: boolean
   ts: number
   window: AnalysisWindow
+  /** 只看这一个平台时是哪条上游；null = 全部平台 */
+  upstream?: string | null
   /** 读分析数据失败时的说明（面板仍然显示上一份，不会空掉） */
   error: string
   totals: AnalysisTotals

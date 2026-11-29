@@ -112,7 +112,7 @@ class TestGearSwitch(unittest.TestCase):
         hub = hub_for(rows=[row(pct=90.0)], points=((2.0, 50),))
         r = run(hub, state, strategy="fast").rows[0]
         self.assertEqual(r.action, "set")
-        self.assertEqual(Store(state).strategy_seen()["value"], "fast")
+        self.assertEqual(Store(state).strategy_seen()["map"], {"cc": "fast"})
 
 
 class TestManualLock(unittest.TestCase):

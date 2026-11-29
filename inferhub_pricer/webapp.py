@@ -46,7 +46,8 @@ from . import pool as pool_mod
 from .engine import Engine
 from .fsutil import atomic_write_json, read_json
 from .log import Log
-from .params import effective_max_pct, SPECS, fill_defaults, prune, resolve, schema, validate_patch
+from .params import (effective_max_pct, strategy_by_upstream, SPECS, fill_defaults,
+                     prune, resolve, schema, validate_patch)
 from .price import PCT_MAX, PCT_MIN, TICK_PP, fmt, pct_of
 from .transport import RateLimiter
 
@@ -549,6 +550,7 @@ class Console:
         result = validate_patch(patch, base=self.cfg)
         result.raise_if_invalid()
         before_strategy = self.cfg.get("strategy")
+        before_per = dict(self.cfg.get("upstream_strategy") or {})
         self.cfg.update(result.applied)
         # 换档位 = 一条新指令：版本号 +1，引擎下一轮据此解锁手动价、按新档位重新对齐。
         # 两种都算"换"：值变了（参数页改的），或者这一笔请求就只带了档位这一个键
@@ -557,6 +559,11 @@ class Console:
         if "strategy" in result.applied and (
                 result.applied["strategy"] != before_strategy
                 or set(patch or {}) == {"strategy"}):
+            Store(self.state).bump_strategy_rev()
+        # 每个平台各自的卖法：只要这张表真的变了，也算一条新指令
+        # （解锁哪个平台由 strategy.adopt / set_strategy 按 map 差异决定）
+        if "upstream_strategy" in result.applied \
+                and dict(result.applied["upstream_strategy"]) != before_per:
             Store(self.state).bump_strategy_rev()
         if result.applied.get("api_key"):
             self.demo = False                 # 一旦填入真实 key 就退出 DEMO
@@ -788,6 +795,83 @@ class Console:
             self.log.warn(f"删除失效账号后刷新账号池失败（{type(e).__name__}: {e}）")
         self.bump()
         return out
+
+    # ---------- 卖法（按平台）----------
+    def _prefix_of(self, slug: str) -> str:
+        """平台 -> 模型名前缀（cbcn / ocg）。只有它能把"平台"和 state 里的模型键对上。"""
+        for r in ((self.last or {}).get("rows") or []):
+            if r.get("slug") == slug:
+                return str(r.get("model") or "").split("/")[0]
+        for u in ((self.mine.get("pool") or {}).get("upstreams") or []):
+            if u.get("upstreamSlug") == slug:
+                return str(u.get("upstreamPrefix") or "")
+        return ""
+
+    def strategy_map(self) -> dict:
+        """每个平台当前实际生效的卖法（没单独设过的 = 全局那个）。"""
+        slugs = {str(r.get("slug")) for r in ((self.last or {}).get("rows") or [])
+                 if r.get("slug")}
+        slugs |= {str(u.get("slug"))
+                  for u in ((self._acct.get("agg") or {}).get("upstreams") or [])
+                  if u.get("slug")}
+        return strategy_by_upstream(self.cfg, sorted(slugs), control.strategy_of(self.cfg))
+
+    def platforms(self) -> list:
+        """我能挂单的平台：slug / 前缀 / 模型数 / 当前卖法。界面的平台切换器用它。"""
+        out: dict = {}
+        for r in ((self.last or {}).get("rows") or []):
+            slug = str(r.get("slug") or "")
+            if not slug:
+                continue
+            item = out.setdefault(slug, {"slug": slug, "models": 0,
+                                         "prefix": str(r.get("model") or "").split("/")[0]})
+            item["models"] += 1
+        for u in ((self._acct.get("agg") or {}).get("upstreams") or []):
+            slug = str(u.get("slug") or "")
+            if slug:
+                out.setdefault(slug, {"slug": slug, "models": 0, "prefix": self._prefix_of(slug)})
+        # 还没跑过一轮（`self.last` 为空）时也要能列出平台：从账号池的 upstreams 拿
+        for u in ((self.mine.get("pool") or {}).get("upstreams") or []):
+            slug = str(u.get("upstreamSlug") or "")
+            if slug:
+                out.setdefault(slug, {"slug": slug, "models": 0,
+                                      "prefix": str(u.get("upstreamPrefix") or "")})
+        per = dict(self.cfg.get("upstream_strategy") or {})
+        default = control.strategy_of(self.cfg)
+        for slug, item in out.items():
+            own = per.get(slug)
+            item["strategy"] = str(own or default)
+            item["strategyOwn"] = bool(own)
+            item["label"] = item["prefix"] or slug
+        return sorted(out.values(), key=lambda x: x["slug"])
+
+    def set_strategy(self, value: str, slug: str = "") -> dict:
+        """换卖法：给 slug = 只改这个平台，不给 = 改全局默认。
+
+        换档位 = 一条新指令：**这个平台**的手动价立刻解锁（同一个档位再点一次也是
+        "重新开始"）。别的平台一动不动 —— 两个平台的判断互不相干。
+        """
+        mode = str(value or "").strip().lower()
+        if mode not in control.STRATEGIES:
+            raise RuntimeError("卖法只能是 " + " / ".join(control.STRATEGIES))
+        store = Store(self.state)
+        if slug:
+            table = dict(self.cfg.get("upstream_strategy") or {})
+            table[slug] = mode
+            self.update_cfg({"upstream_strategy": table})
+            prefix = self._prefix_of(slug)
+            locks = store.drop_manual_for([prefix]) if prefix else 0
+        else:
+            self.update_cfg({"strategy": mode})
+            locks = store.drop_all_manual()
+        store.put_strategy_seen(store.strategy_rev(), self.strategy_map())
+        self.save_state()
+        label = control.STRATEGY_LABEL.get(mode, mode)
+        self.log.info(f"卖法切到「{label}」"
+                      f"（{'平台 ' + slug if slug else '全部平台'}）"
+                      f"{f'：解锁 {locks} 个手动价' if locks else ''}")
+        return {"ok": True, "slug": slug or None, "strategy": mode, "unlocked": locks,
+                "strategies": self.strategy_map()}
 
     # ---------- 单模型最高折扣（单独设，覆盖全局值）：批量设置 / 一键清除 ----------
     def caps_set(self, models, value) -> dict:
@@ -1169,7 +1253,8 @@ class Console:
             self.bump()
         return snap
 
-    def analytics(self, window: str = "24h", force: bool = False) -> dict:
+    def analytics(self, window: str = "24h", force: bool = False,
+                  upstream: str = "") -> dict:
         """分析面板：平台按模型给的四窗口数据 + 当前挂单位置 + 在架账号与额度。
 
         平台服务端缓存 ~2 分钟，这里再缓存 60 秒 —— 面板切窗口/切模型都不该打接口。
@@ -1210,11 +1295,19 @@ class Console:
                                                  "quota": u.get("avgRemainingPct")}
                     for u in (pool.get("upstreams") or [])}
         rows = analysis_mod.models(payload, window, live, capacity)
+        if upstream:
+            # 只看一个平台：平台的 totals 是全局的，不能拿来当这个平台的合计，
+            # 所以合计从筛出来的逐模型行汇总（同一口径）。
+            rows = [r for r in rows if r.get("upstream") == upstream]
+            totals = analysis_mod.summary(None, window, rows)
+        else:
+            totals = analysis_mod.summary(payload, window, rows)
         return {"ok": True, "ts": now, "window": window, "error": error,
-                "totals": analysis_mod.summary(payload, window, rows),
-                "models": rows}
+                "upstream": upstream or None,
+                "totals": totals, "models": rows}
 
-    def analysis_timeline(self, model: str = "", hours: float = 6.0) -> dict:
+    def analysis_timeline(self, model: str = "", hours: float = 6.0,
+                          upstream: str = "") -> dict:
         """一个模型（或全部模型合计）的时间线 —— 直接读决策日志，不额外打接口。
 
         日志里每个 decision 行都带着当时的成交笔数 / 我的价 / 市场最低价 / 对手家数，
@@ -1225,13 +1318,19 @@ class Console:
         except (TypeError, ValueError):
             hours = 6.0
         self.timeline.poll()
+        prefix = self._prefix_of(upstream) if upstream else ""
         if model:
             rows = self.timeline.series(model, hours)
         else:
-            rows = self.timeline.aggregate(hours)
+            rows = self.timeline.aggregate(hours, prefix=prefix)
+        models = self.timeline.models()
+        if prefix:
+            models = [m for m in models
+                      if str(m.get("model") or "").startswith(prefix + "/")]
         return {"ok": True, "ts": time.time(), "hours": hours,
-                "model": model or None, "coverage": self.timeline.coverage,
-                "rows": rows, "models": self.timeline.models()}
+                "model": model or None, "upstream": upstream or None,
+                "coverage": self.timeline.coverage,
+                "rows": rows, "models": models}
 
     def refresh_accounts(self, force: bool = False, summary: dict | None = None) -> dict:
         """读一次账号池并聚合：账号数 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分。
@@ -1568,6 +1667,8 @@ class Console:
             "accounts": self._acct.get("agg") or pool_mod.empty(),
             "accountsAge": (round(time.time() - self._acct["ts"], 1)
                             if self._acct.get("ts") else None),
+            # 平台切换器：slug / 前缀 / 模型数 / 当前卖法（多平台各认各的）
+            "upstreams": self.platforms(),
             "job": self.job.get("state"),
             "lastMode": last.get("mode"),
             "lastTs": last.get("ts"),
@@ -1683,11 +1784,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(CONSOLE.refresh_mine())         # GET = 立刻刷一次
             if path == "/api/analysis":
                 return self._json(CONSOLE.analytics((q.get("window") or ["24h"])[0],
-                                                     force=(q.get("force") or [""])[0] in ("1", "true")))
+                                                    force=(q.get("force") or [""])[0] in ("1", "true"),
+                                                    upstream=(q.get("upstream") or [""])[0]))
             if path == "/api/analysis/timeline":
                 return self._json(CONSOLE.analysis_timeline(
                     (q.get("model") or [""])[0],
-                    (q.get("hours") or ["6"])[0]))
+                    (q.get("hours") or ["6"])[0],
+                    (q.get("upstream") or [""])[0]))
             if path == "/api/accounts":
                 return self._json(CONSOLE.accounts((q.get("slug") or [""])[0]))
             if path == "/api/logs":
@@ -1726,6 +1829,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/recheck":
                 return self._json(CONSOLE.recheck(str(body.get("slug") or ""),
                                                   str(body.get("target") or "recoverable")))
+            # ---- 卖法（按平台）----
+            if path == "/api/strategy":
+                return self._json(CONSOLE.set_strategy(str(body.get("value") or ""),
+                                                       str(body.get("slug") or "")))
             # ---- 账号管理 ----
             if path == "/api/accounts/add":
                 return self._json(CONSOLE.account_add(str(body.get("slug") or ""),

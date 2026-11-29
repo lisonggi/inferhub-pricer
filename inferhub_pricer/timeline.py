@@ -226,10 +226,16 @@ class Timeline:
         rows, _slot = self._bucket(points, hours, buckets)
         return rows
 
-    def aggregate(self, hours: float, buckets: int = 120) -> List[dict]:
-        """所有模型合起来：滚动成交笔数 + 对手家数总和（价格没法平均，不给）。"""
+    def aggregate(self, hours: float, buckets: int = 120, prefix: str = "") -> List[dict]:
+        """所有模型合起来：滚动成交笔数 + 对手家数总和（价格没法平均，不给）。
+
+        `prefix` 非空时只合计这一个平台（模型名 = `prefix/upstreamModelId`）。
+        """
         with self._lock:
             box = {model: list(points) for model, points in self.points.items() if points}
+        if prefix:
+            want = prefix.rstrip("/") + "/"
+            box = {m: pts for m, pts in box.items() if m.startswith(want)}
         if not box:
             return []
         now = self.clock()

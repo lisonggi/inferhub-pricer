@@ -362,6 +362,21 @@ class Store:
         raw.clear()
         return n
 
+    def drop_manual_for(self, prefixes) -> int:
+        """只解锁这些平台（model key 的 `prefix/`）下的手动价，别的平台不动。
+
+        多平台时"换一个平台的档位"不该把另一个平台的手动价也解锁掉 ——
+        那是两个互不相干的决定。
+        """
+        want = tuple(f"{str(p).strip()}/" for p in (prefixes or []) if str(p).strip())
+        if not want:
+            return 0
+        raw = self._read("manual")
+        hit = [name for name in raw if str(name).startswith(want)]
+        for name in hit:
+            raw.pop(name, None)
+        return len(hit)
+
     # -- 档位（卖法）的版本号：换了档位 = 一条新指令 -------------------------
     # 为什么要版本号而不是比字符串：用户可能把档位切走再切回来（"再试一次"），
     # 或者在同一档上点一下表示"重新开始"。比字符串会把这种意图当成"没变化"。
@@ -377,8 +392,16 @@ class Store:
         mark = self._read("meta").get("strategy_seen")
         return mark if isinstance(mark, dict) else None
 
-    def put_strategy_seen(self, rev: int, value: str) -> None:
-        self._write("meta")["strategy_seen"] = {"rev": int(rev), "value": str(value)}
+    def put_strategy_seen(self, rev: int, value) -> None:
+        """记下"这个版本号下每个平台用的是哪个档位"。
+
+        `value` 是 {slug: 档位}（多平台各认各的）；老 state 里是单个字符串，
+        读的时候按"没有 map"处理（第一次识别）。
+        """
+        self._write("meta")["strategy_seen"] = {
+            "rev": int(rev),
+            "map": dict(value) if isinstance(value, dict) else {"": str(value)},
+        }
 
     # -- 轮次与行情缓存 ----------------------------------------------------
     def round_no(self) -> int:

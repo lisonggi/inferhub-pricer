@@ -34,9 +34,13 @@ LEDGER_EVERY = 30.0         # 成交流水：统计量 + "成交"触发源
 PRUNE_EVERY = 300.0         # 过期记录清理
 RECHECK_EVERY = 600.0       # 账号重探的检查间隔（真正是否重探由 recheck_minutes 决定）
 
-# 实时模式的策略：写去重 30 秒（平台要约 30 秒才路由进撮合簿）、
-# 统计量只在新成交时更新、日志只记变化、同类告警 10 分钟一条。
-REALTIME = Policy(settle_seconds=30.0, dedupe_writes=True, estimate_always=False,
+# 实时模式的策略：写去重（目标与上次写成功的价相同就不发）、统计量只在新成交时更新、
+# 日志只记变化、同类告警 10 分钟一条。
+#
+# **这里没有"写后等 N 秒"的窗口**：两次改价的间隔只听 `cooldown_seconds_per_model`
+# （0 = 不冷却）。以前这里写死过 30 秒，用户把冷却设成 0 仍然看到「冷却」—— 同一个
+# 规则有两个真源，界面上的设置等于骗人。现在只有 `ctx.cooldown` 一处。
+REALTIME = Policy(dedupe_writes=True, estimate_always=False,
                   log_unchanged=False, notify_dedupe_seconds=600.0)
 
 
@@ -128,6 +132,14 @@ class PricingSession:
 
         store = Store(self.state)
         ups = feed.upstreams(self._cards, self._pool, self.cfg)
+        if self._live():
+            # 换档位 = 一条新指令：解锁**变了的那个平台**的手动价。
+            # 实时模式以前没有这一步（只有整轮才有），于是换档位在线上等于手动价不动。
+            from . import strategy as strategy_mod
+            seen0 = store.strategy_seen()
+            strategy_mod.adopt(store, self.cfg, ups, self.log)
+            if store.strategy_seen() != seen0:
+                self._save()                 # 换了档位要立刻落盘，别等下一次改价
         by_uuid, by_upid = card_index(self._cards)
         tick = Tick(seen=self._tick.seen, changed_at=self._tick.changed_at,
                     notified=self._tick.notified, seq=self._tick.seq)
@@ -290,8 +302,7 @@ class PricingSession:
 
     def snapshot(self) -> dict:
         return {"running": self.running,
-                "policy": {"settleSeconds": REALTIME.settle_seconds,
-                           "estimateOnSaleOnly": not REALTIME.estimate_always,
+                "policy": {"estimateOnSaleOnly": not REALTIME.estimate_always,
                            "logOnChangeOnly": not REALTIME.log_unchanged},
                 "stats": dict(self.stats),
                 "catalogAt": self._cards_at or None,

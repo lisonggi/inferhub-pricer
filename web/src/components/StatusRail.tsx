@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button"
 import { cn, fmtFixed, fmtUsd, timeAgo } from "@/lib/utils"
 import { useNow } from "@/lib/use-now"
 import { resolveTheme, type Theme } from "@/lib/theme"
-import type { Snapshot, Status } from "@/types"
+import type { PlatformInfo, Snapshot, Status } from "@/types"
 
 export type View = "desk" | "book" | "analysis" | "settings"
 
@@ -33,11 +33,16 @@ interface Props {
   /** 只读一遍余额 / 收益 / 我的报价（不跑市场、不改价）：按钮就长在「收入」旁边 */
   onRefreshIncome?: () => void
   incomeBusy?: boolean
-  /** 当前档位（shy / steady / fast / push / clear） */
+  /** 当前档位（shy / steady / fast / push / clear）—— 已经按选中的平台解析过 */
   strategy?: string
   /** 档位选项（来自 /api/schema，别在前端再抄一份词） */
   strategies?: { value: string; label: string }[]
   onStrategy?: (v: string) => void
+  /** 我能挂单的平台（多平台时才有切换器） */
+  platforms?: PlatformInfo[]
+  /** 当前只看哪个平台；"" = 全部 */
+  platform?: string
+  onPlatform?: (slug: string) => void
 }
 
 function pad(n: number) {
@@ -341,12 +346,65 @@ export function StatusRail(props: Props) {
           {live ? "实盘" : "演练"}
         </button>
 
-        {/* 卖法（档位）：决定挂价落在市场主力价的哪一格 */}
+        {/* 平台：多平台时切换，决策/分析/账号都只显示这一个平台 */}
+        {props.platforms && props.platforms.length > 1 && (
+          <div
+            className="flex items-center gap-0.5 rounded-sm border border-border p-0.5"
+            role="radiogroup"
+            aria-label="平台"
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={(props.platform ?? "") === ""}
+              onClick={() => props.onPlatform?.("")}
+              title="所有平台一起看（决策表把每条上游的行都列出来）"
+              className={cn(
+                "px-1.5 py-[2px] text-[11px] transition-colors",
+                (props.platform ?? "") === ""
+                  ? "bg-accent text-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              全部
+            </button>
+            {props.platforms.map((p) => {
+              const on = (props.platform ?? "") === p.slug
+              return (
+                <button
+                  key={p.slug}
+                  type="button"
+                  role="radio"
+                  aria-checked={on}
+                  onClick={() => props.onPlatform?.(p.slug)}
+                  title={`只看 ${p.slug}：${p.models} 个模型（前缀 ${p.prefix}）；当前卖法「${
+                    p.strategy
+                  }」${p.strategyOwn ? "（单独设的）" : "（跟全局）"}`}
+                  className={cn(
+                    "px-1.5 py-[2px] text-[11px] transition-colors",
+                    on
+                      ? "bg-primary/15 text-primary brass"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  {p.slug}
+                </button>
+              )
+            })}
+          </div>
+        )}
+
+        {/* 卖法（档位）：决定挂价落在市场主力价的哪一格。选了平台 = 只改这个平台 */}
         {props.strategies && props.strategies.length > 0 && (
           <div
             className="flex items-center gap-0.5 rounded-sm border border-border p-0.5"
             role="radiogroup"
             aria-label="卖法（档位）"
+            title={
+              props.platform
+                ? `只改 ${props.platform} 的卖法：另一个平台的价一动不动`
+                : "改全局默认卖法（没单独设过的平台跟着它）"
+            }
           >
             {props.strategies.map((s) => {
               const name = s.label.split(" —— ")[0]

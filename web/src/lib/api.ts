@@ -60,12 +60,18 @@ export const api = {
   /** 立刻读一次"我自己的数据"（余额 / 收益 / 我的报价），顺带推进收入速率 */
   mine: () => req<MineSnapshot>(`/api/mine`),
   /** 分析面板：平台按模型给的四窗口销量/收入/单价 + 30 天日收入（服务端缓存 60 秒） */
-  analysis: (window: AnalysisWindow, force = false) =>
-    req<Analysis>(`/api/analysis?window=${window}${force ? "&force=1" : ""}`),
-  /** 时间线：直接读决策日志（model 为空 = 全部模型合计） */
-  timeline: (model: string, hours: number) =>
+  analysis: (window: AnalysisWindow, force = false, upstream = "") =>
+    req<Analysis>(
+      `/api/analysis?window=${window}${force ? "&force=1" : ""}${
+        upstream ? `&upstream=${encodeURIComponent(upstream)}` : ""
+      }`
+    ),
+  /** 时间线：直接读决策日志（model 为空 = 该平台所有模型合计） */
+  timeline: (model: string, hours: number, upstream = "") =>
     req<AnalysisTimeline>(
-      `/api/analysis/timeline?hours=${hours}${model ? `&model=${encodeURIComponent(model)}` : ""}`
+      `/api/analysis/timeline?hours=${hours}${model ? `&model=${encodeURIComponent(model)}` : ""}${
+        upstream ? `&upstream=${encodeURIComponent(upstream)}` : ""
+      }`
     ),
   verify: () => req<AccountInfo>("/api/verify"),
   config: () => req<Config>("/api/config"),
@@ -94,6 +100,12 @@ export const api = {
   job: () => req<Job>("/api/job"),
   setAuto: (enabled: boolean) =>
     req<Status>("/api/auto", { method: "POST", body: JSON.stringify({ enabled }) }),
+  /** 换卖法：给 slug = 只改这个平台（不给 = 全局）。换档位会解锁这个平台的手动价 */
+  setStrategy: (value: string, slug = "") =>
+    req<{ ok: boolean; slug: string | null; strategy: string; unlocked: number }>(
+      "/api/strategy",
+      { method: "POST", body: JSON.stringify({ value, slug }) }
+    ),
   ask: (p: { slug: string; uuid: string; pctOff: number; force?: boolean }) =>
     req<{ ok: boolean; applied: boolean; pctOff: number; dry_run: boolean }>("/api/ask", {
       method: "POST",

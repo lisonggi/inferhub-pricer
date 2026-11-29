@@ -28,7 +28,7 @@ from .control import HOLD, SET, Decision, Reason
 from .intent import WriteIntent
 from .ladder import build_ladder
 from .log import Log
-from .params import effective_max_pct, model_selected, resolve
+from .params import effective_max_pct, model_selected, resolve, upstream_strategy
 from .price import fmt, pct_of, price_of
 from .sensing import f as _f, parse_price_points
 from .store import Store
@@ -149,7 +149,6 @@ class Policy:
     差异只在这一处显式表达，不在 evaluate 里写 `if realtime:` 的分支。
     """
 
-    settle_seconds: float = 0.0      # in-flight 门：这次写之后多久才允许再写（0 = 不设）
     dedupe_writes: bool = False      # 目标与上次写成功的价相同就不发（实时模式省额度）
     estimate_always: bool = True     # 每拍都更新统计量；实时模式只在新成交时更新
     log_unchanged: bool = True       # 结论没变也记一条 decision；实时模式只记变化
@@ -285,6 +284,10 @@ class Pricing:
                                 upid=upid, card=card, now=now)
 
         p = resolve(self.cfg, model_key)
+        # 每个平台可以各设各的档位：这个平台单独设过就用它的（slug = 这一行所属 upstream）
+        per_up = upstream_strategy(self.cfg, ctx.slug)
+        if per_up:
+            p["strategy"] = per_up
         cap_pct, cap_src = effective_max_pct(self.cfg, model_key)
         sales = ctx.sales or {}
 
@@ -390,17 +393,6 @@ class Pricing:
                               f"冷却中（还有 {left}s）：你设的每模型冷却 {ctx.cooldown:.0f} 秒，"
                               f"到点再下发（目标 {fmt(target, 1)}%）",
                               keep_target=True), ""
-
-        settle = float(ctx.policy.settle_seconds or 0.0)
-        if settle > 0 and prev is not None and prev.pct_off is not None and prev.since:
-            wait = settle - (now - float(prev.since))
-            if wait > 0 and abs(float(prev.pct_off) - target) > 1e-9:
-                # 上一次写还没被平台路由进撮合簿；这时候再推一格，就是拿"我自己的旧价"
-                # 当对手再让一次（历史上 0.1pp 来回跳的成因）。
-                return self._hold(d, Reason.HOLD_COOLDOWN,
-                                  control.text_for(Reason.HOLD_COOLDOWN),
-                                  f"上一次改价还没落到撮合簿（{wait:.0f}s），先不动",
-                                  keep_target=True), ""
 
         age = time.time() - now
         if age > DECISION_FRESH_SECONDS:

@@ -23,15 +23,29 @@ export function AccountsDialog({
   open,
   onOpenChange,
   slug,
+  slugs = [],
 }: {
   open: boolean
   onOpenChange: (v: boolean) => void
+  /** 只看这个平台（"" = 全部平台，表格里带平台列） */
   slug?: string
+  /** 能加账号的平台（多平台时用它选"加到哪个平台"） */
+  slugs?: string[]
 }) {
   const [rows, setRows] = useState<ProviderAccount[]>([])
   const [busy, setBusy] = useState(false)
   const [keys, setKeys] = useState("")
   const [picked, setPicked] = useState<Set<string>>(new Set())
+  /** 新增到哪个平台：选了平台就用它，否则用下拉框选 */
+  const [target, setTarget] = useState(slug || slugs[0] || "")
+  const addTo = slug || target || slugs[0] || ""
+
+  const slugKey = slugs.join(",")
+  useEffect(() => {
+    if (slug) setTarget(slug)
+    else if (!target) setTarget(slugs[0] || "")
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slug, slugKey])
 
   const load = useCallback(async () => {
     try {
@@ -64,11 +78,11 @@ export function AccountsDialog({
   }
 
   const add = async () => {
-    if (!keys.trim() || !slug) return
+    if (!keys.trim() || !addTo) return
     setBusy(true)
     try {
-      const out = await api.accountAdd({ slug, keys })
-      toast.success(`新增 ${out.created} 个，失败 ${out.failed} 个`)
+      const out = await api.accountAdd({ slug: addTo, keys })
+      toast.success(`已加到 ${addTo}：新增 ${out.created} 个，失败 ${out.failed} 个`)
       setKeys("")
       await load()
     } catch (e) {
@@ -115,8 +129,11 @@ export function AccountsDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-4xl">
         <DialogHeader>
-          <DialogTitle>账号管理</DialogTitle>
+          <DialogTitle>账号管理{slug ? ` · ${slug}` : " · 全部平台"}</DialogTitle>
           <DialogDescription>
+            {slug
+              ? `这里只显示 ${slug} 的账号；新增也加到这个平台。`
+              : "「全部平台」：表格里带平台列；新增时在下面选加到哪个平台。"}
             账号 token / 额度更新后，平台不会自己重新探测 —— 必须点「重新检查账号」，否则新额度不生效。
           </DialogDescription>
         </DialogHeader>
@@ -162,6 +179,7 @@ export function AccountsDialog({
               <TableRow>
                 <TableHead className="w-8" />
                 <TableHead>账号</TableHead>
+                {!slug && <TableHead>平台</TableHead>}
                 <TableHead>状态</TableHead>
                 <TableHead>已用</TableHead>
                 <TableHead>启用</TableHead>
@@ -179,6 +197,9 @@ export function AccountsDialog({
                     />
                   </TableCell>
                   <TableCell className="max-w-[240px] truncate text-xs">{a.name}</TableCell>
+                  {!slug && (
+                    <TableCell className="text-xs text-muted-foreground">{a.upstreamSlug}</TableCell>
+                  )}
                   <TableCell>
                     {a.drained ? (
                       <Badge variant="destructive">已抽干</Badge>
@@ -198,7 +219,7 @@ export function AccountsDialog({
               ))}
               {rows.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={5} className="py-6 text-center text-xs text-muted-foreground">
+                  <TableCell colSpan={slug ? 5 : 6} className="py-6 text-center text-xs text-muted-foreground">
                     没有账号
                   </TableCell>
                 </TableRow>
@@ -208,7 +229,27 @@ export function AccountsDialog({
         </div>
 
         <div className="space-y-2">
-          <div className="text-xs font-medium">批量新增（每行一个 key / access token / refresh token）</div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium">
+              批量新增（每行一个 key / access token / refresh token）
+            </span>
+            {!slug && slugs.length > 1 && (
+              <label className="flex items-center gap-1 text-[11px] text-muted-foreground">
+                加到
+                <select
+                  value={addTo}
+                  onChange={(e) => setTarget(e.target.value)}
+                  className="rounded-sm border border-input bg-background px-1 py-[2px] text-[11px]"
+                  aria-label="新增到哪个平台"
+                >
+                  {slugs.map((s) => (
+                    <option key={s} value={s}>{s}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {slug && <span className="text-[11px] text-muted-foreground">加到 {slug}</span>}
+          </div>
           <textarea
             value={keys}
             onChange={(e) => setKeys(e.target.value)}
@@ -216,7 +257,7 @@ export function AccountsDialog({
             placeholder="sk-xxx&#10;sk-yyy"
             className="w-full rounded-md border bg-background p-2 font-mono text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
           />
-          <Button size="sm" onClick={() => void add()} disabled={busy || !keys.trim() || !slug}>
+          <Button size="sm" onClick={() => void add()} disabled={busy || !keys.trim() || !addTo}>
             新增账号
           </Button>
         </div>

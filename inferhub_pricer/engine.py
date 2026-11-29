@@ -110,24 +110,10 @@ class Engine:
         report.income_mark = dict(out)
 
     # -- 换档位 = 一条新指令：解锁旧档位留下的手动价 ------------------------
-    def _adopt_strategy(self, store: Store) -> None:
-        from . import control
-        mode = control.strategy_of(self.cfg)
-        rev = store.strategy_rev()
-        seen = store.strategy_seen()
-        label = control.STRATEGY_LABEL.get(mode, mode)
-        if seen is not None and int(seen.get("rev") or 0) == rev \
-                and str(seen.get("value") or "") == mode:
-            return
-        locks = store.drop_all_manual()
-        store.put_strategy_seen(rev, mode)
-        if seen is None and not locks:
-            self.log.info(f"卖法「{label}」：第一次识别，没有需要解锁的手动价")
-            return
-        verb = "卖法切到" if seen is not None else "首次识别卖法"
-        self.log.info(f"{verb}「{label}」"
-                      f"{f'：解锁 {locks} 个手动价' if locks else '：没有手动价要解锁'}，"
-                      f"这一拍按新档位重新对齐")
+    def _adopt_strategy(self, store: Store, upstreams: dict) -> dict:
+        """按平台对齐档位（唯一实现：`strategy.adopt`，实时模式也调它）。"""
+        from . import strategy
+        return strategy.adopt(store, self.cfg, upstreams, self.log)
 
     # -- 主流程 ------------------------------------------------------------
     def run(self, live: bool = False) -> CycleReport:
@@ -140,7 +126,6 @@ class Engine:
             self.writes = WriteQueue(self.hub, self.cfg, self.log)
         store = Store(self.state)
         calls0 = self.hub.calls
-        self._adopt_strategy(store)
 
         round_no = store.bump_round()
         market = store.market_cache()
@@ -176,6 +161,8 @@ class Engine:
         if not ups:
             return CycleReport(duration=time.time() - t0, dry_run=not live,
                                calls=self.hub.calls - calls0)
+        # 换档位 = 一条新指令：解锁**变了的那个平台**的手动价（规则只有一份）
+        self._adopt_strategy(store, ups)
         reads = self.hub.calls - calls0
         by_uuid, by_upid = card_index(snap.cards)
         report = CycleReport(dry_run=not live, upstreams=sorted(ups),

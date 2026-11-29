@@ -74,10 +74,11 @@ SPECS: Tuple[Spec, ...] = (
     Spec("interval_seconds", 300, INT, "core", "自动跑间隔",
          "只在「实时定价」关掉时生效", minimum=60, maximum=86400, step=30, suffix="秒"),
     # 卖法（档位）：这是"我想卖多快"的唯一旋钮 —— 一句话，五个档
-    Spec("strategy", "steady", SELECT, "core", "卖法（档位）",
+    Spec("strategy", "steady", SELECT, "core", "卖法（档位，全局默认）",
          "决定我的挂价相对市场主力价落在哪一格。价由档位说话，别再靠自动涨价去猜市场。"
          "⚠ 不领跌：市场最低价就在我这个价上时，任何档位都不会再往下让"
-         "（想更便宜，得等对手先动）",
+         "（想更便宜，得等对手先动）。"
+         "多平台时可以在下面「每个平台各自的卖法」里按平台覆盖，这里管的是没单独设过的平台",
          options=_opt(("shy", "惜售 —— 比主力贵一点，宁可不出单也不贱卖"),
                       ("steady", "稳价 —— 与主力并列，一定能卖但不抢量"),
                       ("fast", "抢单 —— 市场已经更便宜时，跟到比主力便宜一格"),
@@ -105,6 +106,12 @@ SPECS: Tuple[Spec, ...] = (
          '按模型单独设最高折扣，例如 {"cbcn/glm-5.3": 99.9, "cbcn/kimi-k3": 97}。'
          '支持通配符 {"cbcn/*": 99}。留空 = 用上面的全局值。'
          '有的模型本来就该打到 99.9，一刀切会把它们卡死卖不出去'),
+    Spec("upstream_strategy", {}, MAP, "advanced", "★ 每个平台各自的卖法",
+         '按平台（upstream）分别设卖法，例如 {"codebuddy-cn": "steady", "opencode-go": "fast"}。'
+         '留空 = 所有平台都用上面那个「卖法」。'
+         '每个平台只认自己的档位：改一个平台不会动另一个平台的价',
+         options=_opt(("shy", "惜售"), ("steady", "稳价"), ("fast", "抢单"),
+                      ("push", "压价"), ("clear", "清仓"))),
     Spec("cooldown_seconds_per_model", 180, INT, "advanced", "单模型冷却",
          "同一模型两次改价的最小间隔。0 = 不冷却（每轮都可以改）。"
          "平台本身没有每模型改价冷却（PUT 只校验 0.1 步进和 50~99.9 区间）；"
@@ -195,6 +202,27 @@ def _model_max(model_key: str, table: Any) -> Optional[float]:
     return None
 
 
+def upstream_strategy(cfg: Optional[dict], slug: str) -> Optional[str]:
+    """这个平台单独设的卖法；没单独设 = None（用全局那个）。
+
+    多平台是常态（一个平台 156 个号、另一个 1 个号），它们的竞争格局和数量完全不同，
+    同一个档位对两边未必都合适，所以档位可以按平台各设各的。
+    """
+    table = (cfg or {}).get("upstream_strategy")
+    if not isinstance(table, dict) or not slug:
+        return None
+    value = table.get(slug)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value.strip().lower()
+
+
+def strategy_by_upstream(cfg: Optional[dict], slugs: Iterable[str],
+                         default: str) -> Dict[str, str]:
+    """每个平台当前实际生效的卖法（没单独设的用 `default`）。"""
+    return {slug: (upstream_strategy(cfg, slug) or default) for slug in slugs}
+
+
 def effective_max_pct(cfg: dict, model_key: str) -> Tuple[float, str]:
     """这个模型当前**实际生效**的最高折扣，以及它是哪来的。
 
@@ -277,7 +305,14 @@ def _coerce(spec: Spec, value: Any) -> Any:
     if kind == MAP:
         if not isinstance(value, dict):
             raise ValueError(f"{spec.label} 需要是 JSON 对象")
-        return {str(k): v for k, v in value.items()}
+        out = {str(k): v for k, v in value.items()}
+        if spec.options:                     # 值只能是这几个（例如每个平台的卖法）
+            allowed = [k for k, _ in spec.options]
+            bad = sorted({str(v) for v in out.values() if str(v) not in allowed})
+            if bad:
+                raise ValueError(f"{spec.label} 的取值只能是 {' / '.join(allowed)}，"
+                                 f"这几项不认识: {', '.join(bad)}")
+        return out
     raise ValueError(f"{spec.label} 类型未知: {kind}")
 
 

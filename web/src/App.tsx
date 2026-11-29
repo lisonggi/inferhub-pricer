@@ -47,6 +47,14 @@ export default function App() {
   const [priceRow, setPriceRow] = useState<Row | null>(null)
   const [accountsOpen, setAccountsOpen] = useState(false)
   const [confirmLive, setConfirmLive] = useState(false)
+  /**
+   * 当前只看哪个平台（"" = 全部）。
+   *
+   * 我是多平台账号（codebuddy-cn 156 个号、opencode-go 1 个）：两个平台的对手簿、
+   * 账号池、卖法都各算各的，混在一张表里既看不清也会让人以为"我的数量"是两边之和。
+   * 选中的平台记在 localStorage，刷新页面还在。
+   */
+  const [platform, setPlatform] = useState<string>(() => localStorage.getItem("ih_platform") ?? "")
   const [theme, setTheme] = useState<Theme>(() => getTheme())
   const seqRef = useRef(0)
   const revRef = useRef(0)
@@ -139,10 +147,13 @@ export default function App() {
    */
   const [poolBusy, setPoolBusy] = useState(false)
   const clearInvalid = useCallback(async () => {
-    const ups = (status?.accounts?.upstreams ?? []).filter((u) => (u.invalid ?? 0) > 0)
+    const all = status?.accounts?.upstreams ?? []
+    // 选了哪个平台就只清那个平台；「全部」= 每个有失效账号的平台各清一次
+    const scoped = platform ? all.filter((u) => u.slug === platform) : all
+    const ups = scoped.filter((u) => (u.invalid ?? 0) > 0)
     const slugs = ups.length
       ? ups.map((u) => u.slug)
-      : (status?.accounts?.upstreams ?? []).map((u) => u.slug)
+      : (platform ? scoped : all).map((u) => u.slug)
     if (!slugs.length) {
       toast.error("还没有读到账号池，稍等几秒再点")
       return
@@ -163,7 +174,7 @@ export default function App() {
     } finally {
       setPoolBusy(false)
     }
-  }, [status?.accounts?.upstreams, refreshStatus])
+  }, [status?.accounts?.upstreams, platform, refreshStatus])
 
   const [incomeBusy, setIncomeBusy] = useState(false)
   const refreshIncome = useCallback(async () => {
@@ -478,25 +489,6 @@ export default function App() {
     [cfg, refreshStatus]
   )
 
-  /** 换档位：一句话决定挂价落在哪一格。改完立刻落盘，下一轮生效。 */
-  const setStrategy = useCallback(
-    async (v: string) => {
-      const opt = schema?.fields
-        ?.find((f) => f.key === "strategy")
-        ?.options?.find((o) => o.value === v)
-      const name = opt?.label?.split(" —— ")[0] ?? v
-      try {
-        await saveCfg({ strategy: v } as Partial<Config>)
-        toast.success(`卖法已切到「${name}」`, {
-          description: "下一轮按新档位对齐到锚点；已经挂着的价不动，直到那一轮跑完",
-        })
-      } catch (e) {
-        toast.error("切换失败", { description: (e as Error).message })
-      }
-    },
-    [saveCfg, schema]
-  )
-
   const toggleMode = useCallback(
     async (live: boolean) => {
       if (live) {
@@ -626,12 +618,86 @@ export default function App() {
     [priceRow]
   )
 
+  const modelCaps = (cfg?.model_max_pct_off as Record<string, number>) || {}
+
+  // ---- 平台（upstream）：切换器 / 过滤 / 各自的卖法 ----
+  const platforms = status?.upstreams ?? []
+  const platformInfo = useMemo(
+    () => platforms.find((p) => p.slug === platform) ?? null,
+    [platforms, platform]
+  )
+  // 上次选的平台没了（账号撤了 / 换了机器）：回到「全部」，不要停在一个空表上
+  useEffect(() => {
+    if (!platform || !platforms.length) return
+    if (!platforms.some((p) => p.slug === platform)) setPlatform("")
+  }, [platform, platforms])
+  useEffect(() => {
+    if (platform) localStorage.setItem("ih_platform", platform)
+    else localStorage.removeItem("ih_platform")
+  }, [platform])
+
+  /** 只看选中的平台：行、合计、账号栏、分析页都用这一份 */
+  const rows = useMemo(
+    () => (snap?.rows ?? []).filter((r) => !platform || r.slug === platform),
+    [snap, platform]
+  )
+  const viewSnap = useMemo(() => {
+    if (!snap) return null
+    if (!platform) return snap
+    const sum = snap.summary
+    return {
+      ...snap,
+      rows,
+      summary: sum
+        ? {
+            ...sum,
+            examined: rows.length,
+            changed: rows.filter((r) => r.written).length,
+            would_change: rows.filter((r) => r.action === "set" && !r.written).length,
+            holds: rows.filter((r) => r.action === "hold").length,
+            skips: rows.filter((r) => r.action === "skip").length,
+            dump_alerts: rows.filter((r) => r.dumping).length,
+          }
+        : sum,
+    }
+  }, [snap, rows, platform])
+
   // 选中的行跟着快照走（每轮都在变，不能存整行）
   const selectedRow = useMemo(
-    () => (snap?.rows ?? []).find((r) => r.model === pickedModel) ?? null,
-    [snap, pickedModel]
+    () => rows.find((r) => r.model === pickedModel) ?? null,
+    [rows, pickedModel]
   )
-  const modelCaps = (cfg?.model_max_pct_off as Record<string, number>) || {}
+
+  /** 换卖法：选了平台 = 只改这个平台（另一个平台一动不动） */
+  const setStrategy = useCallback(
+    async (v: string) => {
+      const opt = schema?.fields
+        ?.find((f) => f.key === "strategy")
+        ?.options?.find((o) => o.value === v)
+      const name = opt?.label?.split(" —— ")[0] ?? v
+      try {
+        const out = await api.setStrategy(v, platform)
+        const cf = await api.config().catch(() => null)
+        if (cf) {
+          setCfg(cf)
+          setOrig(cf)
+        }
+        await refreshStatus()
+        toast.success(
+          `「${platform || "全部平台"}」卖法已切到「${name}」`,
+          {
+            description: out.unlocked
+              ? `这个平台的 ${out.unlocked} 个手动价已解锁，下一拍按新档位对齐`
+              : "下一拍按新档位对齐；另一个平台的价不动",
+          }
+        )
+        await refreshLive(true)
+      } catch (e) {
+        toast.error("切换失败", { description: (e as Error).message })
+      }
+    },
+    [platform, refreshStatus, refreshLive, schema]
+  )
   return (
     <div className="flex min-h-dvh flex-col xl:h-dvh xl:min-h-0 xl:overflow-hidden">
       <a
@@ -642,7 +708,7 @@ export default function App() {
       </a>
       <StatusRail
         status={status}
-        snap={snap}
+        snap={viewSnap}
         busy={busy}
         theme={theme}
         view={view}
@@ -652,7 +718,7 @@ export default function App() {
         onMode={(live) => void toggleMode(live)}
         onTheme={setTheme}
         onAccounts={() => setAccountsOpen(true)}
-        strategy={cfg?.strategy ?? "steady"}
+        strategy={platformInfo?.strategy ?? cfg?.strategy ?? "steady"}
         strategies={
           schema?.fields?.find((f) => f.key === "strategy")?.options?.map((o) => ({
             value: o.value,
@@ -660,6 +726,9 @@ export default function App() {
           })) ?? []
         }
         onStrategy={(v) => void setStrategy(v)}
+        platforms={platforms}
+        platform={platform}
+        onPlatform={setPlatform}
         onRefresh={() => void runCycle({ live: false, readOnly: true })}
         onRefreshIncome={() => void refreshIncome()}
         incomeBusy={incomeBusy}
@@ -683,7 +752,8 @@ export default function App() {
       )}
       {account && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-3 py-1 text-[11px] text-muted-foreground">
-          <PoolBar pool={status?.accounts} busy={poolBusy} onClearInvalid={clearInvalid} />
+          <PoolBar pool={status?.accounts} slug={platform}
+                   busy={poolBusy} onClearInvalid={clearInvalid} />
           {status?.accounts?.total ? (
             <span aria-hidden="true" className="h-3 w-px bg-border" />
           ) : null}
@@ -706,7 +776,8 @@ export default function App() {
           {view === "desk" && (
             <>
               <DeskTable
-                snap={snap}
+                key={platform || "all"}
+                snap={viewSnap}
                 busy={busy}
                 dryRun={!!cfg?.dry_run}
                 selected={pickedModel}
@@ -737,7 +808,7 @@ export default function App() {
           {view === "book" && (
             <MarketBook market={market} loading={marketLoading} onRefresh={(f) => void loadMarket(f)} />
           )}
-          {view === "analysis" && <Analysis />}
+          {view === "analysis" && <Analysis upstream={platform} />}
           {view === "settings" && (
             <SettingsPanel
               cfg={cfg}
@@ -797,7 +868,8 @@ export default function App() {
       <AccountsDialog
         open={accountsOpen}
         onOpenChange={setAccountsOpen}
-        slug={snap?.upstreams?.[0]}
+        slug={platform}
+        slugs={platforms.map((p) => p.slug)}
       />
 
       <Dialog open={confirmLive} onOpenChange={setConfirmLive}>

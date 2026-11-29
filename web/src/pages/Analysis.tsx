@@ -133,7 +133,7 @@ function clock(ts: number | null | undefined): string {
   return new Date(ts * 1000).toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" })
 }
 
-export function Analysis() {
+export function Analysis({ upstream = "" }: { upstream?: string }) {
   const [win, setWin] = useState<AnalysisWindow>("24h")
   const [hours, setHours] = useState(6)
   const [model, setModel] = useState<string | null>(null)
@@ -151,7 +151,7 @@ export function Analysis() {
     async (force = false) => {
       setBusy(true)
       try {
-        setData(await api.analysis(win, force))
+        setData(await api.analysis(win, force, upstream))
         setErr("")
       } catch (e) {
         setErr((e as Error).message)
@@ -159,19 +159,25 @@ export function Analysis() {
         setBusy(false)
       }
     },
-    [win]
+    [win, upstream]
   )
+
+  // 换平台：模型选择和时间线都回到"这个平台里最活跃的那个"
+  useEffect(() => {
+    setModel(null)
+    setPicked(null)
+  }, [upstream])
 
   // 时间线的模型默认跟着「最活跃的那个」走（全部模型看不到价格）
   const active = model ?? line?.models[0]?.model ?? ""
 
   const loadTimeline = useCallback(async () => {
     try {
-      setLine(await api.timeline(active, hours))
+      setLine(await api.timeline(active, hours, upstream))
     } catch (e) {
       setErr((e as Error).message)
     }
-  }, [active, hours])
+  }, [active, hours, upstream])
 
   useEffect(() => {
     void loadAnalytics()
@@ -284,6 +290,12 @@ export function Analysis() {
     <section className="flex min-h-0 flex-1 flex-col">
       {/* 控制条：统计窗口 / 图表跨度 / 模型 */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border bg-card px-3 py-1.5 text-[11px]">
+        {upstream && (
+          <span className="rounded-sm border border-primary/50 bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary"
+                title="只统计这一个平台的数据；换平台在顶部状态条切">
+            {upstream}
+          </span>
+        )}
         <div className="flex items-center gap-1">
           <span className="text-[10px] text-muted-foreground">统计窗口</span>
           <div className="flex items-center rounded-sm border border-border p-0.5" role="group" aria-label="统计窗口">

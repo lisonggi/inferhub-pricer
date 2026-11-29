@@ -220,6 +220,50 @@ class TestBasic(ServerTestBase):
         self.post("/api/nope", expect=404)
 
 
+class TestPlatforms(ServerTestBase):
+    """多平台：status 里要有平台清单，换卖法要能只改一个平台。"""
+
+    def tearDown(self):
+        self.put("/api/config", {"upstream_strategy": {}, "strategy": "steady"})
+
+    def test_status_lists_platforms_with_their_gear(self):
+        self.post("/api/run-sync", {"live": False})
+        self.put("/api/config", {"upstream_strategy": {"cc": "fast"}})
+        ups = {u["slug"]: u for u in (self.get("/api/status").get("upstreams") or [])}
+        self.assertIn("cc", ups)
+        self.assertEqual(ups["cc"]["strategy"], "fast")
+        self.assertTrue(ups["cc"]["strategyOwn"])
+        self.assertEqual(ups["cc"]["prefix"], "cc")
+        self.assertGreater(ups["cc"]["models"], 0)
+
+    def test_strategy_endpoint_only_touches_one_platform(self):
+        before = self.get("/api/config")["strategy"]
+        r = self.post("/api/strategy", {"value": "push", "slug": "cc"})
+        self.assertEqual(r["slug"], "cc")
+        self.assertEqual(r["strategy"], "push")
+        cfg = self.get("/api/config")
+        self.assertEqual(cfg["upstream_strategy"], {"cc": "push"})
+        self.assertEqual(cfg["strategy"], before, "全局默认那个不该被一起改掉")
+
+    def test_strategy_endpoint_rejects_unknown_gear(self):
+        r = self.post("/api/strategy", {"value": "yolo", "slug": "cc"}, expect=400)
+        self.assertIn("卖法", r["error"])
+
+    def test_analysis_can_be_limited_to_one_platform(self):
+        self.post("/api/run-sync", {"live": False})          # 先把行灌进 self.last
+        data = self.get("/api/analysis?window=24h&upstream=cc")
+        self.assertEqual(data.get("upstream"), "cc")
+        self.assertTrue(all(r["upstream"] == "cc" for r in data["models"]))
+
+    def test_pool_upstream_carries_per_category_remaining(self):
+        self.console.refresh_accounts(force=True)
+        pool = self.get("/api/status")["accounts"]
+        for u in pool.get("upstreams") or []:
+            self.assertIn("byCat", u)
+            for kind in ("onsale", "valid", "invalid", "drained", "all"):
+                self.assertIn(kind, u["byCat"])
+
+
 class TestRun(ServerTestBase):
     def setUp(self):
         self.console.cfg["only_models"] = []

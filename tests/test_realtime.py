@@ -62,8 +62,19 @@ def asks(rows, slug="cc", providers=3) -> dict:
     return {slug: {"upstreamSlug": slug, "providerCount": providers, "asks": rows}}
 
 
-def wired_hub(rows, points=((2.0, 1), (3.0, 1))):
-    """写进去之后回读能看见 —— 这样"下一拍"才是真实的下一拍。"""
+def wired_hub(rows, points=None):
+    """写进去之后回读能看见 —— 这样"下一拍"才是真实的下一拍。
+
+    撮合簿里**必须也有我自己那一档**（平台把我的每个在架账号都算一个卖家）。
+    以前这个假簿只有对手那两档，等于造了一个"我的价不在簿里"的假现场 ——
+    扣自己时会把我新写进去的价当成对手，下一拍就会算出另一个锚点。
+    """
+    if points is None:
+        pct = float(rows[0].get("pctOff") or 60.0) if rows else 60.0
+        mine = round(10.0 * (1 - pct / 100.0), 8)
+        # 对手两档要给得"有分量"（家数多）：扣自己是按家数扣的，几家的假档一扣就空，
+        # 锚点会跟着假数据跳 —— 那不是策略的问题。
+        points = tuple(sorted([(1.8, 100), (2.2, 10), (mine, 3)]))
     hub = FakeHub(market={}, cards=[card(list(points))], pool=pool(),
                   asks=asks(rows))
 
@@ -174,7 +185,7 @@ class TestSession(unittest.TestCase):
         clock.advance(3.0)
         second = session.tick()
         self.assertTrue(second["ok"])
-        self.assertEqual(len(hub.writes), 1, "目标没变就不该再写一次")
+        self.assertEqual(len(hub.writes), 1, "目标没变就不该再写一次（撮合簿滞后也一样）")
 
     def test_dry_run_never_writes(self):
         rows = [row()]
@@ -199,7 +210,12 @@ class TestSession(unittest.TestCase):
         self.assertFalse(out["ok"])
         self.assertEqual(out["reason"], "stale_asks")
 
-    def test_write_is_throttled_for_one_route_window(self):
+    def test_same_price_is_not_written_twice_while_the_book_lags(self):
+        """写进去之后撮合簿还没搬（40~60 秒）：目标没变就不发第二次 PUT。
+
+        这条以前是靠一个写死的 30 秒窗口挡住的 —— 用户把冷却设成 0 仍然看到「冷却」。
+        现在靠的是"目标与上次写成功的价相同就不发"（dedupe_writes），跟时间无关。
+        """
         rows = [row()]
         session, hub, _, clock = self._session(rows)
         first = session.tick()
@@ -208,7 +224,7 @@ class TestSession(unittest.TestCase):
         clock.advance(5.0)
         out = session.tick()
         self.assertTrue(out["ok"])
-        self.assertEqual(len(hub.writes), 1, "30 秒内不许再写同一个模型")
+        self.assertEqual(len(hub.writes), 1, "目标没变：不会再发一次同样的 PUT")
 
     def test_request_count_per_tick(self):
         """一拍打几次请求 —— 这是"预算"这条不变量在实时模式下的落点。
@@ -278,26 +294,30 @@ class TestEvaluateIsShared(unittest.TestCase):
             pricing.evaluate(row(), ctx)
         self.assertEqual(len(calls), 2)
 
-    def test_settle_window_only_applies_where_asked(self):
+    def test_no_hidden_settle_window_when_cooldown_is_zero(self):
+        """冷却只由 cooldown_seconds_per_model 决定：0 = 立刻可以改。
+
+        这里钉的是一次线上事故：实时模式里曾经写死过一个 30 秒的"写后窗口"，
+        用户把冷却设成 0 之后界面上仍然出现「冷却」—— 同一规则两个真源。
+        """
         state: dict = {}
         hub = FakeHub()
         pricing = Pricing(hub, cfg(), state, LOG)
         tick = Tick()
         now = time.time()
-        ctx = self._ctx(state, tick, Policy(settle_seconds=30.0), now=now)
+        ctx = self._ctx(state, tick, Policy(), now=now)
         pricing.evaluate(row(), ctx)
         self.assertEqual(len(tick.pending), 1)
         self.assertEqual(tick.pending[0].target, 80.0)
-        # 平台已经收下 80（于是簿里/我的价都变成 80），紧接着市场又往下挪了一格
+        # 平台已经收下 80，紧接着市场又往下挪了一格：间隔 5 秒，冷却 0 -> 该改就改
         Store(state).put_model(ModelRecord("cc/m1", pct_off=80.0, price=2.0,
                                            since=now, reason="match",
                                            slug="cc", uuid="cc-m1"))
         tick2 = Tick()
-        ctx2 = self._ctx(state, tick2, Policy(settle_seconds=30.0), now=now + 5,
-                         points=[[1.8, 1]])
+        ctx2 = self._ctx(state, tick2, Policy(), now=now + 5, points=[[1.8, 1]])
         result = pricing.evaluate(row(pct=80.0), ctx2)
-        self.assertEqual(tick2.pending, [], "上一次还没路由，不许再推一格")
-        self.assertEqual(result.reason, "hold_cooldown")
+        self.assertNotEqual(result.reason, "hold_cooldown", "冷却 0 就不该出现冷却")
+        self.assertEqual(len(tick2.pending), 1, "市场挪了一格就该跟")
 
     def test_same_target_as_last_write_is_not_sent_again(self):
         """平台上已经就是这个价了 —— 再发一次同样的 PUT 只是白烧额度。"""
