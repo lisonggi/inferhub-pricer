@@ -30,7 +30,7 @@ from .ladder import build_ladder
 from .log import Log
 from .params import effective_max_pct, model_selected, resolve
 from .price import fmt, pct_of, price_of
-from .sensing import f as _f
+from .sensing import f as _f, parse_price_points
 from .store import Store
 
 # 这一行的价和撮合簿是 now 那一刻读的；算到要写时已经过去这么久，就宁可不动。
@@ -115,16 +115,27 @@ def card_index(cards: List[dict]) -> Tuple[Dict[str, dict], Dict[str, dict]]:
     return by_uuid, by_upid
 
 
-def market_snapshot(card: Optional[dict], official: float):
-    """目录卡 -> (主力价折扣%, 主力档家数, 最低价折扣%)。停售行显示这几个数。"""
+def market_snapshot(card: Optional[dict], official: float,
+                    my_pct: Optional[float] = None, my_live: Optional[int] = None,
+                    my_total: Optional[int] = None):
+    """目录卡 -> (主力价折扣%, 主力档家数, 最低价折扣%)。停售行 / 停售探测用这几个数。
+
+    **必须把我自己从簿里扣掉**：平台把我们的每一个在架账号都算一个卖家，
+    不扣的话"主力家数"里有我一半（实测 2026-11-29：53 家是我 + 18 家对手 = 71）。
+    停售恢复的判据就是"主力价回升了没"，拿含我自己的数去比没有任何意义。
+    """
     if not card or not official:
         return None, 0, None
     try:
-        units = build_ladder(card, None, 0, side="in").units
+        units = parse_price_points(card, side="in")
     except Exception:                       # noqa: BLE001
         return None, 0, None
     if not units:
         return None, 0, None
+    my_ask = (official * (1 - float(my_pct) / 100.0)) if my_pct else None
+    if my_ask:
+        units, _removed = market_mod.minus_me(units, (my_ask,), my_live,
+                                              my_total=my_total)
     view = market_mod.view(units, official)
     return (pct_of(official, view.ref_price) if view.ref_price else None,
             int(view.ref_units or 0),
@@ -418,7 +429,8 @@ class Pricing:
         pct = _f(row.get("pctOff"))
         store = pause_mod.PauseStore(self.state)
         rec = store.get(model_key)
-        ref_pct, ref_units, floor_pct = market_snapshot(card, official)
+        ref_pct, ref_units, floor_pct = market_snapshot(
+            card, official, my_pct=pct, my_live=ctx.my_live, my_total=ctx.my_total)
         resume, why = self.resume(rec, model_key, slug, uuid, ref_pct, now, ctx.live)
         if resume:
             row = dict(row)

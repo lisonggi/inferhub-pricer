@@ -126,14 +126,34 @@ class TestStaleBook(unittest.TestCase):
     """簿刷新滞后：旧价那一档里也全是我，必须一起扣掉。"""
 
     def test_previous_price_is_deducted_too(self):
-        """我搬到 85.3 了，但簿里还留着我 84.7 那一档的 44 家。"""
+        """刚改完价（10 秒前）：簿里还留着我 84.7 那一档的 44 家 -> 先扣旧价。"""
         stale = ((0.03366, K),) + OPPONENTS            # 0.03366 = 84.7%（我上一次的价）
         row = {"officialInputPerMtok": str(OFFICIAL), "pctOff": "85.3",
                "askInputPerMtok": str(price_of(OFFICIAL, 85.3)), "enabled": True}
         f = sensing.build(row, {"pricePointsIn": [[p, c] for p, c in stale]}, {},
-                          "cc/m1", my_live=K, also_mine=(84.7,), sales={})
+                          "cc/m1", my_live=K, also_mine=(84.7,), mine_age=10.0, sales={})
         self.assertEqual(f.removed, K)
         self.assertAlmostEqual(pct_of(OFFICIAL, f.ref_price), 85.3, places=1)
+
+    def test_steady_state_deducts_my_current_tier_not_the_old_ones(self):
+        """稳定状态（上次改价是 15 分钟前）：簿里我已经在现价那一档，旧价那两档是对手。
+
+        线上 2026-11-29 的 bug：额度被旧价档（其实全是对手）吃光了，我自己那 k 家
+        一个没扣 -> 界面"主力 71 家"里 53 家是我自己 -> 主力价就是我自己 -> 反复让价。
+        """
+        current = round(price_of(OFFICIAL, 85.3), 8)   # 0.03234：我在这一档
+        old = round(price_of(OFFICIAL, 85.2), 8)       # 0.03256：我上一轮的价，现在全是对手
+        book = [[current, K + 18],                     # 62 家 = 我 44 + 对手 18
+                [old, 100]]                            # 100 家全是对手
+        row = {"officialInputPerMtok": str(OFFICIAL), "pctOff": "85.3",
+               "askInputPerMtok": str(price_of(OFFICIAL, 85.3)), "enabled": True}
+        f = sensing.build(row, {"pricePointsIn": book}, {}, "cc/m1",
+                          my_live=K, also_mine=(85.2,), mine_age=900.0, sales={})
+        self.assertEqual(f.removed, K, "扣的还是我 44 家")
+        self.assertEqual(f.floor_units, 18, "最低档里不能有我（62 - 44）")
+        self.assertEqual(f.ref_units, 18, "主力家数里不能有我")
+        self.assertAlmostEqual(pct_of(OFFICIAL, f.ref_price), 85.3, places=1)
+        self.assertEqual(f.sellers, K + 18 + 100 - K, "全簿也扣掉我 44 家")
 
 
 if __name__ == "__main__":

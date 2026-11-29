@@ -110,9 +110,14 @@ class ModelFacts:
 # ---------------------------------------------------------------------------
 # 构造事实
 # ---------------------------------------------------------------------------
+# 撮合簿 40~60 秒才刷新；这段时间里簿里还是我上一档的价（决定先扣哪一档）。
+BOOK_SETTLE_SECONDS = 90.0
+
+
 def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
           model_key: str, my_live: Optional[int] = None,
           also_mine: Sequence[Optional[float]] = (),
+          mine_age: Optional[float] = None,
           sus_pct: float = 0.0,
           sales: Optional[dict] = None,
           my_total: Optional[int] = None) -> Optional[ModelFacts]:
@@ -121,6 +126,7 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
     参数
         my_live    我在架账号数（= pool.routable）：交给 `market.minus_me` 扣掉
         also_mine  我最近写入过的价（簿刷新滞后 / 额度抽干时，旧价那一档里还是我）
+        mine_age   上次写入到现在多少秒：≤90 秒按"簿里还是旧价"扣，否则按"现价那一档是我"扣
         sus_pct    绝对砸价线（官方价的百分之几），用于剔恶意竞价
         my_total   我这个 upstream 的账号总数：用来认出"簿里那一档到底是不是我"
     """
@@ -140,9 +146,21 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
 
     # 把我自己从簿里扣掉（规则只有一份：market.minus_me）
     # 把我自己从簿里扣掉（规则只有一份：market.minus_me）。
-    # **上次写入的价排在前面**：簿刷新滞后时，那一档里实打实是我的 k 家；而现价可能
-    # 还没被平台算进簿里（刚搬过去），先去扣现价会把同价的对手一起扣掉。
-    mine = (*(price_of(official, p) for p in also_mine if p is not None), my_ask)
+    #
+    # 扣哪一档取决于"我上次改价是多久以前"：
+    #   · 刚改完（≤ BOOK_SETTLE_SECONDS）：簿里还是**旧价**那一档，先扣旧价；
+    #   · 稳定状态（更久）：簿里已经是**现价**那一档，必须先扣现价。
+    #
+    # 为什么稳定状态不能旧价优先（实测 2026-11-29，线上）：我 53 个号在 50.2%，
+    # 旧价里有 50.0 / 50.1，而簿里 50.0 档有 654 家、50.1 档有 144 家 ——
+    # 总额度 k 被那两档（其实是对手）吃掉了，我自己那 53 家一个没扣。
+    # 界面于是显示"主力 50.2% / 71 家"，其中 53 家是我自己：主力价就是我自己，
+    # 每拍都觉得"还能再让"，反复调价。
+    prev_prices = tuple(price_of(official, p) for p in also_mine if p is not None)
+    if mine_age is not None and float(mine_age) <= BOOK_SETTLE_SECONDS:
+        mine = (*prev_prices, my_ask)          # 刚改完价：簿还没搬，旧价那一档是我
+    else:
+        mine = (my_ask, *prev_prices)          # 稳定状态：簿里现价那一档才是我
     rival, removed = market_mod.minus_me(book, mine, my_live, my_total=my_total)
     # 我的写入还没生效时（额度抽干 / 冷却），簿里某一档其实是我自己 —— 按
     # "最近写过的价 + 家数不超过我的账号总数"认出来并剔掉，否则它会变成主力价。
