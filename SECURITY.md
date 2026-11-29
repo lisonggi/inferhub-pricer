@@ -14,10 +14,13 @@
 
 - `tests/test_secrets.py` 会在 CI 里跑；它只扫**工作区**（历史要人工看：
   `git log -p --all | grep -Ei "sk-|password|PRIVATE KEY"`）。
-- 历史复核结论（2026-11-29）：**完整 API key / 密码 / 私钥 / 个人邮箱从未入库**；
-  唯一出现过的是 `tests/test_params.py` 里一处**真实 key 的掩码形式**（头 8 位 + 尾 6 位，
-  已改成完全假的 fixture）—— 长度不足以还原 key。要彻底抹掉历史需 `git filter-repo`
-  + force push（会打乱所有克隆与 tag），风险大于收益，故未做。
+- 历史复核结论（2026-11-29）：**完整 API key / 密码 / 私钥 / 个人邮箱从未入库**。
+  唯一出现过的是 `tests/test_params.py` 里一处**真实 key 的掩码形式**（头 8 位 + 尾 6 位）
+  和 `AGENTS.md` 里的服务器 IP / 控制台用户名 —— **已于 2026-11-29 用 `git filter-repo`
+  改写全部历史**（IP / 用户名 → 占位符，掩码片段 → `sk-airo-****`），旧提交哈希不再可达。
+- 改写说明：GitHub 的缓存、别人已经克隆/分叉的副本仍可能保留旧对象；要彻底清需要
+  联系 GitHub Support，或让所有克隆重新 clone。这些内容都不是凭据（掩码还原不出 key、
+  IP 本来就能从域名解析），所以做到改写历史 + 换掉控制台密码就够了。
 
 ## 凭据
 
