@@ -245,7 +245,9 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 - **账号池 30 秒一刷**（`/publisher/providers`，一页只给 100 个账号 -> 115 个要两页 ≈ 14KB gzip），
   聚合口径只在 `pool.py`：计数用平台 `pool` 摘要（`valid`/`routable`/`drained`），
   剩余积分从账号行算（`observedLimitTokens - observedUsedTokens`，没读数显示 `—`，**不能当 0**）。
-  它**只是展示**（`/api/status.accounts`），绝不参与定价
+  它**只是展示**（`/api/status.accounts`），绝不参与定价；**多平台必须分开显示**
+  （`accounts.upstreams[]`：额度不是同一种单位，加在一起既没意义又会误导；
+  决策一直按 upstream 各算各的 `routable`，`feed.upstreams` 就是这么发的）
 - **收入速率只有一份实现**：`income.py` 的 `advance()`（**最近 5 分钟的滑动窗口**，每次读数都重算，
   所以点「刷新收入」一定能看到数字更新）。引擎每轮调它、`desk-tick` 每 6 秒也调它 ——
   绝不允许再写第二份公式（否则状态条和"刷新收入"会给出两个数）

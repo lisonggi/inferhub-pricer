@@ -109,6 +109,33 @@ class TestAggregate(unittest.TestCase):
         self.assertEqual(ups["a"]["remaining"], 80)      # 80 + 0
         self.assertEqual(ups["b"]["onsale"], 1)
 
+    def test_multiple_upstreams_are_not_lumped_together(self):
+        """多平台：每个上游各算各的（额度单位不同、在售口径不同，不能相加）。
+
+        线上就是这样：codebuddy-cn 156 个号、opencode-go 只有 1 个。
+        界面按 `accounts.upstreams[]` 分平台显示，聚合值只做"有没有数据"的判断。
+        """
+        rows = [
+            acc(slug="cb", limit=1000, used=0),      # 在售
+            acc(slug="cb", limit=1000, used=1000, drained="x"),
+            acc(slug="oc", limit=500, used=0),       # 只有 1 个号
+        ]
+        summary = {"totals": {"total": 3, "valid": 3, "invalid": 0, "routable": 2,
+                              "drained": 1, "coolingDown": 0, "unchecked": 0,
+                              "usedTokens": 1000.0, "limitTokens": 2500.0}}
+        out = pool.aggregate(rows, summary, now=7.0)
+        ups = {u["slug"]: u for u in out["upstreams"]}
+        self.assertEqual(ups["cb"]["total"], 2)
+        self.assertEqual(ups["cb"]["onsale"], 1)
+        self.assertEqual(ups["cb"]["drained"], 1)
+        self.assertEqual(ups["cb"]["remaining"], 1000)       # 只有在售那个号有额度
+        self.assertEqual(ups["oc"]["total"], 1)
+        self.assertEqual(ups["oc"]["onsale"], 1)
+        self.assertEqual(ups["oc"]["remaining"], 500)        # 自己的单位，不跟 cb 相加
+        # 聚合数只是"两平台加起来"的展示值；界面上不要再拿它当某一个平台
+        self.assertEqual(out["total"], 3)
+        self.assertEqual(out["onsale"], 2)
+
     def test_empty_shape_has_every_key_the_ui_reads(self):
         out = pool.empty(0.0)
         for key in ("total", "onsale", "valid", "invalid", "drained", "cooling"):

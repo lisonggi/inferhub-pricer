@@ -132,19 +132,30 @@ export default function App() {
    * 按钮，状态条上的「收入 $x/时」和「钱包」用的是**同一次读数**算出来的，不会出现
    * "钱包动了、平均收入不动"。不跑市场、不改价。
    */
-  /** 清除失效账号：删完服务端会立刻重读账号池，这里再刷一次状态就好 */
+  /**
+   * 清除失效账号：**每个有失效账号的平台各清一次**（我是多平台账号，
+   * 以前只清第一个 upstream —— codebuddy-cn 的清了，opencode-go 的没动）。
+   * 删完服务端会立刻重读账号池，这里再刷一次状态就好。
+   */
   const [poolBusy, setPoolBusy] = useState(false)
   const clearInvalid = useCallback(async () => {
-    const slug = snap?.upstreams?.[0]
-    if (!slug) {
-      toast.error("读不到上游标识，先跑一轮")
+    const ups = (status?.accounts?.upstreams ?? []).filter((u) => (u.invalid ?? 0) > 0)
+    const slugs = ups.length
+      ? ups.map((u) => u.slug)
+      : (status?.accounts?.upstreams ?? []).map((u) => u.slug)
+    if (!slugs.length) {
+      toast.error("还没有读到账号池，稍等几秒再点")
       return
     }
     setPoolBusy(true)
     try {
-      const out = await api.accountDeleteInvalid(slug)
-      toast.success(`已清除失效账号 ${out.deleted ?? 0} 个`, {
-        description: "账号池数字已重新统计",
+      let deleted = 0
+      for (const slug of slugs) {
+        const out = await api.accountDeleteInvalid(slug)
+        deleted += out.deleted ?? 0
+      }
+      toast.success(`已清除失效账号 ${deleted} 个`, {
+        description: slugs.length > 1 ? `清理了 ${slugs.length} 个平台` : "账号池数字已重新统计",
       })
       await refreshStatus()
     } catch (e) {
@@ -152,7 +163,7 @@ export default function App() {
     } finally {
       setPoolBusy(false)
     }
-  }, [snap?.upstreams, refreshStatus])
+  }, [status?.accounts?.upstreams, refreshStatus])
 
   const [incomeBusy, setIncomeBusy] = useState(false)
   const refreshIncome = useCallback(async () => {
