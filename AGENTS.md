@@ -12,8 +12,8 @@
 
 | 东西 | 内容 | 丢了会怎样 |
 |---|---|---|
-| **GitHub 仓库**（private） | `git@github.com:lisonggi/inferhub-pricer.git`，`main`，最新 tag 见 `CHANGELOG.md` 顶部 | 代码全丢（本机唯一副本） |
-| **服务器** | `root@<服务器 IP>`（本机 ssh 别名 `srv`），`/opt/inferhub-pricer` | 线上停摆（但容器 `restart=unless-stopped`，服务器自己重启会回来） |
+| **GitHub 仓库**（**public**，2026-11-29 起公开） | `git@github.com:lisonggi/inferhub-pricer.git`，`main`，最新 tag 见 `CHANGELOG.md` 顶部 | 代码全丢（本机唯一副本） |
+| **服务器** | 本机 ssh 别名 `srv`（真实 IP 只写在 `~/.ssh/config`，**不进仓库**），`/opt/inferhub-pricer` | 线上停摆（但容器 `restart=unless-stopped`，服务器自己重启会回来） |
 | **两把钥匙** | ① SSH 私钥 `~/.ssh/id_rsa` ② 平台 API key（在服务器 `/data/config.json`） | 进不去服务器 / 引擎改不了价 |
 
 **线上不需要重装**：配置与状态都在服务器的 `/opt/inferhub-pricer/data`（见 §10）。
@@ -269,7 +269,9 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 - 一次性的探测/调试脚本**用完就删**，不要 `git add`（`.gitignore` 已挡 `_*.py` / `_*.sh` / `_*.txt`）
 - 日志/接口返回里**不要**打印 key、email、cookie
 - 控制台默认只绑 `127.0.0.1`；绑非本机地址时强制 token
-- 这个仓库是 **private**。要转 public 之前先换掉控制台密码、废掉 API key（见 §10.4）
+- 这个仓库 **2026-11-29 起是 public**：所以「服务器 IP / 凭据 / 控制台用户名」一律不写进
+  仓库（`tests/test_secrets.py` 会扫：公网 IPv4、个人邮箱、`sk-…` 形态、私钥头、密码赋值）。
+  凭据都是**可重置**的，写「怎么重置」比写「值是什么」安全（见 §10.4）
 
 ### 2.5 不写死判断
 
@@ -461,7 +463,7 @@ https://ihub.iioooo.cn     ← 公网，HTTP Basic Auth
 
 ```
 Host srv
-    HostName <服务器 IP>
+    HostName <服务器 IP>        # 真实值只在本机这份文件里（仓库是 public，不写进来）
     Port 22
     User root
     IdentityFile ~/.ssh/id_rsa
@@ -470,6 +472,11 @@ Host srv
     ServerAliveCountMax 3
     StrictHostKeyChecking accept-new
 ```
+
+⚠ 仓库现在是 **public**：**服务器 IP / 凭据 / 控制台用户名**都不写进仓库
+（`tests/test_secrets.py` 会扫出公网 IP / 个人邮箱 / 凭据形态）。
+控制台域名是公开入口（本来就靠 DNS 能查到），可以写；要换机时从服务商后台或本机
+`~/.ssh/config` 取地址。
 
 同机还有几个**与本项目无关**的容器（newapi-proxy / wbrc-console / workbuddy2api / nimbus），
 别动它们。
@@ -503,11 +510,11 @@ ssh srv "cp -a /opt/inferhub-pricer/data.bak.<时间戳>/. /opt/inferhub-pricer/
 | 凭据 | 在哪 | 丢了怎么办 |
 |---|---|---|
 | 平台 API key | 服务器 `/opt/inferhub-pricer/data/config.json`（本机 `config.json` 也有一份） | 去 inferhub.dev 后台**重新生成**一把，粘到控制台参数页（`api_key`），保存即生效（会 `verify_key`） |
-| 控制台 Basic Auth | 服务器 `gateway-nginx` 容器内 `/etc/nginx/conf.d/htpasswd`（用户名 `<用户名>`） | **直接重置**（不需要找回旧密码）：`docker exec gateway-nginx htpasswd -b /etc/nginx/conf.d/htpasswd <用户名> '新密码'` 然后 `docker exec gateway-nginx nginx -s reload` |
+| 控制台 Basic Auth | 服务器 `gateway-nginx` 容器内 `/etc/nginx/conf.d/htpasswd`（用户名见你的密码管理器，仓库里不写） | **直接重置**（不需要找回旧密码）：`docker exec gateway-nginx htpasswd -b /etc/nginx/conf.d/htpasswd <用户名> '新密码'` 然后 `docker exec gateway-nginx nginx -s reload` |
 | SSH 私钥 | 本机 `~/.ssh/id_rsa` | 重新 `ssh-keygen`，公钥追加到服务器 `/root/.ssh/authorized_keys`（进不去就用服务商 VNC） |
 
-**为什么这里没有密码明文**：这个仓库虽然在 GitHub 上是 private，但凭据进了 Git 历史
-就等于永久泄露（转 public、加协作者、备份泄露都算）。上面三样**全是可重置的**，
+**为什么这里没有密码明文**：这个仓库**已经 public**，凭据进了 Git 历史就等于永久泄露
+（转 public、加协作者、备份泄露都算）。上面三样**全是可重置的**，
 写清"怎么重置"比写"值是什么"更安全，也不会被重装弄丢。
 
 ### 10.5 `deploy/` 是线上那套文件 + 本机 cmdwrap 的备份
