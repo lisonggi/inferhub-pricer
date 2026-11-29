@@ -65,6 +65,27 @@ class TestRemoveSelf(unittest.TestCase):
         self.assertEqual(removed, 40)
         self.assertEqual(kept, ((2.5, 10),))          # 先扣现价 20，再从旧价 30 里扣 20
 
+    def test_settle_removes_the_duplicate_self_block_at_both_prices(self):
+        """刚改完价时平台把同一批账号同时挂在旧价和现价；两档各有一整份我。
+
+        2026-11-29 线上：80% 档 93 家、84.1% 档 19 家、我 13 个号。只扣一档会留下
+        另一整份自己，主力价就在两档之间来回跳。
+        """
+        book = ((2.4, 19), (2.5, 93))
+        kept, removed = minus_me(book, (2.5, 2.4), 13, settle=True)
+        self.assertEqual(removed, 26)
+        self.assertEqual(kept, ((2.4, 6), (2.5, 80)))
+
+    def test_settle_does_not_touch_a_current_tier_smaller_than_my_pool(self):
+        """现价档只有 29 家、我有 44 个号：说明我的新价还没发布，那档是对手。
+
+        旧价档 44 家才是我上一轮留下的一整份；只扣旧价，现价不能动。
+        """
+        book = ((2.0, 29), (2.4, 44))
+        kept, removed = minus_me(book, (2.0, 2.4), 44, settle=True)
+        self.assertEqual(removed, 44)
+        self.assertEqual(kept, ((2.0, 29),))
+
 
 class TestBuild(unittest.TestCase):
     """平台行 -> ModelFacts。"""

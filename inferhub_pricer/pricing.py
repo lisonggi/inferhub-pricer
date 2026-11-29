@@ -293,8 +293,12 @@ class Pricing:
 
         prev_rec = ctx.store.model(model_key)
         also_mine = ((prev_rec.pct_off, *prev_rec.prev_pcts) if prev_rec is not None else ())
+        mine_age = None
+        if prev_rec is not None and prev_rec.since:
+            mine_age = max(0.0, now - float(prev_rec.since))
         facts = sensing.build(row, card, ctx.market.get(model_key), model_key,
-                              my_live=ctx.my_live, also_mine=also_mine, my_total=ctx.my_total,
+                              my_live=ctx.my_live, also_mine=also_mine,
+                              mine_age=mine_age, my_total=ctx.my_total,
                               sus_pct=float(p.get("suspicious_price_pct_of_official") or 0.0),
                               sales=sales)
         if facts is None:

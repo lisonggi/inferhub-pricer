@@ -122,6 +122,35 @@ class TestNeverMyOwnReference(unittest.TestCase):
         self.assertEqual(f.floor_units, 100 - K)
 
 
+class TestSettleWindowDoesNotFlip(unittest.TestCase):
+    """刚改完价：平台会同时保留旧价 + 现价两份我的整块挂单。
+
+    2026-11-29 线上实测（cbcn/kimi-k2.7）：我在 80% 时主力=84.1%，我在 84.1% 时
+    主力=80%，每 8 秒来回改价。两档的家数其实是同一批账号被平台在旧价和现价各算
+    了一遍：80% 档 93 家（我 13 + 对手 80），84.1% 档 19 家（我 13 + 对手 6）。
+    只扣当前价那一档，另一档就留下 13 个"我"，刚好把它推过"有分量"的线。
+    """
+
+    # 80% / 84.1%，再放一个更远的档位，保证卖家总数不被测试簿缩水
+    BOOK = ((price_of(OFFICIAL, 84.1), 19), (price_of(OFFICIAL, 80.0), 93), (0.11, 600))
+
+    def test_reference_is_stable_on_both_sides_of_the_move(self):
+        for my_pct, old_pct, want_units in (
+            (80.0, 84.1, 80),      # 80 档 93 - 13，84.1 档 19 - 13 = 6（太薄）
+            (84.1, 80.0, 80),
+        ):
+            with self.subTest(my=my_pct):
+                row = {"officialInputPerMtok": str(OFFICIAL), "pctOff": str(my_pct),
+                       "askInputPerMtok": str(price_of(OFFICIAL, my_pct)), "enabled": True}
+                f = sensing.build(
+                    row, {"pricePointsIn": [list(x) for x in self.BOOK]}, {}, "cc/m1",
+                    my_live=13, also_mine=(old_pct,), mine_age=8.0, sales={})
+                self.assertAlmostEqual(pct_of(OFFICIAL, f.ref_price), 80.0, places=1,
+                                       msg=f"my={my_pct} ref={f.ref_price} note={f.market_note}")
+                self.assertEqual(f.ref_units, want_units)
+                self.assertEqual(f.floor_units, 6, "84.1% 档里只剩 6 个对手")
+
+
 class TestPausedSnapshot(unittest.TestCase):
     """停售行 / 停售探测用的市场快照：也必须是"扣掉我"之后的数。
 

@@ -157,11 +157,10 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
     # 界面于是显示"主力 50.2% / 71 家"，其中 53 家是我自己：主力价就是我自己，
     # 每拍都觉得"还能再让"，反复调价。
     prev_prices = tuple(price_of(official, p) for p in also_mine if p is not None)
-    if mine_age is not None and float(mine_age) <= BOOK_SETTLE_SECONDS:
-        mine = (*prev_prices, my_ask)          # 刚改完价：簿还没搬，旧价那一档是我
-    else:
-        mine = (my_ask, *prev_prices)          # 稳定状态：簿里现价那一档才是我
-    rival, removed = market_mod.minus_me(book, mine, my_live, my_total=my_total)
+    settle = mine_age is not None and float(mine_age) <= BOOK_SETTLE_SECONDS
+    mine = (my_ask, *prev_prices)          # 现价在前；settle 时 minus_me 会旧价优先
+    rival, removed = market_mod.minus_me(
+        book, mine, my_live, my_total=my_total, settle=settle)
     # 我的写入还没生效时（额度抽干 / 冷却），簿里某一档其实是我自己 —— 按
     # "最近写过的价 + 家数不超过我的账号总数"认出来并剔掉，否则它会变成主力价。
     rival, stale_mine = market_mod.drop_my_stale(

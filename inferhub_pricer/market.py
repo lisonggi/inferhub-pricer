@@ -98,15 +98,19 @@ def collapse(prices: Iterable[float], official) -> Tiers:
 def minus_me(tiers: Sequence[Tuple[float, int]],
              my_prices: Iterable[Optional[float]],
              live: Optional[int],
-             my_total: Optional[int] = None) -> Tuple[Tiers, int]:
+             my_total: Optional[int] = None,
+             settle: bool = False) -> Tuple[Tiers, int]:
     """把我在撮合簿里占的 `live` 家扣掉。返回 (对手簿, 实际扣掉几家)。
 
     参数
         tiers      撮合簿（含我），升序 ((价位, 家数), ...)
-        my_prices  我的价位：现价 + 最近写过的价（簿刷新滞后时旧价那一档也是我）
+        my_prices  我的价位：现价在前，最近写过的价在后（簿刷新滞后时旧价那一档也是我）
         live       我在架账号数（= /publisher/pool 的 routable）
         my_total   我的账号总数（= /publisher/pool 的 total）。只在 `live <= 0` 时用到：
                    平台"0 个能接单"不等于"我的挂单不在簿里"，那时按账号总数扣
+        settle     刚改完价（≤ BOOK_SETTLE_SECONDS）。平台上会同时保留旧价和现价两份
+                   我的整块挂单；此时旧价优先扣，并给现价那一档补扣一份（仅当该档家数
+                   至少等于我的在架数，说明它确实容得下我的整块挂单）。
 
     最少扣 1 家：`live` 读不到、或者平台此刻报 0（额度抽干 / 冷却）都只说明
     "现在能接单的是 0 个"，**不代表我的挂单不在簿里**。真扣 0 家的话，我那一档
@@ -116,6 +120,12 @@ def minus_me(tiers: Sequence[Tuple[float, int]],
 
     为什么总额度跨价位共用：不管是现价还是旧价，我的账号总数就是 `live`；
     按价位分别扣 `live` 会把对手一起扣掉，市场主力价被推到更贵的地方。
+
+    `settle` 是唯一的例外：实测平台在刚改完价的几秒里会把**同一批**账号同时挂在
+    旧价和现价两档（两档都各有一整份 `live`）。这时只扣一档会留下一整份自己，
+    主力价就在两档之间来回跳（2026-11-29 线上：80% ↔ 84.1%）。所以旧价先扣，
+    现价只在"这一档至少有 `live` 家"时再补扣一份；小于 `live` 的现价档说明我的新价
+    还没发布，那些是对手，不能扣。
     """
     units = [(float(p), int(c)) for p, c in (tiers or ()) if p and int(c or 0) > 0]
     if not units:
@@ -129,27 +139,62 @@ def minus_me(tiers: Sequence[Tuple[float, int]],
         budget = int(live)
     else:
         budget = max(1, int(my_total or 0))
-    removed = 0
+
+    current = None
+    prices: list = []
     for price in my_prices or ():
-        if budget <= 0:
-            break
         if price is None:
             continue
         try:
             target = float(price)
         except (TypeError, ValueError):
             continue
+        if current is None:
+            current = target
+        if any(close_price(target, seen) for seen in prices):
+            continue
+        prices.append(target)
+
+    order = prices
+    if settle and len(prices) > 1:
+        # 旧价优先：平台还没把我的新价挂上去时，旧价那档才是我。
+        order = prices[1:] + prices[:1]
+
+    original_current = next((c for p, c in units if current is not None
+                             and close_price(p, current)), 0)
+    removed = 0
+    left = budget
+    for target in order:
+        if left <= 0:
+            break
         for i, (p, count) in enumerate(units):
             if not close_price(p, target):
                 continue
-            take = min(count, budget)
+            take = min(count, left)
             removed += take
-            budget -= take
+            left -= take
             if count - take > 0:
                 units[i] = (p, count - take)
             else:
                 units.pop(i)
             break
+
+    # 刚改完价时平台会保留旧价 + 现价两份我的整块挂单。上面的共享额度已经被旧价
+    # 吃掉，这里把现价那一档补扣到"只剩对手"（只在该档至少容得下我一整份时）。
+    if settle and current is not None and original_current >= budget:
+        desired = max(0, original_current - budget)
+        for i, (p, count) in enumerate(units):
+            if not close_price(p, current):
+                continue
+            if count > desired:
+                take = count - desired
+                removed += take
+                if count - take > 0:
+                    units[i] = (p, count - take)
+                else:
+                    units.pop(i)
+            break
+
     return tuple(units), removed
 
 
