@@ -2,6 +2,51 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [6.0.0] - 2026-11-29
+
+### 结构标准化：文档归 docs/、开发入口归脚本、路径不再靠人记
+
+这不是功能版本，是**布局版本**（会破坏路径习惯，所以升主版本）。
+起因：仓库公开后要"能被别人看懂"，而当时 README 里的结构图还写着 v4.7 的东西
+（`server.py`、`QUICKSTART.txt`、397 条测试、30 次/分钟），
+`pyproject.toml` 的 sdist 清单 / `release.yml` 的 `cp` 行 / `config.example.json`
+三处各自漂移 —— 这类错误 CI 不会报，只有真发版才炸。
+
+**布局变化（不兼容）：**
+
+| 原来 | 现在 |
+|---|---|
+| `QUICKSTART.txt`（根目录 ASCII art） | `docs/quickstart.md`（发布 zip 里仍会放一份 `QUICKSTART.md`） |
+| `GLOSSARY.md`（根目录） | `docs/glossary.md` |
+| `docs/inferhub-openapi.json` | `docs/reference/inferhub-openapi.json`（第三方原文单独一层） |
+| `server.py`（兼容壳） | **删除**：入口只有 `python -m inferhub_pricer.webapp`（行为完全等价） |
+
+**新增：**
+
+- `docs/README.md` —— 文档索引：哪份文档讲什么、什么时候读、文档怎么放。
+- `CONTRIBUTING.md` —— 开发流程：环境、跑起来、提交前检查、代码约定、发版。
+- `.editorconfig` —— 编码 / 换行 / 缩进（`.bat` 必须是 CRLF，见 `tests/test_bats.py`）。
+- `scripts/check.py` —— **本地一条命令跑完 CI 那三步**（语法 / 单测 / 决策自检），
+  `--web` 加前端构建；失败就停下并打印那一段输出。
+- `tests/test_layout.py`（9 条）—— 结构守卫：sdist 清单里的路径必须存在、`release.yml`
+  里 `cp` 的源必须存在、`config.example.json` 必须逐键等于 `params.SPECS` 的默认值、
+  文档里的相对链接必须打得开、`docs/README.md` 必须收录每份文档。
+
+**修正（都是"漂移"的实际后果）：**
+
+- `config.example.json` 按 `params.SPECS` 重新生成：`max_requests_per_minute` 从过期的
+  `25` 变回 `90`，补上 `realtime_repricing` / `upstream_strategy`，说明里的
+  `GLOSSARY.md` 改成 `docs/glossary.md`。以后由测试钉住，不会再和参数表走散。
+- `pyproject.toml`：sdist 清单去掉 `server.py` / `QUICKSTART.txt`，加上 `scripts/`、
+  `CONTRIBUTING.md`、`SECURITY.md`、`AGENTS.md`；`readme` 改成显式 `content-type`；
+  加 `[project.optional-dependencies] dev` 与 `Documentation` 链接。
+- `release.yml`：「解压即用」zip 现在把 `docs/` 整份带上（README 里的相对链接在包内也能点开），
+  并在根放一份 `QUICKSTART.md`；CI 的 sdist 校验加了 `docs/quickstart.md`、`scripts/check.py`。
+- `ci.yml`：`compileall` 的路径跟着改（`server.py` → `scripts`）。
+- 模块 docstring 里的 `python server.py ...` 示例改成 `python -m inferhub_pricer.webapp ...`。
+
+**测试** 565 → **574** 全绿。升级后不需要改任何配置。
+
 ## [5.14.3] - 2026-11-29
 
 ### 改写全部历史：服务器 IP / 掩码 key 片段 / 控制台用户名都不再存在

@@ -58,7 +58,7 @@ jobs:
           print(f"ok: {whl}  前端文件 {len(ui)} 个")
           PY
 
-      - name: 打「解压即用」压缩包（源码 + 前端产物 + 启动脚本）
+      - name: 打「解压即用」压缩包（源码 + 前端产物 + 启动脚本 + 文档）
         run: |
           set -euo pipefail
           VERSION="$(python -c "from inferhub_pricer.__about__ import __version__ as v; print(v)")"
@@ -68,8 +68,11 @@ jobs:
           cp -r inferhub_pricer "$OUT/"
           rm -rf "$OUT/inferhub_pricer/__pycache__" "$OUT/inferhub_pricer/web_dist"
           cp -r web/dist "$OUT/web/dist"
-          cp config.example.json README.md LICENSE QUICKSTART.txt \
-             run.bat run-web.bat run-web-demo.bat "$OUT/"
+          # 文档整份带上（README 里的相对链接在包内也能点开）
+          cp -r docs "$OUT/"
+          cp config.example.json README.md LICENSE run.bat run-web.bat run-web-demo.bat "$OUT/"
+          # 上手指南放一份在包根目录，解压后一眼能看到（内容唯一来源仍是 docs/quickstart.md）
+          cp docs/quickstart.md "$OUT/QUICKSTART.md"
           cd out && zip -qr "$NAME.zip" "$NAME"
           echo "--- 压缩包内容 ---"
           unzip -l "$NAME.zip"
@@ -78,6 +81,8 @@ jobs:
           cd "/tmp/smoke/$NAME"
           python -m inferhub_pricer.webapp --help
           test -f web/dist/index.html && test -d inferhub_pricer && echo "布局 OK"
+          test -f QUICKSTART.md && test -f docs/quickstart.md && test -f config.example.json \
+            && echo "文档 OK"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -97,7 +102,7 @@ jobs:
 
             | 文件 | 用途 |
             |---|---|
-            | `inferhub-pricer-<版本>.zip` | **Windows 用户选这个**：解压 -> 双击 `run-web-demo.bat` 先看界面 -> 填好 `config.json` 里的 api_key -> 双击 `run-web.bat` |
+            | `inferhub-pricer-<版本>.zip` | **Windows 用户选这个**：解压 → 先看 `QUICKSTART.md` → 双击 `run-web-demo.bat` 熟悉界面 → 填好 `config.json` 里的 api_key → 双击 `run-web.bat`（包内 `docs/` 是完整文档） |
             | `inferhub_pricer-<版本>-py3-none-any.whl` | `pip install` 安装（已内置前端，装完 `inferhub-pricer-web` 直接有界面） |
             | `inferhub_pricer-<版本>.tar.gz` | sdist（源码构建用） |
             | `ghcr.io/lisonggi/inferhub-pricer` | Docker 镜像 |

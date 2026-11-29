@@ -17,4 +17,9 @@ state.json
 demo.log.jsonl
 docs
 tests
+scripts
+deploy
+data
+out
+*.tgz
 *.bak

@@ -24,7 +24,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: 语法检查
-        run: python -m compileall -q inferhub_pricer tests server.py
+        run: python -m compileall -q inferhub_pricer tests scripts
       - name: 单元测试
         run: python -m unittest discover -s tests -t . -v
       - name: 决策自检（离线）
@@ -91,7 +91,8 @@ jobs:
 
           sdist = glob.glob("dist/*.tar.gz")[0]
           members = tarfile.open(sdist).getnames()
-          for need in ("hatch_build.py", "pyproject.toml", "inferhub_pricer/webapp.py"):
+          for need in ("hatch_build.py", "pyproject.toml", "inferhub_pricer/webapp.py",
+                       "docs/quickstart.md", "docs/core-logic.md", "scripts/check.py"):
               assert any(m.endswith(need) for m in members), f"sdist 缺 {need}"
           print(f"sdist ok: {sdist}")
           PY

@@ -5,10 +5,10 @@
 纯标准库 HTTP 服务（http.server），复用 ih 包的采集 / 决策 / 下发逻辑，
 给 web/ 下的 React 前端提供 JSON API + SSE 实时日志。
 
-    python server.py                     # http://127.0.0.1:8787
-    python server.py --port 9000 --open
-    python server.py --demo              # 假市场数据（不碰真实账号）
-    python server.py --host 0.0.0.0      # 自动生成访问 token（打印带 ?token= 的 URL）
+    python -m inferhub_pricer.webapp           # http://127.0.0.1:8787
+    python -m inferhub_pricer.webapp --port 9000 --open
+    python -m inferhub_pricer.webapp --demo    # 假市场数据（不碰真实账号）
+    python -m inferhub_pricer.webapp --host 0.0.0.0   # 自动生成访问 token（打印带 ?token= 的 URL）
 
 设计要点
   · 跑一轮是**异步任务**（一轮可能 10~40 秒），前端轮询 /api/job，不会请求超时

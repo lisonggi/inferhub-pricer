@@ -22,6 +22,12 @@
 Dockerfile text eol=lf
 Dockerfile.* text eol=lf
 
+# 根目录的编辑器 / git 配置文件也统一 LF（否则 Windows 上签出成 CRLF，跟文件里写的约定相反）
+.editorconfig text eol=lf
+.gitattributes text eol=lf
+.gitignore text eol=lf
+.dockerignore text eol=lf
+
 *.png binary
 *.ico binary
 *.zip binary

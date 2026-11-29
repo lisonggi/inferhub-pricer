@@ -1,0 +1,35 @@
+# 编辑器统一风格（VS Code / JetBrains / Vim 都认这个）
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.py]
+indent_size = 4
+max_line_length = 110
+
+[tests/*.py]
+indent_size = 4
+
+[*.{ts,tsx,js,jsx,json,css,html,yml,yaml,md}]
+indent_size = 2
+
+[*.{bat,cmd,ps1}]
+# Windows 启动脚本必须是 CRLF，且纯 ASCII（见 tests/test_bats.py）
+end_of_line = crlf
+indent_size = 2
+
+[*.sh]
+indent_size = 2
+
+[*.md]
+# Markdown 里行尾空格有意义（硬换行）时才保留，一般不需要
+trim_trailing_whitespace = false
+
+[Dockerfile*]
+indent_size = 4

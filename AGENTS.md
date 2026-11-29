@@ -34,8 +34,7 @@ ssh srv         # 进不去就看下面的"进不去服务器"兜底
 # 4) 克隆 + 构建 + 自检
 git clone git@github.com:lisonggi/inferhub-pricer.git
 cd inferhub-pricer/web; npm ci; npm run build; cd ..
-python -m unittest discover -s tests -t .     # 必须全绿（397 条）
-python -m inferhub_pricer.cli --selftest      # 必须"全部通过"
+python scripts/check.py --web                 # 语法 + 单测（574 条）+ 决策自检 + 前端构建
 ```
 
 **本机还要重建的东西（脚本已经备份在 `deploy/local/`，见那里的 README）**：
@@ -285,6 +284,9 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 | 文件 | 职责 | 注意 |
 |---|---|---|
 | `docs/core-logic.md` | **决策链 + 状态机的唯一权威**：六道门、市场算法（扣自己/剔恶意）、状态表、矩阵、不变量、踩过的坑 | 改决策顺序/状态语义先改这里，再改代码 |
+| `docs/README.md` | 文档索引（`quickstart.md` / `glossary.md` / `adr/` / `reference/` 各是什么、什么时候读） | 新增文档要在这里登记（`tests/test_layout.py` 会对账） |
+| `docs/glossary.md` | **业务词的唯一权威**：一个词一个意思，淘汰的说法不许回到界面 | 改界面文案前先看；`tests/test_terms.py` 钉着词条 |
+| `scripts/check.py` | **本地一条命令跑完检查**（= CI 那三步：语法 / 单测 / 决策自检；`--web` 加前端构建） | 提交前必须跑通；它就是 CI 的本地镜像 |
 | `inferhub_pricer/params.py` | **参数单一真源** `SPECS`、`prune()`、`fill_defaults()`、`schema()`、`validate_patch()` | 加/删参数只在这里改；前端参数面板由 `/api/schema` 驱动 |
 | `inferhub_pricer/control.py` | **决策链** `decide()`（六道门，含不领跌）、`Reason`（原因码＝状态词）、卖法五档 + `anchor_pct()` | **不许有 IO**；加分支必须排在正确的门上；价格意图只能来自档位 |
 | `inferhub_pricer/engine.py` | **整轮门面**：刷新 / 试算 / 手动跑一轮（`feed.collect` → `pricing` → `writer` → 回读） | 只是编排；决策在 `pricing.py`，写在 `writer.py`，读在 `feed.py` |
@@ -311,7 +313,7 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 | `inferhub_pricer/log.py` | 结构化日志 + 轮转 + SSE sink | 接收器抛异常不能影响调价 |
 | `web/src/**` | 前端「出价台」（Vite + React + 少量 shadcn 原语） | 折扣为主、价格为辅；**颜色/字号/间距只用 `index.css` 里的 token**；数字用 `AnimatedNumber` 平滑滚动（钱包 / 收入）；**涨跌色 = 涨红跌绿**（`.text-rise`/`.text-fall`，只给收入；`.text-up`/`.text-down` 是「好/坏」语义，别混用；收益不染涨跌色）；`types.ts` 的 `Row` 由 `tests/test_rowview.py` 与字段表逐键对账；不许出现原因码字面量（`tests/test_reason_kind.py` 会扫） |
 | `deploy/**` | **服务器上那套部署文件的备份**（`Dockerfile.deploy` / `_deploy.sh` / `docker-compose.yml` / 网关 nginx conf），以及本机 `cmdwrap.ps1`（`deploy/local/`） | 只读备份，线上/本机那份才是权威；见 §10.5 |
-| `tests/**` | 单元 + 契约测试（`FakeHub` / `SimPlatform`） | 新增行为必须带测试 |
+| `tests/**` | 单元 + 契约测试（`FakeHub` / `SimPlatform`） | 新增行为必须带测试；`test_layout.py` 会校验 sdist 清单 / release `cp` 行 / 示例配置 / 文档链接 |
 
 ---
 
@@ -319,8 +321,8 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 
 ```powershell
 # 1) 改完先自检（缺一不可）
-python -m unittest discover -s tests -t .        # 必须全绿
-python -m inferhub_pricer.cli --selftest         # 必须"全部通过"
+python scripts/check.py                          # = 语法检查 + 全部单测 + 决策自检（CI 那三步）
+python scripts/check.py --web                    # 动了 web/ 时再加前端构建（会检查 web/dist/index.html）
 
 # 2) 动了前端就重新构建（部署时容器里也会 build，但本地要能跑）
 cd web; npm run build; cd ..
@@ -419,8 +421,8 @@ git push origin main; git push origin v4.6.1
 
 ## 9. 术语
 
-术语的唯一权威是根目录 **`GLOSSARY.md`**（业务词）。下表只是历史遗留的快速索引，
-冲突时以 `GLOSSARY.md` 为准，并顺手把这里对齐。
+术语的唯一权威是 **`docs/glossary.md`**（业务词）。下表只是历史遗留的快速索引，
+冲突时以 `docs/glossary.md` 为准，并顺手把这里对齐。
 
 | 词 | 含义 |
 |---|---|

@@ -2,7 +2,7 @@
 
 > 这份文档回答一个问题：**为什么这一行这一刻是这个价 / 这个状态**。
 > 代码顺序与这里不一致时，以这里为准，并改代码（`tests/test_state_machine.py`、
-> `tests/test_control.py`、`tests/test_book.py` 会当场失败）。术语见 `GLOSSARY.md`。
+> `tests/test_control.py`、`tests/test_book.py` 会当场失败）。术语见 [`glossary.md`](glossary.md)。
 
 **一句话**：价格只有一个来源 —— 用户选的档位（卖法）算出的锚点；
 其余全部是护栏（最高折扣 / 绝对底价 / 防砸价 / 不领跌 / 熔断 / 冷却 / 数据新鲜度）。

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "inferhub-pricer"
 description = "InferHub 自动比价调价机器人：折扣（pctOff）优先、利润最大化。Python 引擎 + React 控制台。"
-readme = "README.md"
+readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "lisonggi" }]
@@ -27,11 +27,15 @@ classifiers = [
 ]
 dependencies = []
 
+[project.optional-dependencies]
+dev = ["build>=1.2", "twine>=5", "ruff>=0.6"]
+
 [project.urls]
 Homepage = "https://github.com/lisonggi/inferhub-pricer"
 Repository = "https://github.com/lisonggi/inferhub-pricer"
 Issues = "https://github.com/lisonggi/inferhub-pricer/issues"
 Changelog = "https://github.com/lisonggi/inferhub-pricer/blob/main/CHANGELOG.md"
+Documentation = "https://github.com/lisonggi/inferhub-pricer/blob/main/docs/README.md"
 
 [project.scripts]
 inferhub-pricer = "inferhub_pricer.cli:main"
@@ -51,6 +55,7 @@ path = "hatch_build.py"
 include = [
   "/inferhub_pricer",
   "/tests",
+  "/scripts",
   "/docs",
   "/web/src",
   "/web/index.html",
@@ -62,12 +67,13 @@ include = [
   "/web/vite.config.ts",
   "/config.example.json",
   "/hatch_build.py",
-  "/server.py",
   "/run.bat",
   "/run-web.bat",
   "/run-web-demo.bat",
-  "/QUICKSTART.txt",
   "/README.md",
+  "/CONTRIBUTING.md",
+  "/SECURITY.md",
+  "/AGENTS.md",
   "/CHANGELOG.md",
   "/LICENSE",
 ]

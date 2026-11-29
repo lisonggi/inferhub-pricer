@@ -5,7 +5,7 @@
 参照价 / 自动轮询 / 演练下发 / 确认改价 …… 一堆同义词，分不清哪个是哪个。
 
 这里钉死一件事：**淘汰的说法一旦回到界面、日志、字段说明里，测试当场失败。**
-想改词，先改 GLOSSARY.md，再改这张表，别偷偷加同义词。
+想改词，先改 docs/glossary.md，再改这张表，别偷偷加同义词。
 """
 from __future__ import annotations
 
@@ -98,7 +98,7 @@ class TestVocabulary(unittest.TestCase):
 
     def test_glossary_is_the_single_source_of_truth(self):
         """词汇表里每个正词都得有词条，淘汰的词不许再作为词条出现。"""
-        glossary = (ROOT / "GLOSSARY.md").read_text(encoding="utf-8")
+        glossary = (ROOT / "docs" / "glossary.md").read_text(encoding="utf-8")
         for term in ("折扣（pctOff）", "我的挂单价 / 我的出价", "最高折扣", "封顶", "绝对底价",
                      "撮合簿", "市场最低价", "市场主力价", "剔除自己（扣掉我自己）",
                      "在架账号数", "对手家数", "账号池", "在售", "耗尽",
@@ -109,13 +109,13 @@ class TestVocabulary(unittest.TestCase):
                      "手动锁", "状态",
                      "熔断", "防砸价", "停售", "停售记录", "恢复竞价", "停售中",
                      "累计收入", "本机记录收入", "异常挂单"):
-            self.assertIn(f"**{term}**", glossary, f"GLOSSARY.md 缺词条：{term}")
+            self.assertIn(f"**{term}**", glossary, f"docs/glossary.md 缺词条：{term}")
         for old in BANNED:
-            self.assertNotIn(f"**{old}**", glossary, f"GLOSSARY.md 还留着淘汰的词条：{old}")
+            self.assertNotIn(f"**{old}**", glossary, f"docs/glossary.md 还留着淘汰的词条：{old}")
 
     def test_glossary_definitions_match_the_code(self):
         """最容易搞混的几个词，解释里必须写清"是什么"，不能只是个名字。"""
-        glossary = (ROOT / "GLOSSARY.md").read_text(encoding="utf-8")
+        glossary = (ROOT / "docs" / "glossary.md").read_text(encoding="utf-8")
 
         block = glossary.split("**刷新**", 1)[1].split("\n\n", 1)[0]
         self.assertIn("不写任何价格", block)

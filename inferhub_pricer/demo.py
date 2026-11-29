@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """演示数据（不需要真 API key 就能看界面 / 跑通整条链路）。
 
-    python server.py --demo
+    python -m inferhub_pricer.webapp --demo
 
 它实现和 ih.Hub 一样的接口（market / catalog / pool / upstream_asks / set_ask / me），
 所以引擎完全不知道自己在跟假平台说话。改价会写进内存，下一轮读回来 —— 能真实看到收敛过程。

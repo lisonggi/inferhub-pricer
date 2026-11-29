@@ -2,7 +2,7 @@
 
 - 状态：已采纳（v5.0.0）
 - 日期：2026-11-22
-- 相关：`docs/core-logic.md` §2、`GLOSSARY.md`「剔除自己」，`tests/test_book.py`
+- 相关：`docs/core-logic.md` §2、`docs/glossary.md`「剔除自己」，`tests/test_book.py`
 
 ## 背景
 
