@@ -51,18 +51,19 @@ class Bounds:
                     abs(self.hi - self.abs_floor_pct) < 1e-9 else "")
             return (f"折扣 {fmt(pct, 1)}% 比允许的最便宜位置 {fmt(self.hi, 1)}% 还便宜"
                     f"{tail}：这是你的最高折扣，不能再让")
-        return (f"折扣 {fmt(pct, 1)}% 比平台允许的最贵位置 {fmt(self.lo, 1)}% 还贵："
-                f"平台不接受更贵的挂单")
+        return (f"折扣 {fmt(pct, 1)}% 比允许的最贵位置 {fmt(self.lo, 1)}% 还贵："
+                f"超过了最低折扣（或平台的限制），不能再贵")
 
 
 def bounds(official, max_pct_off=None, max_ask_price=None,
-           min_price_pct_of_official=None) -> Bounds:
+           min_price_pct_of_official=None, min_pct_off=None) -> Bounds:
     """算出一个模型此刻的可行区间。
 
     official                    官方价（缺了就只剩平台区间）
     max_pct_off                 最高折扣（护城河：全局值或单模型覆盖后的结果）
     max_ask_price               平台允许的最贵挂单价（决定了 lo）
     min_price_pct_of_official   绝对底价（占官方价的百分比，决定最高折扣的天花板）
+    min_pct_off                 最低折扣（用户自己设的"最贵那一端"，决定 lo）
     """
     try:
         price = float(official or 0.0)
@@ -96,5 +97,10 @@ def bounds(official, max_pct_off=None, max_ask_price=None,
             pct = None
         if pct is not None:
             lo = max(lo, float(pct))          # 平台允许的最贵价
+    if min_pct_off is not None:
+        try:
+            lo = max(lo, float(min_pct_off))  # 用户设的最低折扣（最贵那一端）
+        except (TypeError, ValueError):
+            pass
 
     return Bounds(lo=min(lo, hi), hi=hi, abs_floor_pct=abs_floor_pct)

@@ -10,7 +10,7 @@
     3  没对手       对手簿里一个别的卖家都没有                -> 不动
     4  防砸价       整本簿低于砸价线（或主力价离谱）          -> 不跟
     5  手动锁       用户刚手动定了价                          -> 不动（锁定期内不覆盖）
-    6  档位锚点     把挂价对齐到「市场主力价 ± 档位偏移」     -> 改价 or 已对齐不动
+    6  档位锚点     把挂价对齐到「市场真实价位里的那一档」     -> 改价 or 已对齐不动
 
 ## 为什么是这个顺序
 
@@ -21,6 +21,18 @@
 
 卖法五档（惜售 / 稳价 / 抢单 / 压价 / 清仓）是唯一的定价意图。系统的职责是
 "把挂价对齐到这个档位该在的那一格"，不再自己发明"该不该让价"。
+
+## 档位落在市场真实存在的价位上（6.3.0）
+
+锚点不再硬造 `主力 ± 0.1/0.3pp` 的孤立价，而是**就近取一个真实档位**
+（`anchor_pct(..., ladder)`，ladder = 对手簿里剔掉僵尸单之后的真实价位，
+并已按用户的「折扣范围」过滤）：
+
+    稳价 = 主力价那一档         惜售 = 比主力贵的第一个真实档
+    抢单 = 比主力便宜的第一个    压价 = 比主力便宜的第二个
+    清仓 = 范围里最便宜的那一档 + 一格
+
+书里没有可贴的邻居档（单档市场）时，才退回原来的 ±0.1/0.3pp 兜底。
 
 ## 锚点只能来自别人的价位
 
@@ -54,7 +66,7 @@ import math
 import time
 from dataclasses import dataclass, replace
 from enum import Enum
-from typing import List, Optional
+from typing import List, Optional, Sequence
 
 from . import bounds as bounds_mod
 from .bounds import Bounds
@@ -266,7 +278,9 @@ STRATEGY_LABEL = {
     "push": "压价",
     "clear": "清仓",
 }
-# 相对市场主力价的 pp 偏移：正数 = 比主力便宜，负数 = 比主力贵
+# 相对市场主力价的 pp 偏移：正数 = 比主力便宜，负数 = 比主力贵。
+# ⚠ 这是**兜底**：正常情况下档位落在"簿里真实存在的价位"上（见 anchor_pct 的 ladder）。
+# 只有书里没有可落的邻居档（单档市场 / 邻居都在折扣范围外）时才退回这几个小偏移。
 # ⚠ 正偏移（抢单/压价/清仓）只在"市场最低价已经比我便宜"时才落地 —— 否则会被
 # `hold_leading`（不领跌）挡下。档位决定"跟到多深"，不决定"要不要带头降"。
 STRATEGY_OFFSET_PP = {
@@ -285,18 +299,45 @@ def strategy_of(p: dict) -> str:
     return v if v in STRATEGIES else DEFAULT_STRATEGY
 
 
-def anchor_pct(mode: str, ref_pct: Optional[float], floor_pct: Optional[float]) -> Optional[float]:
+def anchor_pct(mode: str, ref_pct: Optional[float], floor_pct: Optional[float],
+               ladder: Sequence[float] = ()) -> Optional[float]:
     """这个档位的落点（折扣 %）。
 
-    · 清仓：压过全场最低合法价一格（floor + 0.1）—— "永远比排名第一的卖家便宜"
-    · 其余：市场主力价 + 该档的偏移
+    `ladder` = 市场里**真实存在**的价位（折扣 %，升序 = 从贵到便宜，已按折扣范围过滤）。
+    档位就落在这些价位上，"就近取一个挡位"：
+
+        稳价  主力价那一档
+        惜售  比主力贵一点的第一个真实档（没有就退回 主力 − 0.3）
+        抢单  比主力便宜的第一个真实档（没有就退回 主力 + 0.1）
+        压价  比主力便宜的第二个真实档（不够就第一个 / 主力 + 0.3）
+        清仓  折扣范围里最便宜的那一档（没有就退回 全场最低 + 0.1）
+
+    为什么不再只用固定偏移（2026-12-01 用户要求）：市场和市场之间的档距差很多，
+    固定 ±0.1/0.3pp 会让我们孤零零站在两个真实档中间，既不跟别人同档、也不见得便宜。
+    现在优先贴着真实档位站；没有真实档位可贴时才用偏移兜底。
     """
-    if ref_pct is None and floor_pct is None:
-        return None
-    if mode == "clear":
-        base = floor_pct if floor_pct is not None else ref_pct
-        return round(float(base) + 0.1, 1)
     ref = ref_pct if ref_pct is not None else floor_pct
+    if ref is None:
+        return None
+    steps = sorted({round(float(p), 1) for p in (ladder or ()) if p is not None})
+    cheaper = [p for p in steps if p > ref + 1e-9]      # 折扣更大 = 价格更便宜
+    dearer = [p for p in steps if p < ref - 1e-9]       # 折扣更小 = 价格更贵
+    if mode == "clear":
+        if steps:
+            return round(steps[-1] + 0.1, 1)            # 压过范围里最便宜的真实档一格
+        base = floor_pct if floor_pct is not None else ref
+        return round(float(base) + 0.1, 1)
+    if mode == "shy":
+        if dearer:
+            return round(dearer[-1], 1)                 # 离主力最近的那个更贵的档
+    elif mode == "fast":
+        if cheaper:
+            return round(cheaper[0], 1)
+    elif mode == "push":
+        if len(cheaper) >= 2:
+            return round(cheaper[1], 1)
+        if cheaper:
+            return round(cheaper[0], 1)
     return round(float(ref) + STRATEGY_OFFSET_PP.get(mode, 0.0), 1)
 
 
@@ -394,7 +435,7 @@ def decide(facts, est, p: dict) -> Decision:
 
     # 锚点一次算好并挂到 base 上：后面任何一条早退分支（手动锁）界面上都能看到
     # "这个档位本来该落在哪一格"。
-    anchor = anchor_pct(mode, ref_pct, floor_pct)
+    anchor = anchor_pct(mode, ref_pct, floor_pct, _ladder(facts, bounds))
     base = replace(base, anchor_pct_off=anchor)
 
     # ---- 5) 手动锁：你亲手定的价，锁定期内不覆盖 -------------------------
@@ -504,7 +545,25 @@ def _bounds(facts, p: dict) -> Bounds:
     return bounds_mod.bounds(facts.official,
                              max_pct_off=p.get("max_pct_off"),
                              max_ask_price=facts.max_ask_price,
-                             min_price_pct_of_official=p.get("min_price_pct_of_official"))
+                             min_price_pct_of_official=p.get("min_price_pct_of_official"),
+                             min_pct_off=p.get("min_pct_off"))
+
+
+def _ladder(facts, bounds: Bounds) -> tuple:
+    """对手簿里**真实存在**的价位（折扣 %），只保留在折扣范围内的那些。
+
+    档位"就近取一个挡位"就落在这上面（`anchor_pct`）。用的是 `clean_book`
+    （已经剔掉恶意竞价/僵尸挂单），否则档位会落到一条没人真在卖的僵尸价上。
+    """
+    out = []
+    for price, count in facts.clean_book or ():
+        if not price or not count:
+            continue
+        pct = pct_of(facts.official, price)
+        if pct is None or not bounds.fits(pct):
+            continue
+        out.append(round(float(pct), 1))
+    return tuple(sorted(set(out)))
 
 
 def _emit(base: Decision, target_pct: float, bounds: Bounds,

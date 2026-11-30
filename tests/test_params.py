@@ -19,7 +19,7 @@ class TestSpecs(unittest.TestCase):
         """策略是固定的三条规则，参数表里不许再出现"策略旋钮"。"""
         forbidden = {"rival_over_pct", "undercut_pct", "tie_band_pct", "deadband_pct",
                      "max_step_pp", "no_competitor_pct_off", "low_quota_pct",
-                     "dump_outlier_ratio", "min_pct_off", "price_basis", "manage_unlisted",
+                     "dump_outlier_ratio", "price_basis", "manage_unlisted",
                      "skip_when_no_capacity"}
         self.assertFalse(forbidden & set(BY_KEY), forbidden & set(BY_KEY))
 
@@ -33,15 +33,22 @@ class TestSpecs(unittest.TestCase):
         self.assertEqual(spec.default, "steady")
 
     def test_core_is_small(self):
-        """核心参数只该跟"钱"有关：演练/自动跑/卖法/最高折扣/底价/砸价线 = 7 个，不许再加。"""
-        self.assertLessEqual(len(CORE_KEYS), 7)
-        for key in ("dry_run", "auto_run", "strategy", "max_pct_off",
+        """核心参数只该跟"钱"有关：演练/自动跑/卖法/折扣范围（两端）/底价/砸价线 = 8 个，不许再加。"""
+        self.assertLessEqual(len(CORE_KEYS), 8)
+        for key in ("dry_run", "auto_run", "strategy", "max_pct_off", "min_pct_off",
                     "min_price_pct_of_official",
                     "suspicious_price_pct_of_official"):
             self.assertIn(key, CORE_KEYS)
 
     def test_total_count_stays_small(self):
-        self.assertLessEqual(len(SPECS), 24)
+        self.assertLessEqual(len(SPECS), 25)
+
+    def test_the_discount_range_has_both_ends(self):
+        """折扣范围 = 最低折扣 + 最高折扣（用户可设），且不能设反。"""
+        self.assertLess(float(BY_KEY["min_pct_off"].default),
+                        float(BY_KEY["max_pct_off"].default))
+        bad = validate_patch({"min_pct_off": 90.0, "max_pct_off": 80.0}, {"max_pct_off": 98.0})
+        self.assertTrue(any("最低折扣" in e for e in bad.errors), bad.errors)
 
     def test_per_model_max_exists(self):
         self.assertIn("model_max_pct_off", BY_KEY)

@@ -34,7 +34,7 @@ ssh srv         # 进不去就看下面的"进不去服务器"兜底
 # 4) 克隆 + 构建 + 自检
 git clone git@github.com:lisonggi/inferhub-pricer.git
 cd inferhub-pricer/web; npm ci; npm run build; cd ..
-python scripts/check.py --web                 # 语法 + 单测（596 条）+ 决策自检 + 前端构建
+python scripts/check.py --web                 # 语法 + 单测（605 条）+ 决策自检 + 前端构建
 ```
 
 **本机还要重建的东西（脚本已经备份在 `deploy/local/`，见那里的 README）**：
@@ -164,7 +164,21 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 > 与"该挂多少钱"无关；额度回来时价格已经是对的。
 
 卖法五档（惜售 / 稳价 / 抢单 / 压价 / 清仓）是**唯一的定价意图来源**；
-其余全是护栏（最高折扣 / 绝对底价 / 防砸价 / 不领跌 / 熔断 / 冷却 / 数据新鲜度）。
+其余全是护栏（折扣范围 `min_pct_off`~`max_pct_off` / 绝对底价 / 防砸价 / 不领跌 /
+熔断 / 冷却 / 数据新鲜度）。
+
+**档位落在市场真实存在的价位上**（6.3.0 起，用户要求"就近取一个挡位"）：
+
+```
+稳价 = 主力价那一档                惜售 = 比主力贵的第一个真实档
+抢单 = 比主力便宜的第一个真实档     压价 = 比主力便宜的第二个真实档
+清仓 = 折扣范围里最便宜的真实档 + 一格
+```
+
+档距由市场决定（线上同一天：cbcn 相邻档 0.2~1pp，ocg 能差 15pp），所以**一旦换档位，
+落点可能一次跳好几 pp** —— 这是刻意的，别再退回"固定 ±0.1/0.3pp"。
+书里没有可贴的邻居档（单档市场）时，才退回原来的小偏移兜底（`STRATEGY_OFFSET_PP`）。
+僵尸档不算真实档：`_ladder` 用的是 `facts.clean_book`（`market.legit` 剔完之后的那份）。
 
 **只有这一个价格来源。** v4.6.1 之前的"试价 → 回撤 / 恢复到合理价 / 同步市场价"
 （`trial` / `rollback` / `recover_to` / `revert_to` / `sellable_pct` / `ban_until`
@@ -235,8 +249,8 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 
 - 单模型最高出价 `model_max_pct_off`（`{"cbcn/glm-5.3": 99.9}`，支持通配符）不能删：
   有的模型本来就该打到 99.9，全局一刀切会把它卡死卖不出去
-- 只有三个参数管"钱"：`max_pct_off`（含单模型覆盖）、`min_price_pct_of_official`、
-  `suspicious_price_pct_of_official`
+- 只有四个参数管"钱"：`max_pct_off`（含单模型覆盖）、`min_pct_off`（折扣范围的贵那一端）、
+  `min_price_pct_of_official`、`suspicious_price_pct_of_official`
 - 所有算法常数（EWMA 折扣、Page-Hinkley 阈值、不领跌半格容差、让价预算、熔断阈值）
   都是**内部常数**，不暴露给用户；用户只需要填 key + 选演练/实盘 + 选卖法
 
@@ -325,7 +339,7 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 | `docs/glossary.md` | **业务词的唯一权威**：一个词一个意思，淘汰的说法不许回到界面 | 改界面文案前先看；`tests/test_terms.py` 钉着词条 |
 | `scripts/check.py` | **本地一条命令跑完检查**（= CI 那三步：语法 / 单测 / 决策自检；`--web` 加前端构建） | 提交前必须跑通；它就是 CI 的本地镜像 |
 | `inferhub_pricer/params.py` | **参数单一真源** `SPECS`、`prune()`、`fill_defaults()`、`schema()`、`validate_patch()` | 加/删参数只在这里改；前端参数面板由 `/api/schema` 驱动 |
-| `inferhub_pricer/control.py` | **决策链** `decide()`（六道门，含不领跌）、`Reason`（原因码＝状态词）、卖法五档 + `anchor_pct()` | **不许有 IO**；加分支必须排在正确的门上；价格意图只能来自档位 |
+| `inferhub_pricer/control.py` | **决策链** `decide()`（六道门，含不领跌）、`Reason`（原因码＝状态词）、卖法五档 + `anchor_pct()`（落在市场真实价位上） | **不许有 IO**；加分支必须排在正确的门上；价格意图只能来自档位 |
 | `inferhub_pricer/engine.py` | **整轮门面**：刷新 / 试算 / 手动跑一轮（`feed.collect` → `pricing` → `writer` → 回读） | 只是编排；决策在 `pricing.py`，写在 `writer.py`，读在 `feed.py` |
 | `inferhub_pricer/analysis.py` | **分析面板口径**：`/publisher/analytics` + 撮合簿行 + 账号池 → 一张表 + 七种结论 | 纯投影（零 IO / 零状态）；「为什么没成交」的判定只在这里，前端不许再算一遍 |
 | `inferhub_pricer/timeline.py` | **时间线的唯一来源**：增量读决策日志（当前 + `.1`），按模型存点 → 成交 / 价 / 对手历史 | 只读日志；不补零不插值；轮转时整份重读；读写都过同一把锁 |
@@ -596,7 +610,8 @@ dry_run = false                 # 实盘
 auto_run = true                 # 自动跑
 realtime_repricing = true       # 实时定价（每 3~4 秒一拍），这是线上真正在跑的形态
 interval_seconds = 60           # 整轮模式的节奏（用户设，最低 60 秒）；数据刷新不受它影响
-max_pct_off = 99.0              # 最高折扣
+max_pct_off = 99.0              # 最高折扣（折扣范围：最便宜那一端）
+min_pct_off = 50.0              # 最低折扣（折扣范围：最贵那一端；50 = 平台下限）
 min_price_pct_of_official = 0.1 # 绝对底价（官方价的 0.1%）
 suspicious_price_pct_of_official = 0.05   # 恶意砸价线（很低 = 只挡真正的僵尸挂单）
 model_max_pct_off = {}          # 没有单模型覆盖

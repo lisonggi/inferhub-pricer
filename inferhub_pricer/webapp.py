@@ -1156,6 +1156,7 @@ class Console:
         # 护栏只有一份定义（bounds 模块）：决策路径与手动改价路径用的是同一个区间
         lim = bounds_mod.bounds(row.get("official"),
                                 max_pct_off=p.get("max_pct_off"),
+                                min_pct_off=p.get("min_pct_off"),
                                 min_price_pct_of_official=p.get("min_price_pct_of_official"))
         if not lim.fits(pct):
             if not forced:

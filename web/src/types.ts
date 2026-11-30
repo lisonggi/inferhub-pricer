@@ -298,6 +298,7 @@ export interface Config {
   only_models: string[]
   exclude_models: string[]
   max_pct_off: number
+  min_pct_off: number
   min_price_pct_of_official: number
   suspicious_price_pct_of_official: number
   max_requests_per_minute: number

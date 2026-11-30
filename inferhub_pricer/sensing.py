@@ -109,6 +109,7 @@ class ModelFacts:
     # 原始簿（含我，只用于展示/排错）
     book_raw: Tuple[Tuple[float, int], ...] = ()
     rival_book: Tuple[Tuple[float, int], ...] = ()
+    clean_book: Tuple[Tuple[float, int], ...] = ()   # 剔掉恶意竞价之后真正算数的档
 
     @property
     def rival_floor_pct(self) -> Optional[float]:
@@ -233,4 +234,5 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
         last_sale_ago=last_ago,
         book_raw=tuple(book),
         rival_book=tuple(rival),
+        clean_book=tuple(view.tiers),
     )

@@ -79,14 +79,19 @@ SPECS: Tuple[Spec, ...] = (
          "⚠ 不领跌：市场最低价就在我这个价上时，任何档位都不会再往下让"
          "（想更便宜，得等对手先动）。"
          "多平台时可以在下面「每个平台各自的卖法」里按平台覆盖，这里管的是没单独设过的平台",
-         options=_opt(("shy", "惜售 —— 比主力贵一点，宁可不出单也不贱卖"),
+         options=_opt(("shy", "惜售 —— 落到比主力贵的第一个真实价位，宁可不出单也不贱卖"),
                       ("steady", "稳价 —— 与主力并列，一定能卖但不抢量"),
-                      ("fast", "抢单 —— 市场已经更便宜时，跟到比主力便宜一格"),
-                      ("push", "压价 —— 市场已经更便宜时，跟到比主力便宜三格"),
-                      ("clear", "清仓 —— 市场已经更便宜时，压过全场最低一格"))),
+                      ("fast", "抢单 —— 市场已经更便宜时，落到比主力便宜的第一个真实价位"),
+                      ("push", "压价 —— 市场已经更便宜时，落到比主力便宜的第二个真实价位"),
+                      ("clear", "清仓 —— 市场已经更便宜时，压过全场最低的真实价位一格"))),
     Spec("max_pct_off", 98.0, FLOAT, "core", "最高折扣（全局）",
          "最多愿意打多少折扣。98 = 不低于官方价 2%；让到这里就不再往下让",
          minimum=50, maximum=99.9, step=0.1, suffix="%"),
+    Spec("min_pct_off", 50.0, FLOAT, "core", "最低折扣（全局）",
+         "最贵只允许到多少折扣。50 = 平台允许的最贵价。"
+         "和上面的最高折扣一起构成「折扣范围」：策略算出来的价超出范围就就近收进范围，"
+         "并且优先落在市场真实存在的价位上",
+         minimum=50.0, maximum=99.9, step=0.1, suffix="%"),
     Spec("min_price_pct_of_official", 0.1, FLOAT, "core", "绝对底价（占官方价）",
          "任何情况下挂单价都不低于官方价的百分之几", minimum=0.0, maximum=100.0,
          step=0.1, suffix="%"),
@@ -347,11 +352,15 @@ def validate_patch(patch: Optional[dict], base: Optional[dict] = None) -> PatchR
     merged.update(applied)
     lo = merged.get("min_price_pct_of_official")
     hi = merged.get("max_pct_off")
+    minexpensive = merged.get("min_pct_off")
     if isinstance(lo, (int, float)) and isinstance(hi, (int, float)):
         if float(hi) < 50.0:
             errors.append("最高折扣 max_pct_off 不能低于 50%")
         if 100.0 - float(hi) < float(lo):
             errors.append("绝对底价 min_price_pct_of_official 与最高折扣 max_pct_off 冲突")
+    if isinstance(minexpensive, (int, float)) and isinstance(hi, (int, float)):
+        if float(minexpensive) > float(hi):
+            errors.append("最低折扣 min_pct_off 不能高于最高折扣 max_pct_off")
     return PatchResult(applied=applied, rejected=rejected, errors=errors)
 
 

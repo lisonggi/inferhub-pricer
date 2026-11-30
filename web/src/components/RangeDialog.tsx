@@ -28,6 +28,8 @@ interface Props {
   maxPctOff?: number
   maxSource?: "model" | "global"
   globalMax?: number
+  /** 折扣范围贵的那一端（最低折扣，全局值） */
+  globalMin?: number
   onClose: () => void
   onSubmit: (pctOff: number, force: boolean) => Promise<void>
   onSaveMax: (model: string, value: number) => Promise<void>
@@ -35,7 +37,8 @@ interface Props {
 }
 
 export function RangeDialog(props: Props) {
-  const { row, dryRun, maxPctOff, maxSource, globalMax, grid = { min: 50, max: 99.9, tick: 0.1 } } = props
+  const { row, dryRun, maxPctOff, maxSource, globalMax, globalMin,
+    grid = { min: 50, max: 99.9, tick: 0.1 } } = props
   // 每次打开（App 用 key 换行）都从当前价重新开始 —— 不需要 effect 同步
   const [pct, setPct] = useState(() => row?.targetPctOff ?? row?.myPctOff ?? Math.min(grid.max, 90))
   const [force, setForce] = useState(false)
@@ -49,6 +52,7 @@ export function RangeDialog(props: Props) {
   const money = priceOf(row.official, pct)
   const lead = row.refPctOff !== null ? pct - row.refPctOff : null
   const hardStop = maxPctOff !== undefined && pct > maxPctOff + 1e-9
+  const underLimit = globalMin !== undefined && pct < globalMin - 1e-9
   const overGrid = pct > grid.max + 1e-9 || pct < grid.min - 1e-9
   const staleData = row.dataAt !== null && row.dataAt !== undefined && openedAt - row.dataAt > 90
 
@@ -122,16 +126,18 @@ export function RangeDialog(props: Props) {
             </span>
           </div>
 
-          {(hardStop || overGrid) && (
+          {(hardStop || overGrid || underLimit) && (
             <p role="alert" className="mt-2 flex items-start gap-1.5 text-[11px] text-warning">
               <TriangleAlert aria-hidden="true" className="mt-[1px] h-3 w-3 shrink-0" />
               {overGrid
                 ? `超出平台接受范围（${grid.min}–${grid.max}）`
-                : `超过这个模型的最高折扣 ${maxPctOff}%（${maxSource === "model" ? "单模型单独设的" : "全局值"}）`}
+                : underLimit
+                  ? `低于你设的最低折扣 ${globalMin}%`
+                  : `超过这个模型的最高折扣 ${maxPctOff}%（${maxSource === "model" ? "单模型单独设的" : "全局值"}）`}
             </p>
           )}
 
-          {(hardStop || overGrid) && (
+          {(hardStop || overGrid || underLimit) && (
             <label className="mt-1 flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground">
               <input
                 type="checkbox"

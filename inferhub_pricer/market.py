@@ -454,6 +454,7 @@ class MarketView:
     max_price: Optional[float] = None    # 最贵的挂单
     flag: str = ""                       # "" / dump / outlier
     note: str = ""                       # 判出恶意竞价时的一句人话（没有就是空）
+    tiers: Tiers = ()                    # 剔掉恶意竞价之后真正算数的档（升序）
 
 
 def view(tiers: Sequence[Tuple[float, int]], official=None, sus_pct: float = 0.0,
@@ -478,7 +479,7 @@ def view(tiers: Sequence[Tuple[float, int]], official=None, sus_pct: float = 0.0
     return MarketView(floor=floor, floor_units=floor_units,
                       ref_price=ref_price, ref_units=ref_units, thin_units=thin_units,
                       second=second, second_units=second_units, sellers=sellers,
-                      max_price=kept[-1][0], flag=flag, note=note)
+                      max_price=kept[-1][0], flag=flag, note=note, tiers=tuple(kept))
 
 
 def _reference(tiers: Tiers, sellers: int, my_block: int = 0) -> Tuple[Optional[float], int, int]:

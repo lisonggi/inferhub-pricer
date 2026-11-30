@@ -37,6 +37,28 @@ class TestPlatformGrid(unittest.TestCase):
         self.assertAlmostEqual(bounds(10.0, max_ask_price=8.0).lo, PCT_MIN)  # 压不到 50 以下
 
 
+class TestDiscountRange(unittest.TestCase):
+    """折扣范围 = 最低折扣（最贵那一端）+ 最高折扣（最便宜那一端），都是用户设的。"""
+
+    def test_min_pct_off_raises_the_expensive_side(self):
+        b = bounds(10.0, min_pct_off=65.0)
+        self.assertAlmostEqual(b.lo, 65.0)
+        self.assertEqual(b.hi, PCT_MAX)
+
+    def test_both_ends_are_configurable(self):
+        b = bounds(10.0, min_pct_off=70.0, max_pct_off=85.0)
+        self.assertEqual((b.lo, b.hi), (70.0, 85.0))
+        self.assertEqual(b.clamp(60.0), 70.0)      # 太贵 -> 抬到最低折扣
+        self.assertEqual(b.clamp(95.0), 85.0)      # 太便宜 -> 收进最高折扣
+
+    def test_a_silly_range_never_inverts(self):
+        b = bounds(10.0, min_pct_off=90.0, max_pct_off=80.0)
+        self.assertLessEqual(b.lo, b.hi)
+
+    def test_platform_min_still_wins(self):
+        self.assertGreaterEqual(bounds(10.0, min_pct_off=10.0).lo, PCT_MIN)
+
+
 class TestAbsoluteFloor(unittest.TestCase):
     def test_absolute_floor_caps_the_cheap_side(self):
         # 官方价 10，底价 = 官方价的 30% = 3.0 -> pctOff 最多 70

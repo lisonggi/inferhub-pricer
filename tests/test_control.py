@@ -381,3 +381,42 @@ class TestStateGates(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestGearLandsOnRealTiers(unittest.TestCase):
+    """档位落在市场**真实存在**的价位上（2026-12-01 用户要求）。
+
+    以前是 ref ± 0.1/0.3pp，市场上没有那个价 —— 我们孤零零站在两档中间。
+    现在是"就近取一个真实档位"：抢单 = 比主力便宜的第一个真实档，惜售 = 比主力贵的
+    第一个真实档；没有真实档位可贴时才退回原来的小偏移。
+    """
+
+    LADDER = (80.0, 88.0, 90.0, 95.0)      # 真实价位（折扣 %，升序 = 从贵到便宜）
+
+    def test_gears_take_the_nearest_real_tier(self):
+        self.assertEqual(anchor_pct("steady", 90.0, 95.0, self.LADDER), 90.0)
+        self.assertEqual(anchor_pct("shy", 90.0, 95.0, self.LADDER), 88.0)
+        self.assertEqual(anchor_pct("fast", 90.0, 95.0, self.LADDER), 95.0)
+        self.assertEqual(anchor_pct("push", 90.0, 95.0, self.LADDER), 95.0)
+        self.assertEqual(anchor_pct("clear", 90.0, 95.0, self.LADDER), 95.1)
+
+    def test_second_cheaper_tier_is_the_push_gear(self):
+        ladder = (80.0, 88.0, 90.0, 92.0, 95.0)
+        self.assertEqual(anchor_pct("fast", 90.0, 95.0, ladder), 92.0)
+        self.assertEqual(anchor_pct("push", 90.0, 95.0, ladder), 95.0)
+
+    def test_falls_back_to_the_old_offsets_without_neighbours(self):
+        """单档市场（没有邻居档可贴）：还是老行为，一格/三格。"""
+        ladder = (90.0,)
+        self.assertEqual(anchor_pct("fast", 90.0, 90.0, ladder), 90.1)
+        self.assertEqual(anchor_pct("push", 90.0, 90.0, ladder), 90.3)
+        self.assertEqual(anchor_pct("shy", 90.0, 90.0, ladder), 89.7)
+
+    def test_range_filters_out_the_tiers_i_do_not_want(self):
+        """折扣范围之外的档位不参与选择：比最高折扣还便宜的档不能落。"""
+        d = run(make_facts(my_pct=70.0, book=((0.8, 30), (1.0, 30), (1.2, 30))),
+                S("fast", min_pct_off=50.0, max_pct_off=90.0))
+        # 92% 那档比允许的最便宜位置 90% 还便宜 -> 落到 90%（封顶），不去碰它
+        self.assertAlmostEqual(d.target_pct_off, 90.0, places=1)
+        self.assertTrue(d.capped)
+
+

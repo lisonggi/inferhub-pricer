@@ -6,6 +6,7 @@
   "interval_seconds": 300,
   "strategy": "steady",
   "max_pct_off": 98.0,
+  "min_pct_off": 50.0,
   "min_price_pct_of_official": 0.1,
   "suspicious_price_pct_of_official": 0.5,
   "api_key": "",

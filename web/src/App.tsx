@@ -869,6 +869,7 @@ export default function App() {
         maxPctOff={modelCaps[priceRow?.model ?? ""] ?? cfg?.max_pct_off}
         maxSource={priceRow?.maxPctOffSource ?? "global"}
         globalMax={cfg?.max_pct_off}
+        globalMin={cfg?.min_pct_off}
         onClose={() => setPriceRow(null)}
         onSubmit={submitAsk}
         onSaveMax={async (model, value) => {
