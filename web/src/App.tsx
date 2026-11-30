@@ -8,6 +8,7 @@ import { Inspector } from "@/components/Inspector"
 import { LogStream } from "@/components/LogStream"
 import { MarketBook } from "@/components/MarketBook"
 import { PoolBar } from "@/components/PoolBar"
+import { DiscountRangeDialog } from "@/components/DiscountRangeDialog"
 import { RangeDialog } from "@/components/RangeDialog"
 import { SettingsPanel } from "@/components/SettingsPanel"
 import { StatusRail, type View } from "@/components/StatusRail"
@@ -45,6 +46,7 @@ export default function App() {
   const [dirty, setDirty] = useState(false)
   const [pickedModel, setPickedModel] = useState<string | null>(null)
   const [priceRow, setPriceRow] = useState<Row | null>(null)
+  const [rangeModels, setRangeModels] = useState<string[] | null>(null)
   const [accountsOpen, setAccountsOpen] = useState(false)
   const [confirmLive, setConfirmLive] = useState(false)
   /**
@@ -551,46 +553,70 @@ export default function App() {
     [refreshLive]
   )
 
-  const applyCaps = useCallback(
-    async (table: Record<string, number>, msg: string) => {
-      if (!cfg) return
+  const refreshCfg = useCallback(async () => {
+    try {
+      setCfg(await api.config())
+    } catch {
+      /* 配置刷新失败不影响已经生效的设置 */
+    }
+  }, [])
+
+  const applyRange = useCallback(
+    async (models: string[], p: { min: number | null; max: number | null }) => {
       try {
-        const res = await api.saveConfig({ ...cfg, model_max_pct_off: table })
-        setCfg(res.config)
-        setOrig(res.config)
-        setDirty(false)
-        toast.success(msg, {
-          description:
-            Object.keys(table).length === 0 ? `全部回落到全局 ${res.config.max_pct_off}%` : "下一轮决策即生效",
+        await api.rangeSet({ models, min: p.min, max: p.max })
+        await refreshCfg()
+        const span = [p.min ?? "默认", p.max ?? "默认"].join(" ~ ")
+        toast.success(`${models.length || "全部"} 个模型的折扣范围：${span}%`, {
+          description: "下一轮决策即生效",
         })
       } catch (e) {
         toast.error("保存失败", { description: (e as Error).message })
       }
     },
-    [cfg]
+    [refreshCfg]
+  )
+
+  const applyBand = useCallback(
+    async (models: string[], delta: number) => {
+      try {
+        await api.rangeSet({ models, band: delta })
+        await refreshCfg()
+        toast.success(`${models.length || "全部"} 个模型：按当前价 ±${delta}%`, {
+          description: "下一轮决策即生效",
+        })
+      } catch (e) {
+        toast.error("保存失败", { description: (e as Error).message })
+      }
+    },
+    [refreshCfg]
+  )
+
+  const clearRange = useCallback(
+    async (models: string[]) => {
+      try {
+        const res = await api.rangeClear(models)
+        await refreshCfg()
+        toast.success(models.length ? `已清除 ${res.cleared} 条范围设置` : "已清除全部折扣范围")
+      } catch (e) {
+        toast.error("清除失败", { description: (e as Error).message })
+      }
+    },
+    [refreshCfg]
   )
 
   const setCaps = useCallback(
     async (models: string[], value: number) => {
-      const table = { ...((cfg?.model_max_pct_off as Record<string, number>) || {}) }
-      for (const m of models) table[m] = value
-      await applyCaps(table, `${models.length} 个模型的最高折扣已设为 ${value}%`)
+      await applyRange(models, { min: null, max: value })
     },
-    [cfg, applyCaps]
+    [applyRange]
   )
 
   const clearCaps = useCallback(
     async (models: string[]) => {
-      const table = { ...((cfg?.model_max_pct_off as Record<string, number>) || {}) }
-      if (models.length === 0) {
-        for (const k of Object.keys(table)) delete table[k]
-        await applyCaps(table, "已清除全部最高折扣")
-        return
-      }
-      for (const m of models) delete table[m]
-      await applyCaps(table, `已清除 ${models.length} 个模型的最高折扣`)
+      await clearRange(models)
     },
-    [cfg, applyCaps]
+    [clearRange]
   )
 
   const toggleAuto = useCallback(async (v: boolean) => {
@@ -618,7 +644,14 @@ export default function App() {
     [priceRow]
   )
 
-  const modelCaps = (cfg?.model_max_pct_off as Record<string, number>) || {}
+  // 单独设过范围（任一端口）的模型 —— 工具栏的「清除 N」按它算
+  const modelCaps = useMemo(() => {
+    const out: Record<string, number> = { ...((cfg?.model_max_pct_off as Record<string, number>) || {}) }
+    for (const m of Object.keys((cfg?.model_min_pct_off as Record<string, number>) || {})) {
+      if (out[m] === undefined) out[m] = Number(cfg?.max_pct_off ?? 99)
+    }
+    return out
+  }, [cfg])
 
   // ---- 平台（upstream）：切换器 / 过滤 / 各自的卖法 ----
   const platforms = status?.upstreams ?? []
@@ -796,6 +829,7 @@ export default function App() {
                 onOpenPrice={setPriceRow}
                 onSetCaps={setCaps}
                 onClearCaps={clearCaps}
+                onOpenRange={setRangeModels}
                 onClearHalt={clearHalt}
                 onSetSell={setSell}
                 sellJob={status?.sell}
@@ -874,12 +908,25 @@ export default function App() {
         onSubmit={submitAsk}
         onSaveMax={async (model, value) => {
           await setCaps([model], value)
-          toast.success(`${model} 的最高折扣已设为 ${value}%`)
         }}
         onClearMax={async (model) => {
           await clearCaps([model])
-          toast.success(`${model} 已回落到全局最高折扣 ${cfg?.max_pct_off ?? "—"}%`)
         }}
+      />
+
+      <DiscountRangeDialog
+        open={rangeModels !== null}
+        models={rangeModels ?? []}
+        grid={schema?.grid ?? { min: 50, max: 99.9, tick: 0.1 }}
+        rangeOf={(m) => {
+          const r = rows.find((x) => x.model === m)
+          return { min: r?.minPctOff ?? null, max: r?.maxPctOff ?? null }
+        }}
+        currentOf={(m) => rows.find((x) => x.model === m)?.myPctOff ?? null}
+        onApply={applyRange}
+        onBand={applyBand}
+        onClear={clearRange}
+        onClose={() => setRangeModels(null)}
       />
 
       <AccountsDialog

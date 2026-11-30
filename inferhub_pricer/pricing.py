@@ -28,7 +28,8 @@ from .control import HOLD, SET, Decision, Reason
 from .intent import WriteIntent
 from .ladder import build_ladder
 from .log import Log
-from .params import effective_max_pct, model_selected, resolve, upstream_strategy
+from .params import (effective_max_pct, effective_min_pct, model_selected, resolve,
+                     upstream_strategy)
 from .price import fmt, pct_of, price_of
 from .sensing import f as _f, parse_price_points
 from .store import Store
@@ -76,6 +77,8 @@ class ModelResult:
     thin_units: int = 0
     max_pct_off: Optional[float] = None
     max_pct_off_source: str = "global"
+    min_pct_off: Optional[float] = None
+    min_pct_off_source: str = "global"
     sales_rate: Optional[float] = None
     target_pct_off: Optional[float] = None
     target_price: Optional[float] = None
@@ -344,6 +347,7 @@ class Pricing:
         result.thin_units = int(facts.thin_units or 0)
         result.max_pct_off = cap_pct
         result.max_pct_off_source = cap_src
+        result.min_pct_off, result.min_pct_off_source = effective_min_pct(self.cfg, model_key)
 
         self._log(ctx, d, result, facts, est, blocked)
         if blocked:

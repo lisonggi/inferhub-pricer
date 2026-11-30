@@ -190,6 +190,10 @@ export interface Row {
   maxPctOff: number | null
   /** 最高折扣是哪来的：model = 这个模型单独设的 / global = 用全局值 */
   maxPctOffSource: "model" | "global" | null
+  /** 这个模型当前生效的最低折扣（最贵那一端） */
+  minPctOff: number | null
+  /** 最低折扣是哪来的：model = 这个模型单独设的 / global = 用全局值 */
+  minPctOffSource: "model" | "global" | null
   /** 我这个模型的成交速率（笔/分钟） */
   salesRate: number | null
   action: "set" | "hold" | "skip"
@@ -299,6 +303,9 @@ export interface Config {
   exclude_models: string[]
   max_pct_off: number
   min_pct_off: number
+  /** 单模型的折扣范围（在「挂单决策」页设置；没设过的模型用上面两个全局默认值） */
+  model_max_pct_off?: Record<string, number>
+  model_min_pct_off?: Record<string, number>
   min_price_pct_of_official: number
   suspicious_price_pct_of_official: number
   max_requests_per_minute: number

@@ -34,6 +34,8 @@
     "salesRate",
     "maxPctOff",
     "maxPctOffSource",
+    "minPctOff",
+    "minPctOffSource",
     "strategyLabel",
     "anchorPctOff",
     "action",
@@ -224,6 +226,16 @@
       "from": "max_pct_off_source",
       "round": null,
       "note": "最高折扣哪来的：model = 单模型 / global = 全局"
+    },
+    "minPctOff": {
+      "from": "min_pct_off",
+      "round": null,
+      "note": "这个模型当前生效的最低折扣（最贵那一端）"
+    },
+    "minPctOffSource": {
+      "from": "min_pct_off_source",
+      "round": null,
+      "note": "最低折扣哪来的：model = 单模型 / global = 全局"
     },
     "strategyLabel": {
       "from": "strategy_label",

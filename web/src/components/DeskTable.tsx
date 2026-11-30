@@ -23,6 +23,7 @@ interface Props {
   onOpenPrice: (row: Row) => void
   onSetCaps: (models: string[], value: number) => Promise<void>
   onClearCaps: (models: string[]) => Promise<void>
+  onOpenRange: (models: string[]) => void
   onClearHalt: (models: string[]) => Promise<void>
   onSetSell: (models: string[], enabled: boolean, minutes?: number) => Promise<void>
   sellJob?: Status["sell"]
@@ -150,7 +151,6 @@ export function DeskTable(props: Props) {
   const [q, setQ] = useState("")
   const [onlyChanges, setOnlyChanges] = useState(false)
   const [picked, setPicked] = useState<Set<string>>(new Set())
-  const [capValue, setCapValue] = useState("99.9")
   const [confirmAll, setConfirmAll] = useState(false)
   const [pauseMin, setPauseMin] = useState("3")
   const [working, setWorking] = useState(false)
@@ -335,24 +335,16 @@ export function DeskTable(props: Props) {
         <span className="h-4 w-px bg-border" />
 
         <label className="flex items-center gap-1 text-muted-foreground">
-          最高折扣
-          <input
-            value={capValue}
-            onChange={(e) => setCapValue(e.target.value)}
-            inputMode="decimal"
-            className="num h-6 w-14 rounded-sm border border-input bg-background px-1 text-right text-[11px] focus-visible:border-primary"
-            aria-label="最高折扣（不许跌得更低）"
-            aria-invalid={!Number.isFinite(Number(capValue))}
-          />
+          折扣范围
           <Button
             size="sm"
             variant="outline"
             className="h-6 px-2 text-[11px]"
-            disabled={working || chosen.size === 0 || !Number.isFinite(Number(capValue))}
-            onClick={() => void run(() => props.onSetCaps([...picked], Number(capValue)))}
-            title="给选中的模型单独设最高折扣（不让它跌到更低）"
+            disabled={working}
+            onClick={() => props.onOpenRange([...picked])}
+            title="最低/最高折扣：选中几个就设几个，一个没选 = 全部"
           >
-            设为选中
+            设置{chosen.size ? ` ${chosen.size}` : ""}
           </Button>
           <Button
             size="sm"
@@ -360,7 +352,7 @@ export function DeskTable(props: Props) {
             className="h-6 px-1.5 text-[11px]"
             disabled={working || capCount === 0}
             onClick={() => void run(() => props.onClearCaps([]))}
-            title={`清掉全部 ${capCount} 个模型单独设的最高折扣，回落到全局值`}
+            title={`清掉全部 ${capCount} 个模型单独设的折扣范围，回落到默认值`}
           >
             清除 {capCount || ""}
           </Button>

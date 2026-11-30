@@ -46,8 +46,8 @@ from . import pool as pool_mod
 from .engine import Engine
 from .fsutil import atomic_write_json, read_json
 from .log import Log
-from .params import (effective_max_pct, strategy_by_upstream, SPECS, fill_defaults,
-                     prune, resolve, schema, validate_patch)
+from .params import (effective_max_pct, effective_min_pct, strategy_by_upstream,
+                     SPECS, fill_defaults, prune, resolve, schema, validate_patch)
 from .price import PCT_MAX, PCT_MIN, TICK_PP, fmt, pct_of
 from .transport import RateLimiter
 
@@ -505,20 +505,25 @@ class Console:
         return payload
 
     def _refresh_rows_caps(self) -> None:
-        """配置里的"最高折扣"变了 -> 立刻同步到快照的每一行（不等下一轮引擎）。"""
+        """配置里的"折扣范围"变了 -> 立刻同步到快照的每一行（不等下一轮引擎）。"""
         if not self.last:
             return
         rows = []
         for r in self.last.get("rows") or []:
             model = r.get("model") or ""
             try:
-                pct, src = effective_max_pct(self.cfg, model)
+                hi, hi_src = effective_max_pct(self.cfg, model)
             except Exception:                     # noqa: BLE001
-                pct, src = None, r.get("maxPctOffSource")
+                hi, hi_src = None, r.get("maxPctOffSource")
+            try:
+                lo, lo_src = effective_min_pct(self.cfg, model)
+            except Exception:                     # noqa: BLE001
+                lo, lo_src = None, r.get("minPctOffSource")
             if r.get("modelEnabled") is False:
-                rows.append(r)                    # 停售的行不显示最高折扣，别动它
+                rows.append(r)                    # 停售的行不显示折扣范围，别动它
                 continue
-            rows.append(rowview.patch(r, {"maxPctOff": pct, "maxPctOffSource": src}))
+            rows.append(rowview.patch(r, {"maxPctOff": hi, "maxPctOffSource": hi_src,
+                                         "minPctOff": lo, "minPctOffSource": lo_src}))
         self.last = {**self.last, "rows": rows, "ts": self.last.get("ts"), "rev": self.rev}
 
     def _patch_rows(self, models, **fields) -> None:
@@ -884,27 +889,98 @@ class Console:
         return {"ok": True, "slug": slug or None, "strategy": mode, "unlocked": locks,
                 "cleared": cleared, "strategies": self.strategy_map()}
 
-    # ---------- 单模型最高折扣（单独设，覆盖全局值）：批量设置 / 一键清除 ----------
-    def caps_set(self, models, value) -> dict:
-        """把一批模型的「最高折扣」写成同一个值（写进 config.model_max_pct_off）。"""
-        try:
-            v = round(float(value), 1)
-        except (TypeError, ValueError):
-            raise RuntimeError("最高折扣必须是数字（50 ~ 99.9）") from None
-        if not (50.0 <= v <= 99.9):
-            raise RuntimeError("最高折扣必须在 50 ~ 99.9 之间")
+    # ---------- 折扣范围（最低 / 最高折扣）：挂单决策页统一设置 ----------
+    def range_set(self, models, low=None, high=None, band=None) -> dict:
+        """给一批模型设折扣范围（写进 config.model_min_pct_off / model_max_pct_off）。
+
+        `band` = 以**每个模型自己的当前折扣**为基准 ± 浮动：
+            min = 当前 − band，max = 当前 + band（各自夹到 50~99.9）
+        单独设 / 批量设走的是同一个入口（models 里几个就设几个）。
+        """
         names = [str(m).strip() for m in (models or []) if str(m).strip()]
         if not names:
             raise RuntimeError("没有指定要设置的模型")
-        table = dict(self.cfg.get("model_max_pct_off") or {})
-        for name in names:
-            table[name] = v
-        self.update_cfg({"model_max_pct_off": table})
+
+        def _pct(value, what):
+            try:
+                v = round(float(value), 1)
+            except (TypeError, ValueError):
+                raise RuntimeError(f"{what}必须是数字（50 ~ 99.9）") from None
+            if not (50.0 <= v <= 99.9):
+                raise RuntimeError(f"{what}必须在 50 ~ 99.9 之间")
+            return v
+
+        lows = dict(self.cfg.get("model_min_pct_off") or {})
+        highs = dict(self.cfg.get("model_max_pct_off") or {})
+        if band is not None:
+            try:
+                delta = abs(float(band))
+            except (TypeError, ValueError):
+                raise RuntimeError("浮动必须是数字（0 ~ 50）") from None
+            if delta > 50:
+                raise RuntimeError("浮动最多 50 个百分点")
+            cur = {r.get("model"): r.get("myPctOff")
+                   for r in ((self.last or {}).get("rows") or [])}
+            missing = [n for n in names if cur.get(n) is None]
+            if missing:
+                raise RuntimeError(f"这些模型还没有挂价，没法按当前价浮动：{missing[0]}")
+            for name in names:
+                base = float(cur[name])
+                lows[name] = _pct(max(50.0, base - delta), "最低折扣")
+                highs[name] = _pct(min(99.9, base + delta), "最高折扣")
+        else:
+            if low is None and high is None:
+                raise RuntimeError("最低折扣和最高折扣至少要设一个")
+            if low is not None:
+                v = _pct(low, "最低折扣")
+                for name in names:
+                    lows[name] = v
+            if high is not None:
+                v = _pct(high, "最高折扣")
+                for name in names:
+                    highs[name] = v
+
+        for name in names:                     # 设反了当场拒绝，别等下一轮才发现
+            lo_v = lows.get(name)
+            hi_v = highs.get(name)
+            if lo_v is not None and hi_v is not None and float(lo_v) > float(hi_v):
+                raise RuntimeError(f"{name}：最低折扣 {lo_v}% 高于最高折扣 {hi_v}%")
+
+        self.update_cfg({"model_min_pct_off": lows, "model_max_pct_off": highs})
         self._refresh_rows_caps()
-        self.log.info(f"最高折扣：{len(names)} 个模型设为 {v}%"
-                      f"（现在共 {len(table)} 个模型单独设了最高折扣）")
-        return {"ok": True, "applied": len(names), "value": v,
-                "model_max_pct_off": table, "global": self.cfg.get("max_pct_off")}
+        self.log.info(f"折扣范围：{len(names)} 个模型已更新"
+                      f"（单独设过的：{len(set(lows) | set(highs))} 个）")
+        return {"ok": True, "applied": len(names),
+                "model_min_pct_off": lows, "model_max_pct_off": highs}
+
+    def range_clear(self, models=None) -> dict:
+        """清掉这些模型单独设的折扣范围（回落到全局默认）。models 为空 = 全部。"""
+        lows = dict(self.cfg.get("model_min_pct_off") or {})
+        highs = dict(self.cfg.get("model_max_pct_off") or {})
+        names = [str(m).strip() for m in (models or []) if str(m).strip()]
+        cleared = 0
+        if names:
+            for name in names:
+                for table in (lows, highs):
+                    if name in table:
+                        table.pop(name)
+                        cleared += 1
+        else:
+            cleared = len(lows) + len(highs)
+            lows, highs = {}, {}
+        self.update_cfg({"model_min_pct_off": lows, "model_max_pct_off": highs})
+        self._refresh_rows_caps()
+        self.log.info(f"折扣范围：清掉 {cleared} 条单模型设置，回落到全局默认")
+        return {"ok": True, "cleared": cleared,
+                "model_min_pct_off": lows, "model_max_pct_off": highs}
+
+    # ---------- 单模型最高折扣（单独设，覆盖全局值）：批量设置 / 一键清除 ----------
+    def caps_set(self, models, value) -> dict:
+        """把一批模型的「最高折扣」写成同一个值（写进 config.model_max_pct_off）。"""
+        res = self.range_set(models, high=value)
+        return {"ok": True, "applied": res["applied"], "value": value,
+                "model_max_pct_off": res["model_max_pct_off"],
+                "global": self.cfg.get("max_pct_off")}
 
     def start_sell(self, models=None, enabled: bool = False, minutes=None) -> dict:
         """起一个后台任务做停售/恢复（一键全部是 N 次请求，同步会把浏览器挂住）。"""
@@ -1030,22 +1106,10 @@ class Console:
         return out
 
     def caps_clear(self, models=None) -> dict:
-        """清除单独设的最高折扣：给了模型名就只清这些，不给就一键清掉全部（回到全局值）。"""
-        table = dict(self.cfg.get("model_max_pct_off") or {})
-        before = len(table)
-        names = [str(m).strip() for m in (models or []) if str(m).strip()]
-        if names:
-            for name in names:
-                table.pop(name, None)
-        else:
-            table = {}
-        self.update_cfg({"model_max_pct_off": table})
-        self._refresh_rows_caps()
-        cleared = before - len(table)
-        self.log.info(f"最高折扣：清除 {cleared} 个模型单独设的最高折扣"
-                      f"（{'全部' if not names else '、'.join(names[:5])}"
-                      f"{'…' if len(names) > 5 else ''}）-> 回落到全局 {self.cfg.get('max_pct_off')}%")
-        return {"ok": True, "cleared": cleared, "model_max_pct_off": table,
+        """清除单独设的折扣范围：给了模型名就只清这些，不给就一键清掉全部（回到全局值）。"""
+        res = self.range_clear(models)
+        return {"ok": True, "cleared": res["cleared"],
+                "model_max_pct_off": res["model_max_pct_off"],
                 "global": self.cfg.get("max_pct_off")}
 
     # ---------- 跑一轮 ----------
@@ -1861,6 +1925,13 @@ class Handler(BaseHTTPRequestHandler):
                                                         bool(body.get("enabled"))))
             if path == "/api/accounts/delete":
                 return self._json(CONSOLE.account_delete(body.get("ids") or []))
+            if path == "/api/range/set":
+                return self._json(CONSOLE.range_set(body.get("models") or [],
+                                                    low=body.get("min"),
+                                                    high=body.get("max"),
+                                                    band=body.get("band")))
+            if path == "/api/range/clear":
+                return self._json(CONSOLE.range_clear(body.get("models") or []))
             if path == "/api/caps/set":
                 return self._json(CONSOLE.caps_set(body.get("models") or [],
                                                    body.get("value")))

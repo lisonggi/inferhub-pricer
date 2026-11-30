@@ -116,7 +116,11 @@ export const api = {
   recheck: (p: { slug?: string; target?: string } = {}) =>
     req<RecheckResult>("/api/recheck", { method: "POST", body: JSON.stringify(p) }),
 
-  // ---- 单模型最高折扣（单独设，覆盖全局值）----
+  // ---- 折扣范围（最低 / 最高折扣，挂单决策页统一设置）----
+  rangeSet: (p: { models: string[]; min?: number | null; max?: number | null; band?: number }) =>
+    req<CapsResult>("/api/range/set", { method: "POST", body: JSON.stringify(p) }),
+  rangeClear: (models: string[] = []) =>
+    req<CapsResult>("/api/range/clear", { method: "POST", body: JSON.stringify({ models }) }),
   capsSet: (p: { models: string[]; value: number }) =>
     req<CapsResult>("/api/caps/set", { method: "POST", body: JSON.stringify(p) }),
   capsClear: (models: string[] = []) =>

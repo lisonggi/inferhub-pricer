@@ -41,7 +41,7 @@ class TestSpecs(unittest.TestCase):
             self.assertIn(key, CORE_KEYS)
 
     def test_total_count_stays_small(self):
-        self.assertLessEqual(len(SPECS), 25)
+        self.assertLessEqual(len(SPECS), 26)
 
     def test_the_discount_range_has_both_ends(self):
         """折扣范围 = 最低折扣 + 最高折扣（用户可设），且不能设反。"""
@@ -49,6 +49,18 @@ class TestSpecs(unittest.TestCase):
                         float(BY_KEY["max_pct_off"].default))
         bad = validate_patch({"min_pct_off": 90.0, "max_pct_off": 80.0}, {"max_pct_off": 98.0})
         self.assertTrue(any("最低折扣" in e for e in bad.errors), bad.errors)
+
+    def test_per_model_range_resolves_min_and_max(self):
+        """单模型覆盖（精确名优先于通配符）同时管最低和最高两端。"""
+        cfg = {"max_pct_off": 99.0, "min_pct_off": 50.0,
+               "model_max_pct_off": {"cc/*": 97.0, "cc/m1": 95.0},
+               "model_min_pct_off": {"cc/*": 60.0, "cc/m1": 70.0}}
+        p = resolve(cfg, "cc/m1")
+        self.assertEqual((p["min_pct_off"], p["max_pct_off"]), (70.0, 95.0))
+        p2 = resolve(cfg, "cc/m2")
+        self.assertEqual((p2["min_pct_off"], p2["max_pct_off"]), (60.0, 97.0))
+        p3 = resolve(cfg, "dd/m3")
+        self.assertEqual((p3["min_pct_off"], p3["max_pct_off"]), (50.0, 99.0))
 
     def test_per_model_max_exists(self):
         self.assertIn("model_max_pct_off", BY_KEY)
@@ -160,8 +172,12 @@ class TestSchema(unittest.TestCase):
     def test_schema_shape(self):
         s = schema()
         keys = {f["key"] for f in s["fields"]}
-        self.assertIn("max_pct_off", keys)
-        self.assertIn("model_max_pct_off", keys)
+        # 折扣范围（最高/最低折扣 + 单模型覆盖）已搬到「挂单决策」页统一设置，不再出现在参数面板
+        self.assertNotIn("max_pct_off", keys)
+        self.assertNotIn("min_pct_off", keys)
+        self.assertNotIn("model_max_pct_off", keys)
+        self.assertIn("strategy", keys)
+        self.assertIn("api_key", keys)
         self.assertNotIn("log_file", keys)          # 只读项不给前端
         self.assertEqual([g["id"] for g in s["groups"]], ["core", "advanced"])
 

@@ -146,7 +146,8 @@ class TestBasic(ServerTestBase):
     def test_schema_drives_frontend(self):
         s = self.get("/api/schema")
         keys = {f["key"] for f in s["fields"]}
-        self.assertIn("max_pct_off", keys)
+        self.assertIn("strategy", keys)
+        self.assertNotIn("max_pct_off", keys)      # 折扣范围在「挂单决策」页设，不在参数面板
         self.assertTrue(s["groups"])
 
     def test_config_masks_key(self):
@@ -263,6 +264,46 @@ class TestPlatforms(ServerTestBase):
         cfg = self.get("/api/config")
         self.assertEqual(cfg["upstream_strategy"], {}, "「全部」没清掉平台的单独设置")
         self.assertEqual(cfg["strategy"], "fast")
+
+    def test_discount_range_set_and_clear(self):
+        """折扣范围在挂单决策页统一设置：可以单独设一个，也可以批量设。"""
+        self.post("/api/run-sync", {"live": False})
+        models = [r["model"] for r in self.get("/api/snapshot")["rows"]][:2]
+        r = self.post("/api/range/set", {"models": [models[0]], "min": 70.0, "max": 85.0})
+        self.assertEqual(r["applied"], 1)
+        cfg = self.get("/api/config")
+        self.assertEqual(cfg["model_min_pct_off"][models[0]], 70.0)
+        self.assertEqual(cfg["model_max_pct_off"][models[0]], 85.0)
+
+        r = self.post("/api/range/set", {"models": models, "max": 90.0})
+        self.assertEqual(r["applied"], 2)
+        self.assertEqual(self.get("/api/config")["model_max_pct_off"][models[1]], 90.0)
+
+        r = self.post("/api/range/clear", {"models": models})
+        self.assertEqual(r["cleared"], 3)      # 2 个模型、一共 3 条单独设置
+        cfg = self.get("/api/config")
+        self.assertEqual(cfg["model_min_pct_off"], {})
+        self.assertEqual(cfg["model_max_pct_off"], {})
+
+    def test_discount_range_band_uses_each_models_own_price(self):
+        """一键"按当前折扣 ± 浮动"：每个模型各按自己的价算，不是同一个数。"""
+        self.post("/api/run-sync", {"live": False})
+        rows = [r for r in self.get("/api/snapshot")["rows"] if r["myPctOff"] is not None]
+        target = rows[0]
+        r = self.post("/api/range/set", {"models": [target["model"]], "band": 2.0})
+        self.assertEqual(r["applied"], 1)
+        cfg = self.get("/api/config")
+        want_lo = round(max(50.0, target["myPctOff"] - 2.0), 1)
+        want_hi = round(min(99.9, target["myPctOff"] + 2.0), 1)
+        self.assertAlmostEqual(cfg["model_min_pct_off"][target["model"]], want_lo)
+        self.assertAlmostEqual(cfg["model_max_pct_off"][target["model"]], want_hi)
+
+    def test_discount_range_rejects_an_inverted_range(self):
+        self.post("/api/run-sync", {"live": False})
+        model = self.get("/api/snapshot")["rows"][0]["model"]
+        r = self.post("/api/range/set", {"models": [model], "min": 90.0, "max": 80.0},
+                      expect=400)
+        self.assertIn("最低折扣", r["error"])
 
     def test_analysis_can_be_limited_to_one_platform(self):
         self.post("/api/run-sync", {"live": False})          # 先把行灌进 self.last

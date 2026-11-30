@@ -34,7 +34,7 @@ ssh srv         # 进不去就看下面的"进不去服务器"兜底
 # 4) 克隆 + 构建 + 自检
 git clone git@github.com:lisonggi/inferhub-pricer.git
 cd inferhub-pricer/web; npm ci; npm run build; cd ..
-python scripts/check.py --web                 # 语法 + 单测（606 条）+ 决策自检 + 前端构建
+python scripts/check.py --web                 # 语法 + 单测（610 条）+ 决策自检 + 前端构建
 ```
 
 **本机还要重建的东西（脚本已经备份在 `deploy/local/`，见那里的 README）**：
@@ -249,7 +249,8 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 
 - 单模型最高出价 `model_max_pct_off`（`{"cbcn/glm-5.3": 99.9}`，支持通配符）不能删：
   有的模型本来就该打到 99.9，全局一刀切会把它卡死卖不出去
-- 只有四个参数管"钱"：`max_pct_off`（含单模型覆盖）、`min_pct_off`（折扣范围的贵那一端）、
+- 只有四个参数管"钱"：`max_pct_off` / `min_pct_off`（折扣范围的两端，**默认值，不在参数面板**
+  —— 按模型的真实设置走「挂单决策」页的 `model_max_pct_off` / `model_min_pct_off`）、
   `min_price_pct_of_official`、`suspicious_price_pct_of_official`
 - 所有算法常数（EWMA 折扣、Page-Hinkley 阈值、不领跌半格容差、让价预算、熔断阈值）
   都是**内部常数**，不暴露给用户；用户只需要填 key + 选演练/实盘 + 选卖法
@@ -416,9 +417,12 @@ git push origin main; git push origin v4.6.1
 3. 删参数：从 `SPECS` 删掉即可，老 `config.json` 里的键由 `prune()` 自动丢弃并记日志
 4. 老配置缺新键由 `fill_defaults()` 补默认值（CLI 与 Console 都会走）
 5. 参数是用户的钱包：**默认值必须保守**（默认 `dry_run=true`）
-6. 核心参数只该跟"钱"有关，`tests/test_params.py` 钉着上限（现在 7 个：dry_run /
-   auto_run / interval_seconds / strategy / max_pct_off / min_price_pct_of_official /
-   suspicious_price_pct_of_official）
+6. 核心参数只该跟"钱"有关，`tests/test_params.py` 钉着上限（现在 8 个：dry_run /
+   auto_run / interval_seconds / strategy / max_pct_off / min_pct_off /
+   min_price_pct_of_official / suspicious_price_pct_of_official）
+7. 想在参数面板里藏掉某个键（只留内部默认值）：`Spec(..., hidden=True)` ——
+   折扣范围就是这么处理的（`max_pct_off` / `min_pct_off` / 两张单模型表都 hidden，
+   用户在「挂单决策」页按模型设，见 §12）
 
 ---
 
@@ -653,8 +657,9 @@ transport = "auto"
 | 恢复竞价 | 行内「立即恢复」/「恢复选中」/「全部恢复」 |
 | 手动改某个模型的价 | 行右侧「手动改价」→ 15 分钟**手动锁**，到期自动回档位 |
 | 解除熔断 | 工具条「解除熔断 N」（**只对熔断有效**；防砸价/额度用完/价格异常当轮重判） |
-| 放宽某个模型的最高折扣 | 工具条「最高折扣」→ 设为选中；或「封顶的 N 个 → 放到 99.9%」 |
+| 设某个 / 一批模型的折扣范围 | 决策台工具条「折扣范围」→ 最低/最高折扣（选中几个就设几个，没选 = 全部）；也可以「按各自当前价 ± 浮动」一键铺开，或一键「清除」回到默认 |
 | 让某个模型更便宜 / 更贵 | 换卖法（抢单/压价/清仓更便宜，惜售更贵）；不再有"校准/试价"这类自动找价 |
+| 封顶的模型想再便宜一点 | 工具条「封顶的 N 个 → 放到 99.9%」（= 把它们的最高折扣放开） |
 | 看账号池 / 清掉失效账号 | 账号栏左侧「账号 / 在售 / 有效 / 失效 / 耗尽」+「清除失效」按钮 |
 | 只读看一遍（不改价、不写状态） | 状态条「刷新」 |
 | 真的跑一轮 | 状态条「跑一轮」（只在实盘模式出现） |

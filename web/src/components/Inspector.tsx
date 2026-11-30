@@ -271,8 +271,9 @@ export function Inspector(props: Props) {
         <Field label="改价前" value={row.prevPctOff === null ? "—" : fmtPct(row.prevPctOff)} />
         <Field label="已下发" value={row.written ? "是" : "否"} />
         <Field
-          label="最高折扣"
-          value={`${fmtPct(row.maxPctOff)}${row.maxPctOffSource === "model" ? " · 单模型" : " · 全局"}`}
+          label="折扣范围"
+          value={`${fmtPct(row.minPctOff)} ~ ${fmtPct(row.maxPctOff)}` +
+            (row.maxPctOffSource === "model" || row.minPctOffSource === "model" ? " · 单模型" : " · 默认")}
         />
         <Field label="最低合法档" value={`${row.floorUnits ?? "—"} 家`} />
         <Field label="对手总数" value={`${row.sellers ?? "—"} 家`}

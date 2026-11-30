@@ -57,6 +57,8 @@ class Spec:
     options: Tuple[Tuple[str, str], ...] = ()
     editable: bool = True
     secret: bool = False
+    # 不在参数面板里出现（只作为内部默认值 / 由挂单决策页管理，见 webapp 的 /api/range）
+    hidden: bool = False
 
 
 def _opt(*pairs: Tuple[str, str]) -> Tuple[Tuple[str, str], ...]:
@@ -86,12 +88,11 @@ SPECS: Tuple[Spec, ...] = (
                       ("clear", "清仓 —— 市场已经更便宜时，压过全场最低的真实价位一格"))),
     Spec("max_pct_off", 98.0, FLOAT, "core", "最高折扣（全局）",
          "最多愿意打多少折扣。98 = 不低于官方价 2%；让到这里就不再往下让",
-         minimum=50, maximum=99.9, step=0.1, suffix="%"),
+         minimum=50, maximum=99.9, step=0.1, suffix="%", hidden=True),
     Spec("min_pct_off", 50.0, FLOAT, "core", "最低折扣（全局）",
          "最贵只允许到多少折扣。50 = 平台允许的最贵价。"
-         "和上面的最高折扣一起构成「折扣范围」：策略算出来的价超出范围就就近收进范围，"
-         "并且优先落在市场真实存在的价位上",
-         minimum=50.0, maximum=99.9, step=0.1, suffix="%"),
+         "和最高折扣一起在「挂单决策」页里按模型设置（这里是没单独设过的模型的默认值）",
+         minimum=50.0, maximum=99.9, step=0.1, suffix="%", hidden=True),
     Spec("min_price_pct_of_official", 0.1, FLOAT, "core", "绝对底价（占官方价）",
          "任何情况下挂单价都不低于官方价的百分之几", minimum=0.0, maximum=100.0,
          step=0.1, suffix="%"),
@@ -110,7 +111,10 @@ SPECS: Tuple[Spec, ...] = (
     Spec("model_max_pct_off", {}, MAP, "advanced", "★ 单模型最高折扣",
          '按模型单独设最高折扣，例如 {"cbcn/glm-5.3": 99.9, "cbcn/kimi-k3": 97}。'
          '支持通配符 {"cbcn/*": 99}。留空 = 用上面的全局值。'
-         '有的模型本来就该打到 99.9，一刀切会把它们卡死卖不出去'),
+         '有的模型本来就该打到 99.9，一刀切会把它们卡死卖不出去', hidden=True),
+    Spec("model_min_pct_off", {}, MAP, "advanced", "★ 单模型最低折扣",
+         '按模型单独设最低折扣（最贵那一端），例如 {"cbcn/glm-5.3": 70}。'
+         '支持通配符 {"cbcn/*": 60}。留空 = 用全局 min_pct_off', hidden=True),
     Spec("upstream_strategy", {}, MAP, "advanced", "★ 每个平台各自的卖法",
          '按平台（upstream）分别设卖法，例如 {"codebuddy-cn": "steady", "opencode-go": "fast"}。'
          '留空 = 所有平台都用上面那个「卖法」。'
@@ -169,9 +173,9 @@ DEFAULTS: Dict[str, Any] = defaults()
 
 def resolve(cfg: Optional[dict], model_key: Optional[str] = None,
             override: Optional[dict] = None) -> Dict[str, Any]:
-    """合并配置，并把「单模型最高折扣」解析成本模型实际生效的 max_pct_off。
+    """合并配置，并把「单模型折扣范围」解析成本模型实际生效的 min/max。
 
-    查找顺序：精确模型名 -> 通配符（按声明顺序）-> 全局 max_pct_off。
+    查找顺序：精确模型名 -> 通配符（按声明顺序）-> 全局值。
     """
     p = defaults()
     for k, v in (cfg or {}).items():
@@ -184,6 +188,9 @@ def resolve(cfg: Optional[dict], model_key: Optional[str] = None,
     m = _model_max(key, p.get("model_max_pct_off"))
     if m is not None:
         p["max_pct_off"] = m
+    n = _model_max(key, p.get("model_min_pct_off"))
+    if n is not None:
+        p["min_pct_off"] = n
     return p
 
 
@@ -239,6 +246,19 @@ def effective_max_pct(cfg: dict, model_key: str) -> Tuple[float, str]:
     cfg = cfg or {}
     base = float(cfg.get("max_pct_off") or 98.0)
     override = _model_max(model_key or "", cfg.get("model_max_pct_off"))
+    if override is not None:
+        return min(max(float(override), 50.0), 99.9), "model"
+    return min(max(base, 50.0), 99.9), "global"
+
+
+def effective_min_pct(cfg: dict, model_key: str) -> Tuple[float, str]:
+    """这个模型当前**实际生效**的最低折扣（最贵那一端），以及它是哪来的。
+
+    返回 (pct, source)，source ∈ {"model", "global"}：单模型覆盖优先于全局值。
+    """
+    cfg = cfg or {}
+    base = float(cfg.get("min_pct_off") or 50.0)
+    override = _model_max(model_key or "", cfg.get("model_min_pct_off"))
     if override is not None:
         return min(max(float(override), 50.0), 99.9), "model"
     return min(max(base, 50.0), 99.9), "global"
@@ -374,7 +394,7 @@ def schema() -> dict:
         groups.append({"id": gid, "title": title, "desc": desc})
     fields = []
     for s in SPECS:
-        if not s.editable:
+        if not s.editable or s.hidden:
             continue
         fields.append({
             "key": s.key,
