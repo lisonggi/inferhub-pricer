@@ -36,6 +36,11 @@ from .store import Store
 # 这一行的价和撮合簿是 now 那一刻读的；算到要写时已经过去这么久，就宁可不动。
 # 拿旧数据下单比不动更糟（价格是实时变的东西）。
 DECISION_FRESH_SECONDS = 60
+# 刚写完的这么多秒里，我们手里的"我的价"快照可能还是写之前的（实时模式约 7 秒重读一次）。
+# 这段时间不拿"平台报的价"当证据，免得每一拍都重复下发同一个价；
+# 过了这段窗口还对我们上次写的价 —— 说明平台侧把价改回去了（重置 / 人工 / 别的客户端），
+# 必须重新主张（2026-12-01 线上：整批被重置成 50%，价格一直回不去）。
+OWN_WRITE_GRACE_SECONDS = 15.0
 RESUME_BACKOFF_SECONDS = 60      # 停售恢复请求失败后，多久再试（实时模式一拍 3 秒，必须退避）
 
 
@@ -379,14 +384,29 @@ class Pricing:
         if d.action != SET or d.target_pct_off is None:
             return d, ""
         target = float(d.target_pct_off)
-        if (ctx.policy.dedupe_writes and prev is not None and prev.pct_off is not None
-                and not prev.verify_fail
-                and abs(float(prev.pct_off) - target) < 1e-9):
-            # 平台上已经就是这个价了（上一次写成功、只是撮合簿还没刷新）——
+        # "平台上的价"以**平台这一刻报的 pctOff** 为准，不是"我上次写成功的那个"。
+        # 2026-12-01 线上：平台把我们的挂单整批重置回 50%（最贵），而我们记着上次写的是
+        # 93.1% —— 于是去重把每一次"改回 93.1"都吞了，界面上一直是"平台上已经就是这个价了"，
+        # 价格永远回不去（用户看到的是"决策说不用动"）。
+        # 但刚写完的十几秒里，"我的价"快照还可能是写之前的（实时模式 ~7 秒才重读一次），
+        # 这段时间不能拿它当证据 —— 否则每一拍都会重复下发同一个价。
+        same_target = (prev is not None and prev.pct_off is not None
+                       and not prev.verify_fail
+                       and abs(float(prev.pct_off) - target) < 1e-9)
+        known = d.my_pct_off is not None
+        just_wrote = (prev is not None and bool(prev.since)
+                      and (now - float(prev.since)) < OWN_WRITE_GRACE_SECONDS)
+        matches_platform = known and abs(float(d.my_pct_off) - target) < 0.05
+        if (ctx.policy.dedupe_writes and same_target
+                and (not known or just_wrote or matches_platform)):
+            # 平台上确实已经就是这个价了（上一次写成功、只是撮合簿还没刷新）——
             # 再发一次同样的 PUT 是纯浪费额度，还会让"写了几次"这件事失真。
             return self._hold(d, Reason.HOLD_NO_CHANGE,
                               control.text_for(Reason.HOLD_NO_CHANGE),
                               "平台上已经就是这个价了", keep_target=True), ""
+        if same_target and known and not matches_platform and not just_wrote:
+            self.log.warn(f"  {model_key}: 平台上的价是 {fmt(d.my_pct_off, 1)}%，"
+                          f"不是我们上次写的 {fmt(target, 1)}%（被改回去了）：重新下发")
 
         left = prev.cooldown_left(now, ctx.cooldown) if prev is not None else 0
         if left:

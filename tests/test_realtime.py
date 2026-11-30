@@ -201,6 +201,25 @@ class TestSession(unittest.TestCase):
         self.assertFalse(out["ok"])
         self.assertEqual(out["reason"], "no_catalog")
 
+    def test_a_platform_side_reset_is_reasserted(self):
+        """2026-12-01 线上：平台把我们的挂单整批改回 50%（最贵），引擎却一直说"不用动"。
+
+        去重原来只比"我上次写成功的价"：记着 93.1%，平台上其实是 50% -> 永远不再下发，
+        价格回不去。现在以平台这一刻报的 pctOff 为准。
+        """
+        rows = [row()]
+        session, hub, _, clock = self._session(rows)
+        session.tick()
+        self.assertEqual(len(hub.writes), 1)
+        for r in rows:                      # 平台侧把价改回 50%（最贵）
+            r["pctOff"] = 50.0
+            r["askInputPerMtok"] = f"{10.0 * 0.5:.6f}"
+            r["askOutputPerMtok"] = f"{50.0 * 0.5:.6f}"
+        clock.advance(30.0)
+        out = session.tick()
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(len(hub.writes), 2, "平台把价改回去了就必须重新写")
+
     def test_stale_own_price_blocks_the_tick(self):
         rows = [row()]
         session, _, _, clock = self._session(rows)
