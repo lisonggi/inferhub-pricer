@@ -18,7 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from inferhub_pricer.market import (DUMP_OUTLIER_RATIO, THIN_MIN_UNITS, collapse,
-                                   drop_my_stale, drop_stale, tick_of, view)
+                                   drop_my_stale, drop_stale, my_units, tick_of, view)
 
 
 class TestTick(unittest.TestCase):
@@ -143,6 +143,68 @@ class TestView(unittest.TestCase):
         kept, dropped = drop_stale(tiers, official, 14)
         self.assertEqual(dropped, 1)
         self.assertEqual(kept, ((0.1918, 215), (0.7, 300)))
+
+
+class TestMyBlockDoesNotSetTheMarket(unittest.TestCase):
+    """我占多数的档不能当主力价（线上 2026-11-30：cbcn 价格被自己钉在 93.1%）。
+
+    实测簿（`deepseek-v4-flash`，官方价 1.4，已扣掉我的 199 家）：
+        93.1% × 55（剩下的跟价）/ 81.4% × 73 / 67.8% × 136 / 50.1% × 145 / 50.0% × 209
+    93.1% 那一档本来是「我 199 + 跟价 55」—— 拿它当主力价，`稳价` 永远"已对齐"。
+    规则（`market._reference`）：同一价上的对手不到我这份挂单的 1/3（199/3 ≈ 66），
+    这一档就不算市场 —— 55 家跳过，73 家的 81.4% 算市场。
+    """
+
+    OFFICIAL = 1.4
+    RIVALS = ((0.0966, 55),      # 93.1%（我 199 家的那一档，扣完只剩 55）
+              (0.2604, 73),      # 81.4%
+              (0.4508, 136),     # 67.8%
+              (0.6986, 145),     # 50.1%
+              (0.7, 209))        # 50.0%
+
+    def test_tiers_where_i_dominate_are_skipped(self):
+        v = view(self.RIVALS, self.OFFICIAL, my_block=199)
+        self.assertAlmostEqual(v.ref_price, 0.2604, places=9)     # 81.4%
+        self.assertEqual(v.ref_units, 73)
+        # 最低价照旧如实：那是我的价，界面/不领跌都还要它
+        self.assertAlmostEqual(v.floor, 0.0966, places=9)
+
+    def test_a_small_block_does_not_skip_anything(self):
+        """只有 1 个号（opencode-go）时规则不起作用：55 家那档是真的市场。"""
+        v = view(self.RIVALS, self.OFFICIAL, my_block=1)
+        self.assertAlmostEqual(v.ref_price, 0.0966, places=9)
+
+    def test_landing_price_is_stable(self):
+        """抬到 81.4% 之后（那一档变成 73 家对手 + 我 199）就停住，不往上再跳一档。
+
+        扣完我之后，抬价前/后的对手簿是同一本（{55, 73, 136, 145, 209}），
+        所以主力价仍然是 81.4% —— 而那时它就是我的价，下一拍 anchor == 我的价 -> 不动。
+        少这一条就会变成棘轮：每次跳一档，一路跳到平台允许的最贵价。
+        """
+        v = view(self.RIVALS, self.OFFICIAL, my_block=199)
+        self.assertAlmostEqual(v.ref_price, 0.2604, places=9)      # 81.4% = 落点
+        self.assertEqual(v.ref_units, 73)
+
+    def test_when_every_tier_is_mine_fall_back_to_the_cheapest(self):
+        """全簿都是"我 + 零星跟价"：没有市场可言，退回最便宜那档（= 不动）。"""
+        v = view([(0.0966, 55), (0.2604, 40)], self.OFFICIAL, my_block=199)
+        self.assertAlmostEqual(v.ref_price, 0.0966, places=9)
+
+
+class TestMyUnits(unittest.TestCase):
+    """`my_units` 是"我这一整块挂单几家"的唯一定义（扣自己 / 判我占多数共用）。"""
+
+    def test_live_count_wins(self):
+        self.assertEqual(my_units(199, 342), 199)
+        self.assertEqual(my_units(1, 1), 1)
+
+    def test_zero_live_falls_back_to_the_account_total(self):
+        self.assertEqual(my_units(0, 342), 342)
+        self.assertEqual(my_units(None, 342), 342)
+
+    def test_nothing_known_means_one(self):
+        self.assertEqual(my_units(None, None), 1)
+        self.assertEqual(my_units(0, 0), 1)
 
 
 class TestDropMyStale(unittest.TestCase):

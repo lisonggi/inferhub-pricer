@@ -56,6 +56,10 @@ THIN_SHARE = 0.01
 STALE_TOLERANCE_PP = 1.0
 # 平台"最便宜的活跃价"最多能剔掉全簿的这么多家（超过就说明字段不可信，见 drop_stale）
 STALE_MAX_SHARE = 0.05
+# 一个价位要算"市场主力价"，同一价上的**对手**至少要我这份挂单的 1/3：
+# 再少就只是跟价的零星卖家（或者平台还没摘掉的我的其他号），拿它当主力价等于拿我自己的价。
+# 线上实测（2026-11-30，cbcn k=199）：55 家跟价 -> 跳过；73 家（81.4% 那一档）-> 算市场。
+MY_TIER_RIVALS_PER_MINE = 3
 DUMP_OUTLIER_RATIO = 4.0  # 最低价比次低便宜超过这么多倍 -> 僵尸挂单/恶意砸价
 MAD_SIGMA = 5.0           # 中位数 ± 这个倍数的稳健标准差以外 -> 离群
 
@@ -72,6 +76,25 @@ def tick_of(official) -> float:
     except (TypeError, ValueError):
         return 0.0
     return max(0.0, value) * TICK_PP / 100.0
+
+
+def my_units(live: Optional[int], my_total: Optional[int] = None) -> int:
+    """我这一整块挂单有几家（扣自己 / 判"我占多数"共用这一份口径）。
+
+    `routable` 读不到或平台报 0（额度抽干 / 冷却）都只说明"现在能接单的是 0 个"，
+    不代表我的挂单不在簿里 —— 那时按账号总数算；两个都不知道就按 1 家。
+    """
+    try:
+        value = int(live) if live is not None else 0
+    except (TypeError, ValueError):
+        value = 0
+    if value > 0:
+        return value
+    try:
+        total = int(my_total or 0)
+    except (TypeError, ValueError):
+        total = 0
+    return max(1, total) if total > 0 else 1
 
 
 def collapse(prices: Iterable[float], official) -> Tiers:
@@ -146,12 +169,7 @@ def minus_me(tiers: Sequence[Tuple[float, int]],
     # 平台报 0 个能接单（额度抽干 / 冷却）时，我的挂单往往还挂在簿里 —— 这时按
     # **账号总数**扣（实测：簿里 81.4% × 82 家 = 我全部的 82 个号，主力价就成了我自己）。
     # 认不出来时退回"至少扣 1 家"，方向同样是"宁可多扣"（主力价往上移 = 抬价）。
-    if live is None:
-        budget = 1
-    elif int(live) > 0:
-        budget = int(live)
-    else:
-        budget = max(1, int(my_total or 0))
+    budget = my_units(live, my_total)
 
     current = None
     prices: list = []
@@ -439,11 +457,14 @@ class MarketView:
 
 
 def view(tiers: Sequence[Tuple[float, int]], official=None, sus_pct: float = 0.0,
-         ratio: float = DUMP_OUTLIER_RATIO) -> MarketView:
-    """阶梯 -> 市场视图。tiers 必须是升序的 ((价位, 家数), ...)，含我。
+         ratio: float = DUMP_OUTLIER_RATIO, my_block: int = 0) -> MarketView:
+    """阶梯 -> 市场视图。tiers 必须是升序的 ((价位, 家数), ...)，已扣掉我。
 
-    这里**不扣自己**（那是 `minus_me` 的事，需要知道"我在哪一档、几家"）。
+    这里**不再扣自己**（那是 `minus_me` 的事，需要知道"我在哪一档、几家"）。
     调用顺序：`view(minus_me(簿, 我的价位, k)[0], official, sus_pct)`。
+
+    `my_block` = 我这一整块挂单有几家（`my_units()`）。给了它，**我占多数的档就不当
+    主力价**（见 `_reference`）—— 否则主力价永远等于我自己的价，价格被自己钉死。
     """
     kept, flag, note = legit(tiers, official, sus_pct, ratio)
     if not kept:
@@ -452,7 +473,7 @@ def view(tiers: Sequence[Tuple[float, int]], official=None, sus_pct: float = 0.0
     floor, floor_units = kept[0]
     sellers = sum(c for _, c in kept)
     second, second_units = (kept[1] if len(kept) > 1 else (None, 0))
-    ref_price, ref_units, thin_units = _reference(kept, sellers)
+    ref_price, ref_units, thin_units = _reference(kept, sellers, my_block)
 
     return MarketView(floor=floor, floor_units=floor_units,
                       ref_price=ref_price, ref_units=ref_units, thin_units=thin_units,
@@ -460,12 +481,24 @@ def view(tiers: Sequence[Tuple[float, int]], official=None, sus_pct: float = 0.0
                       max_price=kept[-1][0], flag=flag, note=note)
 
 
-def _reference(tiers: Tiers, sellers: int) -> Tuple[Optional[float], int, int]:
-    """跳过零星小档，取第一个有分量的价位（全都很零星时退回最便宜那一档）。"""
+def _reference(tiers: Tiers, sellers: int, my_block: int = 0) -> Tuple[Optional[float], int, int]:
+    """跳过零星小档，取第一个有分量的价位（全都很零星时退回最便宜那一档）。
+
+    `my_block` > 0 时再加一条：**我加进去会占超过 3/4 的档不算市场主力价**。
+    因为扣自己只扣 k 家，那一档剩下的都是"跟我同价的零星卖家"（很多时候是跟价机器人，
+    或者平台还没摘掉的我的其他号），拿它当主力价 = 拿我自己的价当市场价，于是
+    「稳价」永远"已对齐"，价格被自己钉在最便宜的位置（2026-11-30 线上：cbcn 停在
+    93.1%，比下一个卖家便宜 11.7pp）。
+
+    判据是"这一档的对手有没有到我这份挂单的三分之一"：`k / (k + count) ≤ 3/4
+    ⟺ count ≥ k/3`。这样选出来的价位是**稳定的**（落上去之后我不再占那么多 →
+    下一拍不会继续往上跳），不会变成"每次跳一档、一路跳到最贵"的棘轮。
+    """
     need = max(int(THIN_MIN_UNITS), int(math.ceil(sellers * THIN_SHARE)))
+    block = max(0, int(my_block or 0))
     thin = 0
     for price, count in tiers:
-        if count >= need:
+        if count >= need and (block <= 0 or count * MY_TIER_RIVALS_PER_MINE >= block):
             return price, count, thin
         thin += count
     return tiers[0][0], tiers[0][1], 0

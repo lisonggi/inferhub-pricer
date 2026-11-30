@@ -165,7 +165,9 @@ class TestSettleWindowDoesNotFlip(unittest.TestCase):
                           my_live=199, also_mine=(50.0,), mine_age=8.0, sales={})
         self.assertEqual(f.removed, 199, "只扣我这一份")
         self.assertEqual(f.floor_units, 16, "我这一档里只剩 16 个对手")
-        self.assertAlmostEqual(pct_of(OFFICIAL, f.ref_price), 86.3, places=1)
+        # 扣完只剩 16 家（不到我 199 家的一半）-> 这一档不参与选主力价，
+        # 主力价落到下一个有分量的真对手档（见 market._reference / 2026-11-30）
+        self.assertAlmostEqual(pct_of(OFFICIAL, f.ref_price), 67.8, places=1)
         self.assertEqual(f.sellers, 16 + 136 + 364, "对手的聚集档一家都不能少")
 
 
@@ -193,7 +195,9 @@ class TestPlatformFieldGlitch(unittest.TestCase):
         for active_pct in (14, 50, 99.5, None):
             with self.subTest(cheapestActivePct=active_pct):
                 f = self._facts(active_pct)
-                self.assertAlmostEqual(pct_of(self.OFFICIAL, f.ref_price), 86.3, places=1)
+                # 我 199 家占着 86.3% 那一档（扣完只剩 16 家）-> 它不算主力价；
+                # 主力价是下一个有分量的真对手档 67.8%
+                self.assertAlmostEqual(pct_of(self.OFFICIAL, f.ref_price), 67.8, places=1)
                 d = control.decide(f, None, p)
                 self.assertNotEqual(d.target_pct_off, 50.0,
                                     f"主力价被字段带偏了：{d.note}")
@@ -201,7 +205,10 @@ class TestPlatformFieldGlitch(unittest.TestCase):
     def test_a_glitched_field_does_not_wipe_the_opponents(self):
         f = self._facts(50)
         self.assertEqual(f.removed, 199, "只扣我这一份")
-        self.assertEqual(f.sellers, 16 + 136 + 145 + 364)
+        kept = {round(pct_of(self.OFFICIAL, p), 1): c for p, c in f.rival_book}
+        self.assertEqual(kept.get(67.8), 136)
+        self.assertEqual(kept.get(50.1), 145)
+        self.assertEqual(kept.get(50.0), 364)
 
 
 class TestCapIsAGuardrailNotAPrice(unittest.TestCase):
@@ -233,6 +240,68 @@ class TestCapIsAGuardrailNotAPrice(unittest.TestCase):
         d2 = control.decide(f2, None, p2)
         self.assertEqual(d2.action, control.SET, f"取消封顶后应该动：{d2.note}")
         self.assertAlmostEqual(d2.target_pct_off, 85.3, places=1)
+
+
+class TestMyBlockDoesNotPinThePrice(unittest.TestCase):
+    """2026-11-30 线上：cbcn 价格被自己钉在 93.1%（比下一个卖家便宜 11.7pp）。
+
+    原因不是扣自己扣错了，而是**扣完还剩 55 家跟我同价** —— 主力价落在"我这一档"上，
+    `稳价` 永远"已对齐"。规则：我加进去会占 ≥ 2/3 的档不算主力价（market._reference）。
+    """
+
+    OFFICIAL = 1.4
+    MINE = 199
+    TOTAL = 342
+    # [价位, 家数]：我 199 家在 93.1%，其余是对手的档
+    BOOK = [[0.0966, 254],      # 93.1%（我 199 + 跟价 55）
+            [0.2604, 73],       # 81.4%
+            [0.4508, 136],      # 67.8%
+            [0.6986, 145],      # 50.1%
+            [0.7, 209]]         # 50.0%
+
+    def _facts(self, my_pct):
+        row = {"officialInputPerMtok": str(self.OFFICIAL), "pctOff": str(my_pct),
+               "askInputPerMtok": str(price_of(self.OFFICIAL, my_pct)), "enabled": True}
+        return sensing.build(row, {"pricePointsIn": [list(x) for x in self.BOOK]}, {},
+                             "cc/m1", my_live=self.MINE, my_total=self.TOTAL, sales={})
+
+    def test_steady_raises_off_my_own_price(self):
+        p = resolve({"strategy": "steady", "max_pct_off": 99.0}, "cc/m1")
+        f = self._facts(93.1)
+        self.assertAlmostEqual(pct_of(self.OFFICIAL, f.ref_price), 81.4, places=1)
+        d = control.decide(f, None, p)
+        self.assertEqual(d.action, control.SET, d.note)
+        self.assertAlmostEqual(d.target_pct_off, 81.4, places=1)
+
+    def test_it_stops_after_one_move(self):
+        """落到 81.4% 之后必须停住 —— 不然就是一路跳到平台最贵价的棘轮。"""
+        p = resolve({"strategy": "steady", "max_pct_off": 99.0}, "cc/m1")
+        book = [[0.0966, 55],                 # 93.1%：我已经离开，只剩跟价的 55 家
+                [0.2604, 73 + self.MINE],     # 81.4%：我 199 + 对手 73
+                [0.4508, 136], [0.6986, 145], [0.7, 209]]
+        row = {"officialInputPerMtok": str(self.OFFICIAL), "pctOff": "81.4",
+               "askInputPerMtok": str(price_of(self.OFFICIAL, 81.4)), "enabled": True}
+        f = sensing.build(row, {"pricePointsIn": book}, {}, "cc/m1",
+                          my_live=self.MINE, my_total=self.TOTAL, sales={})
+        d = control.decide(f, None, p)
+        self.assertEqual(d.action, control.HOLD, d.note)
+        self.assertEqual(d.reason, control.Reason.HOLD_AT_TARGET)
+
+    def test_a_single_account_platform_is_untouched(self):
+        """opencode-go 只有 1 个号：我占不到多数，主力价照旧是最便宜的有分量档。"""
+        p = resolve({"strategy": "steady", "max_pct_off": 99.0}, "og/m1")
+        book = [[0.0966, 8],        # 93.1%：我 1 家 + 7 个对手（真实市场）
+                [0.2604, 73],       # 81.4%
+                [0.4508, 136],      # 67.8%
+                [0.7, 209]]         # 50.0%
+        row = {"officialInputPerMtok": str(self.OFFICIAL), "pctOff": "93.1",
+               "askInputPerMtok": str(price_of(self.OFFICIAL, 93.1)), "enabled": True}
+        f = sensing.build(row, {"pricePointsIn": book}, {}, "og/m1",
+                          my_live=1, my_total=1, sales={})
+        self.assertEqual(f.ref_units, 7, "扣掉我 1 家，还剩 7 个对手")
+        self.assertAlmostEqual(pct_of(self.OFFICIAL, f.ref_price), 93.1, places=1)
+        d = control.decide(f, None, p)
+        self.assertEqual(d.action, control.HOLD, d.note)
 
 
 class TestPausedSnapshot(unittest.TestCase):

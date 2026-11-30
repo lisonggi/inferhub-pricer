@@ -175,6 +175,7 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
     prev_prices = tuple(price_of(official, p) for p in also_mine if p is not None)
     settle = mine_age is not None and float(mine_age) <= BOOK_SETTLE_SECONDS
     mine = (my_ask, *prev_prices)          # 现价在前；settle 时 minus_me 会旧价优先
+    block = market_mod.my_units(my_live, my_total)
     rival, removed = market_mod.minus_me(
         book, mine, my_live, my_total=my_total, settle=settle)
     # 我的写入还没生效时（额度抽干 / 冷却），簿里某一档其实是我自己 —— 按
@@ -188,14 +189,16 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
     # 剔之前后主力价如果挪了 2.5pp 以上，说明这个字段说的不是这本簿（抽风），整体不剔。
     stale_tiers, stale = market_mod.drop_stale(rival, official, row.get("cheapestActivePct"))
     if stale_tiers != rival:
-        before = market_mod.view(rival, official, sus_pct=sus_pct).ref_price
-        after = market_mod.view(stale_tiers, official, sus_pct=sus_pct).ref_price
+        before = market_mod.view(rival, official, sus_pct=sus_pct, my_block=block).ref_price
+        after = market_mod.view(stale_tiers, official, sus_pct=sus_pct, my_block=block).ref_price
         shift = _ref_shift_pp(before, after, official)
         if shift > STALE_MAX_REF_SHIFT_PP:
             stale_tiers, stale = rival, 0
     rival = stale_tiers
     stale += stale_mine
-    view = market_mod.view(rival, official, sus_pct=sus_pct)   # 「市场价」的唯一算法
+    # 「市场价」的唯一算法。`my_block` 让"我占多数的档"不参与选主力价 ——
+    # 否则主力价就是我自己，价格被自己钉死（见 market._reference）。
+    view = market_mod.view(rival, official, sus_pct=sus_pct, my_block=block)
 
     depth_below = 0
     if my_ask:
