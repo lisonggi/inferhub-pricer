@@ -469,6 +469,36 @@ class TestRun(ServerTestBase):
         self.assertTrue(out["applied"])
         self.assertIn(99.5, [w[2] for w in (self.plat.write_log or [])])
 
+    def test_manual_lock_can_be_released(self):
+        """手动锁可以单个解除，也能一键全解：解除后行上不再显示"手动锁"。"""
+        self.put("/api/config", {"dry_run": True})
+        self.post("/api/run", {})
+        self.wait_job()
+        self.put("/api/config", {"dry_run": False})
+        self.post("/api/ask", {"slug": "cc", "uuid": "cc-opus", "pctOff": 96.5, "force": True})
+        self.post("/api/ask", {"slug": "cc", "uuid": "cc-sonnet", "pctOff": 96.5, "force": True})
+        rows = {r["uuid"]: r for r in self.get("/api/snapshot")["rows"]}
+        self.assertEqual(rows["cc-opus"]["stateLabel"], "手动锁")
+        self.assertEqual(rows["cc-sonnet"]["stateLabel"], "手动锁")
+
+        # 单个解除：只解这一个，另一个还锁着
+        model = next(r["model"] for r in rows.values() if r["uuid"] == "cc-opus")
+        out = self.post("/api/manual/unlock", {"models": [model]})
+        self.assertEqual(out["freed"], 1)
+        rows = {r["uuid"]: r for r in self.get("/api/snapshot")["rows"]}
+        self.assertIsNone(rows["cc-opus"]["manualUntil"])
+        self.assertNotEqual(rows["cc-opus"]["stateLabel"], "手动锁")
+        self.assertEqual(rows["cc-sonnet"]["stateLabel"], "手动锁")
+
+        # 一键全解
+        out = self.post("/api/manual/unlock", {})
+        self.assertEqual(out["freed"], 1)
+        rows = {r["uuid"]: r for r in self.get("/api/snapshot")["rows"]}
+        self.assertIsNone(rows["cc-sonnet"]["manualUntil"])
+        # 再点一次：没有锁了，不报错
+        self.assertEqual(self.post("/api/manual/unlock", {})["freed"], 0)
+        self.put("/api/config", {"dry_run": True})
+
     def test_auto_toggle(self):
         self.assertTrue(self.post("/api/auto", {"enabled": True})["autoRun"])
         self.assertFalse(self.post("/api/auto", {"enabled": False})["autoRun"])

@@ -1105,6 +1105,38 @@ class Console:
         self.bump()
         return out
 
+    def manual_unlock(self, models=None) -> dict:
+        """解除手动锁（= 允许引擎按档位重新定价）。给了模型就只解这些，不给就全解。
+
+        锁本来是 15 分钟自动过期的；这个按钮是"我不想等了"。解除之后**价格不会自己动**，
+        下一轮引擎按档位锚点重算，该改才改。
+        """
+        now = time.time()
+        store = Store(self.state)
+        names = [str(m).strip() for m in (models or []) if str(m).strip()]
+        if names:
+            freed = [n for n in names if store.manual(n, now) is not None]
+            for name in freed:
+                store.drop_manual(name)
+        else:
+            freed = store.locked_models(now)
+            store.drop_all_manual()
+        self._patch_rows(freed,
+                         manualUntil=None, action="hold",
+                         reason=control.Reason.HOLD_NO_CHANGE.value,
+                         reasonKind=control.kind_for(control.Reason.HOLD_NO_CHANGE),
+                         stateLabel=control.state_label(control.Reason.HOLD_NO_CHANGE),
+                         actionLabel="不动",
+                         reasonText="已解除手动锁：下一轮按档位重新定价")
+        self.save_state()
+        self.bump()
+        if freed:
+            self.log.info(f"解除手动锁：{len(freed)} 个模型"
+                          f"（{'、'.join(freed[:5])}{'…' if len(freed) > 5 else ''}）")
+        else:
+            self.log.info("解除手动锁：当前没有处于手动锁的模型")
+        return {"ok": True, "freed": len(freed), "models": freed}
+
     def caps_clear(self, models=None) -> dict:
         """清除单独设的折扣范围：给了模型名就只清这些，不给就一键清掉全部（回到全局值）。"""
         res = self.range_clear(models)
@@ -1939,6 +1971,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(CONSOLE.caps_clear(body.get("models") or []))
             if path == "/api/halt/clear":
                 return self._json(CONSOLE.halt_clear(body.get("models") or []))
+            if path == "/api/manual/unlock":
+                return self._json(CONSOLE.manual_unlock(body.get("models") or []))
             if path == "/api/sell":
                 return self._json(CONSOLE.start_sell(
                     body.get("models") or [],

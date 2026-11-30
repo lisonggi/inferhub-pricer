@@ -126,6 +126,13 @@ export const api = {
   capsClear: (models: string[] = []) =>
     req<CapsResult>("/api/caps/clear", { method: "POST", body: JSON.stringify({ models }) }),
 
+  // ---- 手动锁（手动改价后 15 分钟内引擎不覆盖；这里提前解掉）----
+  manualUnlock: (models: string[] = []) =>
+    req<{ ok: boolean; freed: number; models: string[] }>("/api/manual/unlock", {
+      method: "POST",
+      body: JSON.stringify({ models }),
+    }),
+
   // ---- 账号管理 ----
   accounts: (slug = "") =>
     req<AccountList>(`/api/accounts${slug ? `?slug=${encodeURIComponent(slug)}` : ""}`),

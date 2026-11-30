@@ -356,6 +356,18 @@ class Store:
     def drop_manual(self, model: str) -> None:
         self._read("manual").pop(model, None)
 
+    def locked_models(self, now: float) -> List[str]:
+        """现在还在锁定期里的模型（顺手把过期的清掉）。"""
+        raw = self._read("manual")
+        out = []
+        for model in list(raw):
+            rec = ManualRecord.from_dict(model, raw.get(model))
+            if rec is None or rec.expired(now):
+                raw.pop(model, None)
+                continue
+            out.append(model)
+        return out
+
     def drop_all_manual(self) -> int:
         raw = self._read("manual")
         n = len(raw)

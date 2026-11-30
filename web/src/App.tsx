@@ -523,6 +523,22 @@ export default function App() {
     [refreshLive]
   )
 
+  const unlockManual = useCallback(
+    async (models: string[]) => {
+      try {
+        const out = await api.manualUnlock(models)
+        toast.success(
+          out.freed ? `已解除 ${out.freed} 个模型的手动锁` : "当前没有处于手动锁的模型",
+          { description: out.freed ? "下一轮就按档位重新定价" : "手动锁 15 分钟会自动过期" }
+        )
+      } catch (e) {
+        toast.error("解除失败", { description: (e as Error).message })
+      }
+      await refreshLive(true)
+    },
+    [refreshLive]
+  )
+
   const setSell = useCallback(
     async (models: string[], enabled: boolean, minutes?: number) => {
       try {
@@ -831,6 +847,7 @@ export default function App() {
                 onClearCaps={clearCaps}
                 onOpenRange={setRangeModels}
                 onClearHalt={clearHalt}
+                onUnlockManual={unlockManual}
                 onSetSell={setSell}
                 sellJob={status?.sell}
                 deskTs={status?.deskTs ?? null}
@@ -844,6 +861,7 @@ export default function App() {
                   onOpenPrice={setPriceRow}
                   onSetSell={setSell}
                   onClearHalt={clearHalt}
+                  onUnlockManual={unlockManual}
                   onClearCap={clearCaps}
                 />
               </div>
@@ -888,6 +906,7 @@ export default function App() {
               onOpenPrice={setPriceRow}
               onSetSell={setSell}
               onClearHalt={clearHalt}
+              onUnlockManual={unlockManual}
               onClearCap={clearCaps}
               lateAfter={Math.max(120, (status?.intervalSeconds ?? 300) * 1.5)}
             />

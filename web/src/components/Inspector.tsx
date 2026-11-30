@@ -20,6 +20,7 @@ interface Props {
   onOpenPrice: (row: Row) => void
   onSetSell: (models: string[], enabled: boolean, minutes?: number) => Promise<void>
   onClearHalt: (models: string[]) => Promise<void>
+  onUnlockManual: (models: string[]) => Promise<void>
   onClearCap: (models: string[]) => Promise<void>
   /** 数据超过这个年龄才算"那一轮真迟到了"（秒）；正常轮询间隔内的年龄只是信息 */
   lateAfter?: number
@@ -78,6 +79,10 @@ export function Inspector(props: Props) {
       if (!Number.isFinite(n) || n < 0) return
       await props.onSetSell([row.model], false, Math.round(n))
     })
+
+  const unlock = () => run(async () => {
+    await props.onUnlockManual([row.model])
+  })
 
   return (
     <aside className="w-full shrink-0 border-t border-border px-3 py-3 xl:h-full xl:w-[380px] xl:min-h-0 xl:overflow-y-auto xl:border-l xl:border-t-0">
@@ -297,7 +302,20 @@ export function Inspector(props: Props) {
         {row.manualUntil !== null && row.manualUntil !== undefined && (
           <Field
             label="手动锁"
-            value={`还剩 ${Math.max(0, Math.ceil((row.manualUntil - now / 1000) / 60))} 分钟`}
+            value={
+              <span className="flex items-center justify-end gap-1.5">
+                <span>还剩 {Math.max(0, Math.ceil((row.manualUntil - now / 1000) / 60))} 分钟</span>
+                <button
+                  type="button"
+                  disabled={busy || working}
+                  onClick={() => void unlock()}
+                  className="rounded-sm border border-border px-1.5 py-px text-[10px] text-muted-foreground hover:border-primary/60 hover:text-primary disabled:opacity-50"
+                  title="解掉这个模型的手动锁，下一轮立刻按档位重新定价"
+                >
+                  解除
+                </button>
+              </span>
+            }
             tone="text-warning"
             title="这个价是你手动定的：锁定期内引擎不覆盖它。到期自动回到档位；换档位会立刻解锁"
           />

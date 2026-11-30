@@ -24,6 +24,7 @@ interface Props {
   onSetCaps: (models: string[], value: number) => Promise<void>
   onClearCaps: (models: string[]) => Promise<void>
   onOpenRange: (models: string[]) => void
+  onUnlockManual: (models: string[]) => Promise<void>
   onClearHalt: (models: string[]) => Promise<void>
   onSetSell: (models: string[], enabled: boolean, minutes?: number) => Promise<void>
   sellJob?: Status["sell"]
@@ -179,6 +180,11 @@ export function DeskTable(props: Props) {
   // 「熔断」= 真的在熔断期里（可解除）。防砸价 / 额度用完 / 价格异常 只是"这一轮被拒绝"，
   // 拿 reasonKind === "safety" 当熔断计数，就会得到一个点了没用的按钮。
   const haltCount = rows.filter((r) => r.halted).length
+  // 「手动锁」= 手动改价后引擎暂不覆盖的窗口（可以提前解掉）
+  const nowSec = Date.now() / 1000
+  const lockedRow = (r: Row) =>
+    r.manualUntil !== null && r.manualUntil !== undefined && r.manualUntil > nowSec
+  const manualCount = rows.filter(lockedRow).length
   const dumpingCount = rows.filter((r) => r.dumping).length
   const cappedRows = rows.filter((r) => r.capped)
   const sum = snap?.summary
@@ -382,6 +388,18 @@ export function DeskTable(props: Props) {
             解除熔断 {haltCount}
           </Button>
         )}
+        {manualCount > 0 && (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-6 px-1.5 text-[11px] text-warning"
+            disabled={working}
+            onClick={() => void run(() => props.onUnlockManual([]))}
+            title="把手动锁全部解掉，下一轮立刻按档位重新定价（不然要等 15 分钟自动过期）"
+          >
+            解除手动锁 {manualCount}
+          </Button>
+        )}
         {dumpingCount > 0 && (
           <span
             className="text-[11px] text-destructive"
@@ -566,11 +584,22 @@ export function DeskTable(props: Props) {
                               {Math.abs(r.deltaPp).toFixed(1)}pp
                             </span>
                           )}
+                          {lockedRow(r) && (
+                            <button
+                              type="button"
+                              onClick={() => void run(() => props.onUnlockManual([r.model]))}
+                              disabled={locked}
+                              className="rounded-sm border border-border px-1.5 py-px text-[10px] text-muted-foreground hover:border-primary/60 hover:text-primary disabled:opacity-50"
+                              title="解掉这个模型的手动锁，下一轮立刻按档位重新定价"
+                            >
+                              解锁
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => props.onOpenPrice(r)}
                             className="rounded-sm border border-border px-1.5 py-px text-[10px] text-muted-foreground hover:border-primary/60 hover:text-primary"
-                            title="手动改这个模型的折扣，或设它的最高折扣"
+                            title="手动改这个模型的折扣，或设它的折扣范围"
                           >
                             手动改价
                           </button>
