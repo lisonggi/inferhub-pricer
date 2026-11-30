@@ -61,6 +61,17 @@ def count_at(book, price) -> int:
     return 0
 
 
+def _ref_shift_pp(before, after, official) -> float:
+    """两个价位（具体价格）换成折扣之后的差（pp）。算不出来就当 0（不拦）。"""
+    try:
+        off = float(official or 0.0)
+        if off <= 0 or not before or not after:
+            return 0.0
+        return abs(100.0 * (float(before) - float(after)) / off)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 # ---------------------------------------------------------------------------
 # 事实
 # ---------------------------------------------------------------------------
@@ -112,6 +123,11 @@ class ModelFacts:
 # ---------------------------------------------------------------------------
 # 撮合簿 40~60 秒才刷新；这段时间里簿里还是我上一档的价（决定先扣哪一档）。
 BOOK_SETTLE_SECONDS = 90.0
+
+# 「剔除死挂单」最多允许把市场主力价挪动这么多 pp。平台那个字段（cheapestActivePct）
+# 偶尔会抽风（2026-11-30：14 -> 50），照它剔会把真实对手整片抹掉，主力价一次挪 18pp，
+# 价格就被顶到平台的极端价位。字段只该用来清掉"便宜一点的零星僵尸单"，挪不动这么多。
+STALE_MAX_REF_SHIFT_PP = 2.5
 
 
 def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
@@ -168,8 +184,16 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
         recent=(price_of(official, p) for p in also_mine if p is not None),
         my_total=my_total)
     # 剔掉接不了单的死挂单（额度抽干 / 冷却）。平台自己报了"最便宜的活跃价"，
-    # 簿里比它便宜 1pp 以上的档全是死挂单 —— 包括我自己抽干后的旧价。
-    rival, stale = market_mod.drop_stale(rival, official, row.get("cheapestActivePct"))
+    # 簿里比它便宜 1pp 以上的档是死挂单 —— 但只允许它剔"零星的一小撮"：
+    # 剔之前后主力价如果挪了 2.5pp 以上，说明这个字段说的不是这本簿（抽风），整体不剔。
+    stale_tiers, stale = market_mod.drop_stale(rival, official, row.get("cheapestActivePct"))
+    if stale_tiers != rival:
+        before = market_mod.view(rival, official, sus_pct=sus_pct).ref_price
+        after = market_mod.view(stale_tiers, official, sus_pct=sus_pct).ref_price
+        shift = _ref_shift_pp(before, after, official)
+        if shift > STALE_MAX_REF_SHIFT_PP:
+            stale_tiers, stale = rival, 0
+    rival = stale_tiers
     stale += stale_mine
     view = market_mod.view(rival, official, sus_pct=sus_pct)   # 「市场价」的唯一算法
 

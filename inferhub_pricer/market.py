@@ -54,6 +54,8 @@ THIN_SHARE = 0.01
 # （platform 的 `cheapestActivePct`，实测 2026-11-22：簿里有人挂在 95.1%，
 #   但平台说最便宜的活跃价是 93% —— 那 2pp 的差距全是接不了单的死挂单，包括我自己）
 STALE_TOLERANCE_PP = 1.0
+# 平台"最便宜的活跃价"最多能剔掉全簿的这么多家（超过就说明字段不可信，见 drop_stale）
+STALE_MAX_SHARE = 0.05
 DUMP_OUTLIER_RATIO = 4.0  # 最低价比次低便宜超过这么多倍 -> 僵尸挂单/恶意砸价
 MAD_SIGMA = 5.0           # 中位数 ± 这个倍数的稳健标准差以外 -> 离群
 
@@ -100,7 +102,7 @@ def minus_me(tiers: Sequence[Tuple[float, int]],
              live: Optional[int],
              my_total: Optional[int] = None,
              settle: bool = False) -> Tuple[Tiers, int]:
-    """把我在撮合簿里占的 `live` 家扣掉。返回 (对手簿, 实际扣掉几家)。
+    """把我在撮合簿里占的那**一整份**挂单扣掉。返回 (对手簿, 实际扣掉几家)。
 
     参数
         tiers      撮合簿（含我），升序 ((价位, 家数), ...)
@@ -108,24 +110,35 @@ def minus_me(tiers: Sequence[Tuple[float, int]],
         live       我在架账号数（= /publisher/pool 的 routable）
         my_total   我的账号总数（= /publisher/pool 的 total）。只在 `live <= 0` 时用到：
                    平台"0 个能接单"不等于"我的挂单不在簿里"，那时按账号总数扣
-        settle     刚改完价（≤ BOOK_SETTLE_SECONDS）。平台上会同时保留旧价和现价两份
-                   我的整块挂单；此时旧价优先扣，并给现价那一档补扣一份（仅当该档家数
-                   至少等于我的在架数，说明它确实容得下我的整块挂单）。
+        settle     刚改完价（≤ BOOK_SETTLE_SECONDS）。保留这个入参只是为了兼容调用方：
+                   **扣哪一档现在只由"家数"决定**，见下。
+
+    ## 只扣一档，挑"最像我的那一档"
+
+    我的账号是一整块，在簿里占一个价位；我的价（现价 / 最近写过的价）可能有好几个，
+    但**只有一个价位真的端着我这份挂单**。所以：
+
+        候选 = 我的价位里、家数 >= 我这份挂单（budget）的那些档
+        选**家数最少**的那个（= 我的整块 + 最少的对手）
+
+    为什么不是"每档都扣"（旧版的 settle 就是这么干的，线上出了两次事故）：
+
+        · 2026-11-29 16:05 UTC：我 199 个号在 86.3%，旧价 50.0% 那一档其实全是
+          对手（364 家）。旧逻辑先扣旧价 → 把 199 个对手抹掉，主力价从 86.3% 跳到
+          50.0%，于是"抬价"到 50.0%（平台允许的最贵价），下一拍再让回来。
+        · 刚改完价时也是一样：平台要 ~30 秒才把我的新价挂上去，这段时间旧价那档
+          是**对手**，扣它等于帮对手减供。
+
+    `settle` 期间仍然要防"同一块挂单被平台暂时挂两份"（旧价 + 现价各一份）：
+    这时两个候选档的家数都接近 budget（多出来的只是零星对手），两个都扣是安全的。
+    所以第二个候选只在**家数 <= budget × 1.5** 时才补扣 —— 一个真对手的聚集档
+    不会恰好只比我这份挂单多 50% 以内。
 
     最少扣 1 家：`live` 读不到、或者平台此刻报 0（额度抽干 / 冷却）都只说明
     "现在能接单的是 0 个"，**不代表我的挂单不在簿里**。真扣 0 家的话，我那一档
     就会被当成市场主力价 —— 策略就会"跟主力保持同价"甚至跟着自己往下让。
     宁可多扣 1 家（方向是让市场主力价往上移 = 抬价，不亏钱），也不能把自己的挂单
     当成对手。
-
-    为什么总额度跨价位共用：不管是现价还是旧价，我的账号总数就是 `live`；
-    按价位分别扣 `live` 会把对手一起扣掉，市场主力价被推到更贵的地方。
-
-    `settle` 是唯一的例外：实测平台在刚改完价的几秒里会把**同一批**账号同时挂在
-    旧价和现价两档（两档都各有一整份 `live`）。这时只扣一档会留下一整份自己，
-    主力价就在两档之间来回跳（2026-11-29 线上：80% ↔ 84.1%）。所以旧价先扣，
-    现价只在"这一档至少有 `live` 家"时再补扣一份；小于 `live` 的现价档说明我的新价
-    还没发布，那些是对手，不能扣。
     """
     units = [(float(p), int(c)) for p, c in (tiers or ()) if p and int(c or 0) > 0]
     if not units:
@@ -154,46 +167,77 @@ def minus_me(tiers: Sequence[Tuple[float, int]],
         if any(close_price(target, seen) for seen in prices):
             continue
         prices.append(target)
+    if not prices:
+        return tuple(units), 0
 
-    order = prices
-    if settle and len(prices) > 1:
-        # 旧价优先：平台还没把我的新价挂上去时，旧价那档才是我。
-        order = prices[1:] + prices[:1]
-
-    original_current = next((c for p, c in units if current is not None
-                             and close_price(p, current)), 0)
-    removed = 0
-    left = budget
-    for target in order:
-        if left <= 0:
-            break
+    # 每个我的价位在簿里对应哪一档（含家数）
+    candidates: list = []          # [(家数, 优先级, 索引, 价位)]
+    for order_index, target in enumerate(prices):
         for i, (p, count) in enumerate(units):
-            if not close_price(p, target):
-                continue
-            take = min(count, left)
-            removed += take
-            left -= take
-            if count - take > 0:
-                units[i] = (p, count - take)
-            else:
-                units.pop(i)
-            break
+            if close_price(p, target):
+                candidates.append((count, order_index, i, p))
+                break
 
-    # 刚改完价时平台会保留旧价 + 现价两份我的整块挂单。上面的共享额度已经被旧价
-    # 吃掉，这里把现价那一档补扣到"只剩对手"（只在该档至少容得下我一整份时）。
-    if settle and current is not None and original_current >= budget:
-        desired = max(0, original_current - budget)
-        for i, (p, count) in enumerate(units):
-            if not close_price(p, current):
-                continue
-            if count > desired:
-                take = count - desired
+    take_at = None                 # (索引, 价位, 扣多少) —— 只在"有档装得下我"时用
+    if candidates:
+        # 只有"装得下我这一份"的档才可能是我的；取其中家数最少的
+        holders = [c for c in candidates if c[0] >= budget]
+        if holders:
+            count, _order, index, price = min(holders, key=lambda c: (c[0], c[1]))
+            take_at = (index, price, min(count, budget))
+    else:
+        return tuple(units), 0
+
+    if take_at is None:
+        # 哪一档都装不下我：说明我的号被平台拆在几个价位上（部分发布 / 部分摘掉）。
+        # 这时按"总额度共用"跨价位扣，扣满 budget 就停 —— 绝不超扣。
+        removed = 0
+        left = budget
+        for target in prices:
+            if left <= 0:
+                break
+            for i, (p, count) in enumerate(units):
+                if not close_price(p, target):
+                    continue
+                take = min(count, left)
                 removed += take
+                left -= take
                 if count - take > 0:
                     units[i] = (p, count - take)
                 else:
                     units.pop(i)
-            break
+                break
+        return tuple(units), removed
+
+    removed = 0
+    index, primary_price, take = take_at
+    if take > 0:
+        count = units[index][1]
+        removed += take
+        if count - take > 0:
+            units[index] = (primary_price, count - take)
+        else:
+            units.pop(index)
+
+    # 刚改完价：同一块挂单可能被平台暂时挂在旧价和现价两份。只补扣那些
+    # "家数 ≈ 我这一份"的档（多出来的零星对手不影响判断），绝不碰对手的聚集档。
+    if settle and removed:
+        limit = budget + max(1, budget // 2)          # 1.5 × budget
+        for count, _order, _index, price in sorted(candidates, key=lambda c: c[0]):
+            if close_price(price, primary_price):
+                continue                               # 这一档刚扣过
+            if not (budget <= count <= limit):
+                continue
+            for i, (p, current_count) in enumerate(units):
+                if not close_price(p, price):
+                    continue
+                extra = min(current_count, budget)
+                removed += extra
+                if current_count - extra > 0:
+                    units[i] = (p, current_count - extra)
+                else:
+                    units.pop(i)
+                break
 
     return tuple(units), removed
 
@@ -318,20 +362,25 @@ def _median(values: Sequence[float]) -> float:
 # ---------------------------------------------------------------------------
 def drop_stale(tiers: Sequence[Tuple[float, int]], official=None,
                active_pct=None, tolerance: float = STALE_TOLERANCE_PP) -> Tuple[Tiers, int]:
-    """剔掉额度抽干 / 冷却中的陈旧挂单。返回 (剩下的簿, 丢了几个价位)。
+    """剔掉"接不了单"的陈旧挂单。返回 (剩下的簿, 丢了几个价位)。
 
-    平台在同一个 asks 行里给了 `cheapestActivePct`（**最便宜的、还在接单的**挂单价，
-    换算成"官方价的百分之几"）。撮合簿 `pricePointsIn` 却**不区分**能不能接单 ——
-    它的最便宜那档经常是**死挂单**：
+    平台在同一个 asks 行里给了 `cheapestActivePct`（**最便宜的、还在接单的挂单价，
+    单位是"官方价的百分之几"**，例如 13.7 表示 86.3% 折扣）。撮合簿 `pricePointsIn`
+    却不区分能不能接单 —— 它的最便宜那档经常是**死挂单**（额度抽干的账号，包括我自己）。
 
-        2026-11-22 12:00 实测 `deepseek-v4-flash`：簿里 95.1%（18 家），
-        平台说最便宜的活跃价是 7%（= 93%）→ 那 2pp 里全是接不了单的挂单。
+    只剔"最便宜的那几档、而且很薄"（累计不超过全簿的 5%）：
 
-    我自己的挂单在额度抽干时也是这种死挂单（`asks` 还返回我最后写的价，簿里却是旧价），
-    于是"扣自己"按价对不上 → 我那一档就成了市场主力价 → 策略跟自己的影子同价。
-    所以：**比平台报的活跃价还便宜 `tolerance` pp 以上的档，一律不算市场**。
+        2026-11-30 线上事故：这个字段偶尔会从 14 跳到 50（平台在重算 / 我的号临时
+        全部不可路由）。旧实现按"比它便宜的全剔"处理，于是 86.3%（215 家）/
+        67.8%（136 家）/ 50.1%（145 家）三档**真实对手**被一起抹掉，整本簿只剩
+        50.0% 那一档 —— 主力价变成 50.0%（平台允许的最贵价），引擎"抬价"到 50.0%，
+        下一拍再让回 86.3%。两分钟一个来回，跳 36pp。
 
-    方向是保守的（只可能把主力价往贵的一侧推），读不到这个字段就什么都不做。
+    所以：字段只用来解释"便宜的零星死挂单"，永远不能把一本有分量的簿剔空。
+    方向也是保守的（只可能把主力价往贵的一侧推一点点）。
+
+    我自己的死挂单走 `drop_my_stale`（判据是"价 = 我最近写过的价，家数 ≤ 我的账号数"），
+    比这个字段可靠得多。
     """
     units = [(float(p), int(c)) for p, c in (tiers or ()) if p and int(c or 0) > 0]
     if not units:
@@ -343,11 +392,26 @@ def drop_stale(tiers: Sequence[Tuple[float, int]], official=None,
         return tuple(units), 0
     if pct_value <= 0 or off <= 0:
         return tuple(units), 0
+
     limit = (100.0 - pct_value) + abs(float(tolerance or 0.0))
-    kept = [(p, c) for p, c in units if pct_of(off, p) <= limit]
-    if not kept:                     # 全被剔掉说明这个字段不可信：宁可不剔
+    sellers = sum(c for _, c in units)
+    budget = max(int(THIN_MIN_UNITS), int(math.ceil(sellers * STALE_MAX_SHARE)))
+
+    kept = list(units)
+    dropped_tiers = 0
+    dropped_units = 0
+    while len(kept) > 1:
+        price, count = kept[0]
+        if pct_of(off, price) <= limit:
+            break                                    # 不比活跃价便宜：这是活单
+        if dropped_units + count > budget:
+            break                                    # 这一档有分量：字段不可信，全体保留
+        kept.pop(0)
+        dropped_tiers += 1
+        dropped_units += count
+    if not kept:                                     # 全被剔掉说明这个字段不可信
         return tuple(units), 0
-    return tuple(kept), len(units) - len(kept)
+    return tuple(kept), dropped_tiers
 
 
 def _join(*parts) -> str:

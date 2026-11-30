@@ -846,15 +846,20 @@ class Console:
         return sorted(out.values(), key=lambda x: x["slug"])
 
     def set_strategy(self, value: str, slug: str = "") -> dict:
-        """换卖法：给 slug = 只改这个平台，不给 = 改全局默认。
+        """换卖法：给 slug = 只改这个平台，不给 = 改全局默认（**并清掉各平台的单独设置**）。
 
-        换档位 = 一条新指令：**这个平台**的手动价立刻解锁（同一个档位再点一次也是
-        "重新开始"）。别的平台一动不动 —— 两个平台的判断互不相干。
+        换档位 = 一条新指令：手动价立刻解锁（同一个档位再点一次也是"重新开始"）。
+
+        为什么"全部"要清掉 `upstream_strategy`：以前只改全局 `strategy`，而任何一个
+        单独设过档位的平台会继续按自己的档位跑 —— 用户在「全部」上点了「抢单」，
+        钱最多的那个平台一动不动，看起来就是"换档位不生效"（2026-11-30 用户报的
+        就是这个）。最后一条指令应该说了算：选了「全部」= 真的是全部。
         """
         mode = str(value or "").strip().lower()
         if mode not in control.STRATEGIES:
             raise RuntimeError("卖法只能是 " + " / ".join(control.STRATEGIES))
         store = Store(self.state)
+        cleared = 0
         if slug:
             table = dict(self.cfg.get("upstream_strategy") or {})
             table[slug] = mode
@@ -862,16 +867,22 @@ class Console:
             prefix = self._prefix_of(slug)
             locks = store.drop_manual_for([prefix]) if prefix else 0
         else:
-            self.update_cfg({"strategy": mode})
+            patch = {"strategy": mode}
+            table = self.cfg.get("upstream_strategy")
+            if isinstance(table, dict) and table:
+                cleared = len(table)
+                patch["upstream_strategy"] = {}
+            self.update_cfg(patch)
             locks = store.drop_all_manual()
         store.put_strategy_seen(store.strategy_rev(), self.strategy_map())
         self.save_state()
         label = control.STRATEGY_LABEL.get(mode, mode)
         self.log.info(f"卖法切到「{label}」"
                       f"（{'平台 ' + slug if slug else '全部平台'}）"
+                      f"{f'：清掉 {cleared} 个平台的单独设置' if cleared else ''}"
                       f"{f'：解锁 {locks} 个手动价' if locks else ''}")
         return {"ok": True, "slug": slug or None, "strategy": mode, "unlocked": locks,
-                "strategies": self.strategy_map()}
+                "cleared": cleared, "strategies": self.strategy_map()}
 
     # ---------- 单模型最高折扣（单独设，覆盖全局值）：批量设置 / 一键清除 ----------
     def caps_set(self, models, value) -> dict:

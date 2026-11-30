@@ -210,6 +210,45 @@ class TestSession(unittest.TestCase):
         self.assertFalse(out["ok"])
         self.assertEqual(out["reason"], "stale_asks")
 
+    def test_one_broken_platform_does_not_block_the_healthy_one(self):
+        """2026-11-30 线上：一个平台的报价接口一直失败、沿用了几十分钟前的旧价。
+
+        以前"最后一次成功读取"是全局的 —— 另一个平台刷成功就把时间刷新了，
+        于是过期平台照样参与决策（簿和我的价都停在旧快照上，主力价成了我自己）。
+        现在每个 upstream 各自记新鲜度：坏的那个跳过，好的照常定价。
+        """
+        rows_cc = [row("m1", "cc-m1", 60.0)]
+        rows_dd = [row("m2", "dd-m2", 70.0)]
+        cards = [
+            card(sorted([(1.8, 100), (2.2, 10), (4.0, 3)])),
+            {"id": "c2", "slug": "dd", "prefix": "dd", "models": [
+                {"id": "dd-m2", "upstreamModelId": "m2",
+                 "pricePointsIn": [[2.0, 100], [2.5, 10], [3.0, 3]],
+                 "pricePointsOut": [], "officialIn": "10.0", "officialOut": "50.0",
+                 "enabled": True}]},
+        ]
+        hub = FakeHub(market={}, cards=cards, pool=pool(("cc", "dd")),
+                      asks={"cc": asks(rows_cc)["cc"], "dd": asks(rows_dd, slug="dd")["dd"]})
+        clock = FakeClock()
+        session = PricingSession(hub, cfg(), {}, LOG, clock=clock)
+
+        self.assertTrue(session.tick()["ok"])
+        original = hub.upstream_asks
+
+        def broken(slug):
+            if slug == "dd":
+                raise RuntimeError("boom")
+            return original(slug)
+
+        hub.upstream_asks = broken
+        clock.advance(120.0)
+        session.tick()                       # 两个平台都过期：整拍不动
+        clock.advance(1.0)
+        out = session.tick()                 # 重新读：cc 成功、dd 失败
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["rows"], 1, "坏掉的平台要跳过，不能拿旧快照继续定价")
+        self.assertGreater(clock() - session._asks_at["dd"], 100.0)
+
     def test_same_price_is_not_written_twice_while_the_book_lags(self):
         """写进去之后撮合簿还没搬（40~60 秒）：目标没变就不发第二次 PUT。
 

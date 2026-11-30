@@ -249,6 +249,21 @@ class TestPlatforms(ServerTestBase):
         r = self.post("/api/strategy", {"value": "yolo", "slug": "cc"}, expect=400)
         self.assertIn("卖法", r["error"])
 
+    def test_global_strategy_clears_per_platform_overrides(self):
+        """点「全部」= 真的全部：各个平台单独设过的档位必须一起清掉。
+
+        以前只改全局 `strategy`，单设过的平台继续按自己的档位跑 —— 用户在「全部」上
+        点了「抢单」，钱最多的那个平台一动不动（2026-11-30 用户报的"策略不生效"）。
+        """
+        self.post("/api/strategy", {"value": "push", "slug": "cc"})
+        self.assertEqual(self.get("/api/config")["upstream_strategy"], {"cc": "push"})
+
+        r = self.post("/api/strategy", {"value": "fast"})
+        self.assertEqual(r["cleared"], 1)
+        cfg = self.get("/api/config")
+        self.assertEqual(cfg["upstream_strategy"], {}, "「全部」没清掉平台的单独设置")
+        self.assertEqual(cfg["strategy"], "fast")
+
     def test_analysis_can_be_limited_to_one_platform(self):
         self.post("/api/run-sync", {"live": False})          # 先把行灌进 self.last
         data = self.get("/api/analysis?window=24h&upstream=cc")

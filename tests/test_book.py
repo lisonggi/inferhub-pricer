@@ -128,17 +128,17 @@ class TestSettleWindowDoesNotFlip(unittest.TestCase):
     2026-11-29 线上实测（cbcn/kimi-k2.7）：我在 80% 时主力=84.1%，我在 84.1% 时
     主力=80%，每 8 秒来回改价。两档的家数其实是同一批账号被平台在旧价和现价各算
     了一遍：80% 档 93 家（我 13 + 对手 80），84.1% 档 19 家（我 13 + 对手 6）。
-    只扣当前价那一档，另一档就留下 13 个"我"，刚好把它推过"有分量"的线。
+
+    修法：只扣**一份**（挑"家数最像我一整份挂单"的那档），绝不每档都扣 ——
+    2026-11-30 线上事故就是"每档都扣"把一个 364 家的对手档抹掉了 199 家，
+    主力价从 86.3% 跳到 50.0%，两分钟一个 36pp 的来回。
     """
 
     # 80% / 84.1%，再放一个更远的档位，保证卖家总数不被测试簿缩水
     BOOK = ((price_of(OFFICIAL, 84.1), 19), (price_of(OFFICIAL, 80.0), 93), (0.11, 600))
 
     def test_reference_is_stable_on_both_sides_of_the_move(self):
-        for my_pct, old_pct, want_units in (
-            (80.0, 84.1, 80),      # 80 档 93 - 13，84.1 档 19 - 13 = 6（太薄）
-            (84.1, 80.0, 80),
-        ):
+        for my_pct, old_pct in ((80.0, 84.1), (84.1, 80.0)):
             with self.subTest(my=my_pct):
                 row = {"officialInputPerMtok": str(OFFICIAL), "pctOff": str(my_pct),
                        "askInputPerMtok": str(price_of(OFFICIAL, my_pct)), "enabled": True}
@@ -147,8 +147,92 @@ class TestSettleWindowDoesNotFlip(unittest.TestCase):
                     my_live=13, also_mine=(old_pct,), mine_age=8.0, sales={})
                 self.assertAlmostEqual(pct_of(OFFICIAL, f.ref_price), 80.0, places=1,
                                        msg=f"my={my_pct} ref={f.ref_price} note={f.market_note}")
-                self.assertEqual(f.ref_units, want_units)
                 self.assertEqual(f.floor_units, 6, "84.1% 档里只剩 6 个对手")
+                self.assertLessEqual(f.removed, 13, "只扣我这一份（13 家），不许扣两份")
+
+    def test_a_fat_opponent_cluster_is_never_deducted(self):
+        """线上 2026-11-30：我在 86.3%（199 个号），旧价 50.0% 那档 364 家**全是对手**。
+
+        旧逻辑按"每档都扣"抹掉了 199 家对手 -> 主力价跳到 50.0% -> 引擎抬价到
+        50.0%（平台最贵价）-> 下一拍再让回 86.3%。这条钉住"只扣一份"。
+        """
+        book = [[price_of(OFFICIAL, 86.3), 199 + 16],      # 我 199 + 对手 16
+                [price_of(OFFICIAL, 67.8), 136],
+                [price_of(OFFICIAL, 50.0), 364]]           # 对手的聚集档（不是我的旧价）
+        row = {"officialInputPerMtok": str(OFFICIAL), "pctOff": "86.3",
+               "askInputPerMtok": str(price_of(OFFICIAL, 86.3)), "enabled": True}
+        f = sensing.build(row, {"pricePointsIn": book}, {}, "cc/m1",
+                          my_live=199, also_mine=(50.0,), mine_age=8.0, sales={})
+        self.assertEqual(f.removed, 199, "只扣我这一份")
+        self.assertEqual(f.floor_units, 16, "我这一档里只剩 16 个对手")
+        self.assertAlmostEqual(pct_of(OFFICIAL, f.ref_price), 86.3, places=1)
+        self.assertEqual(f.sellers, 16 + 136 + 364, "对手的聚集档一家都不能少")
+
+
+class TestPlatformFieldGlitch(unittest.TestCase):
+    """线上 2026-11-30：`cheapestActivePct` 抽风，主力价变成平台最贵价，价格被顶到 50%。
+
+    用户看到的就是"价格从 86.3% 跳到 50%，过两分钟又跳回来，改档位/改最高折扣都没用"。
+    """
+
+    OFFICIAL = 1.4
+    BOOK = [[0.1918, 215],      # 86.3%（我 199 + 对手 16）
+            [0.4508, 136],      # 67.8%
+            [0.6986, 145],      # 50.1%
+            [0.7, 364]]         # 50.0%（平台允许的最贵价）
+
+    def _facts(self, active_pct):
+        row = {"officialInputPerMtok": str(self.OFFICIAL), "pctOff": "86.3",
+               "askInputPerMtok": "0.1918", "enabled": True,
+               "cheapestActivePct": active_pct, "maxAskIn": "0.7"}
+        return sensing.build(row, {"pricePointsIn": [list(x) for x in self.BOOK]}, {},
+                             "cc/m1", my_live=199, sales={})
+
+    def test_a_glitched_field_does_not_park_the_price_at_the_top(self):
+        p = resolve({"strategy": "steady", "max_pct_off": 99.0}, "cc/m1")
+        for active_pct in (14, 50, 99.5, None):
+            with self.subTest(cheapestActivePct=active_pct):
+                f = self._facts(active_pct)
+                self.assertAlmostEqual(pct_of(self.OFFICIAL, f.ref_price), 86.3, places=1)
+                d = control.decide(f, None, p)
+                self.assertNotEqual(d.target_pct_off, 50.0,
+                                    f"主力价被字段带偏了：{d.note}")
+
+    def test_a_glitched_field_does_not_wipe_the_opponents(self):
+        f = self._facts(50)
+        self.assertEqual(f.removed, 199, "只扣我这一份")
+        self.assertEqual(f.sellers, 16 + 136 + 145 + 364)
+
+
+class TestCapIsAGuardrailNotAPrice(unittest.TestCase):
+    """最高折扣只是护栏：收紧它把价格顶到上限，**取消后必须回到档位的锚点**。"""
+
+    def test_tightening_then_clearing_the_cap_moves_the_price_both_ways(self):
+        # 先按稳价收敛到对手的主力价
+        path = cycle("steady", 84.7, rounds=3)
+        anchor = path[-1][0]
+        self.assertAlmostEqual(anchor, 85.3, places=1)
+
+        # 收紧到 80：锚点 85.3 比它便宜 -> 夹到 80（封顶），价格被抬到 80
+        p = resolve({"strategy": "steady", "max_pct_off": 80.0}, "cc/m1")
+        row = {"officialInputPerMtok": str(OFFICIAL), "pctOff": str(anchor),
+               "askInputPerMtok": str(price_of(OFFICIAL, anchor)), "enabled": True}
+        f = sensing.build(row, {"pricePointsIn": _book(anchor)}, {}, "cc/m1",
+                          my_live=K, sales={})
+        d = control.decide(f, None, p)
+        self.assertEqual(d.action, control.SET)
+        self.assertAlmostEqual(d.target_pct_off, 80.0, places=1)
+        self.assertTrue(d.capped, "被最高折扣夹住时要标成封顶")
+
+        # 取消（放回 99）：必须回到 85.3，不能停在 80
+        p2 = resolve({"strategy": "steady", "max_pct_off": 99.0}, "cc/m1")
+        row2 = {"officialInputPerMtok": str(OFFICIAL), "pctOff": "80.0",
+                "askInputPerMtok": str(price_of(OFFICIAL, 80.0)), "enabled": True}
+        f2 = sensing.build(row2, {"pricePointsIn": _book(80.0)}, {}, "cc/m1",
+                           my_live=K, sales={})
+        d2 = control.decide(f2, None, p2)
+        self.assertEqual(d2.action, control.SET, f"取消封顶后应该动：{d2.note}")
+        self.assertAlmostEqual(d2.target_pct_off, 85.3, places=1)
 
 
 class TestPausedSnapshot(unittest.TestCase):

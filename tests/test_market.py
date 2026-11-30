@@ -118,6 +118,32 @@ class TestView(unittest.TestCase):
         tiers = [(0.01, 5), (0.02, 5)]
         self.assertEqual(drop_stale(tiers, 10.0, 99.5), (tuple(tiers), 0))
 
+    def test_a_glitched_active_floor_keeps_the_real_market(self):
+        """线上 2026-11-30：`cheapestActivePct` 从 14 跳到 50（平台在重算）。
+
+        旧实现"比它便宜的全剔"会把 86.3%（215 家）/ 67.8%（136）/ 50.1%（145）
+        三档真实对手一起抹掉，整本簿只剩 50.0% 那一档 —— 主力价变成平台最贵价，
+        引擎就"抬价"到 50%。这里钉住：有分量的档一家都不能少。
+        """
+        official = 1.4
+        tiers = [(0.1918, 215),    # 86.3%（我 199 + 对手 16）
+                 (0.4508, 136),    # 67.8%
+                 (0.6986, 145),    # 50.1%
+                 (0.7, 364)]       # 50.0%
+        kept, dropped = drop_stale(tiers, official, 50)
+        self.assertEqual(dropped, 0)
+        self.assertEqual(kept, tuple(tiers))
+
+    def test_only_the_thin_leading_tiers_can_be_dropped(self):
+        """字段正常时（14 = 86.3%）：比它更便宜的、零星的死挂单还是会被剔掉。"""
+        official = 1.4
+        tiers = [(0.1554, 2),      # 88.9%（2 家：额度抽干的死挂单）
+                 (0.1918, 215),    # 86.3%
+                 (0.7, 300)]       # 50.0%
+        kept, dropped = drop_stale(tiers, official, 14)
+        self.assertEqual(dropped, 1)
+        self.assertEqual(kept, ((0.1918, 215), (0.7, 300)))
+
 
 class TestDropMyStale(unittest.TestCase):
     """我的写入没生效时（额度抽干 / 冷却），簿里某一档其实是我自己。"""

@@ -65,16 +65,27 @@ class TestRemoveSelf(unittest.TestCase):
         self.assertEqual(removed, 40)
         self.assertEqual(kept, ((2.5, 10),))          # 先扣现价 20，再从旧价 30 里扣 20
 
-    def test_settle_removes_the_duplicate_self_block_at_both_prices(self):
-        """刚改完价时平台把同一批账号同时挂在旧价和现价；两档各有一整份我。
+    def test_settle_deducts_one_block_only(self):
+        """刚改完价时平台可能把同一批账号同时在旧价和现价各挂一份。
 
-        2026-11-29 线上：80% 档 93 家、84.1% 档 19 家、我 13 个号。只扣一档会留下
-        另一整份自己，主力价就在两档之间来回跳。
+        2026-11-29 线上：80% 档 93 家、84.1% 档 19 家、我 13 个号。旧实现"两档都扣"，
+        2026-11-30 因此把一个 364 家的**对手**聚集档抹掉 199 家（主力价从 86.3% 跳到
+        50.0%，两分钟一个 36pp 来回）。现在只扣"最像我一整份挂单"的那一档：
+
+        · 84.1% 档 19 家 ≈ 我 13 + 对手 6 -> 扣它；
+        · 80% 档 93 家 = 我 13 + 对手 80，扣了会白白抹掉 13 个对手 -> 不动。
         """
         book = ((2.4, 19), (2.5, 93))
         kept, removed = minus_me(book, (2.5, 2.4), 13, settle=True)
+        self.assertEqual(removed, 13, "只扣我这一份")
+        self.assertEqual(kept, ((2.4, 6), (2.5, 93)))
+
+    def test_settle_deducts_a_true_duplicate_when_both_tiers_are_my_size(self):
+        """两档家数都只比我的号数多一点 -> 那是同一块挂单被挂了两份，两档都要扣。"""
+        book = ((2.4, 15), (2.5, 18))
+        kept, removed = minus_me(book, (2.5, 2.4), 13, settle=True)
         self.assertEqual(removed, 26)
-        self.assertEqual(kept, ((2.4, 6), (2.5, 80)))
+        self.assertEqual(kept, ((2.4, 2), (2.5, 5)))
 
     def test_settle_does_not_touch_a_current_tier_smaller_than_my_pool(self):
         """现价档只有 29 家、我有 44 个号：说明我的新价还没发布，那档是对手。

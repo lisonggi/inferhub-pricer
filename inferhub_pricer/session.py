@@ -33,6 +33,9 @@ MARKET_EVERY = 10           # /market 只用于展示"最近成交价"，30 秒�
 LEDGER_EVERY = 30.0         # 成交流水：统计量 + "成交"触发源
 PRUNE_EVERY = 300.0         # 过期记录清理
 RECHECK_EVERY = 600.0       # 账号重探的检查间隔（真正是否重探由 recheck_minutes 决定）
+# 账号池多旧就不能再用来决策：`routable` 是"扣自己"的唯一依据，用一份过期的
+# （比如 42 而实际是 199）会把 157 个自己的号留在簿里 -> 主力价变成我自己。
+POOL_FRESH_SECONDS = 180.0
 
 # 实时模式的策略：写去重（目标与上次写成功的价相同就不发）、统计量只在新成交时更新、
 # 日志只记变化、同类告警 10 分钟一条。
@@ -69,7 +72,8 @@ class PricingSession:
         self._pool: dict = {}
         self._market: dict = {}
         self._cards_at = 0.0
-        self._asks_at = 0.0
+        self._asks_at: Dict[str, float] = {}          # 每个 upstream 各自的新鲜度
+        self._pool_at = 0.0
         self._sales_at = 0.0
         self._market_at = 0.0
         self._tick = Tick()
@@ -125,8 +129,18 @@ class PricingSession:
             return {"ok": False, "reason": "no_catalog"}
 
         now = self._cards_at or self.clock()
-        if self.clock() - self._asks_at > DECISION_FRESH_SECONDS:
-            # 我的报价超过一分钟没读到：这时候算出来的"我的价"是假的。
+        if now - self._pool_at > POOL_FRESH_SECONDS:
+            # 在架账号数是"扣自己"的唯一依据：用一份过期的池子会把我的号当成对手
+            # （2026-11-30 线上：池子停在 42，实际 199 —— 主力价就成了我自己的价）。
+            if now - self._pool_at > POOL_FRESH_SECONDS * 2:
+                self.log.warn(f"账号池已经 {int(now - self._pool_at)}s 没读到了，这一拍不决策")
+            return {"ok": False, "reason": "stale_pool"}
+        if not self._asks:
+            return {"ok": False, "reason": "stale_asks"}
+        fresh = [s for s in self._asks
+                 if now - float(self._asks_at.get(s) or 0.0) <= DECISION_FRESH_SECONDS]
+        if not fresh:
+            # 所有平台的报价都过期了：这时候算出来的"我的价"是假的
             self.log.warn("我的报价超过 60 秒没刷新到，这一拍不决策")
             return {"ok": False, "reason": "stale_asks"}
 
@@ -150,6 +164,14 @@ class PricingSession:
             meta = ups[slug]
             tab = self._asks.get(slug)
             if not meta.get("prefix") or tab is None:
+                continue
+            # 每个 upstream 的报价要**各自**新鲜：读失败的 upstream 会沿用上一份，
+            # 一个公共的"最后成功时间"会被另一个 upstream 的成功刷掉（2026-11-30 线上：
+            # cbcn 读到的是几十分钟前的价与簿，codebuddy/ocg 正常，于是两个"世界"打架）。
+            age = now - float(self._asks_at.get(slug) or 0.0)
+            if age > DECISION_FRESH_SECONDS:
+                if self._n % 20 == 1:
+                    self.log.warn(f"[{slug}] 我的报价已经 {int(age)}s 没读到了，这个平台先不决策")
                 continue
             ctx = Context(slug=slug, prefix=meta["prefix"], by_uuid=by_uuid,
                           by_upid=by_upid, market=self._market, my_live=meta.get("my_live"),
@@ -212,6 +234,7 @@ class PricingSession:
                 self.log.warn(f"读账号池失败（沿用上一份）: {pool}")
             else:
                 self._pool = pool or {}
+                self._pool_at = self.clock()
 
         if "market" in got:
             market = got.get("market")
@@ -238,8 +261,8 @@ class PricingSession:
         tabs = feed.read_asks(self.hub, slugs, workers)
         for slug, tab in tabs.items():
             self._asks[slug] = tab
+            self._asks_at[slug] = self.clock()
         if tabs:
-            self._asks_at = self.clock()
             if self.on_mine is not None:
                 self.on_mine(self._pool, tabs)
 
@@ -301,15 +324,17 @@ class PricingSession:
         return round(max(vals), 1)
 
     def snapshot(self) -> dict:
+        ages = [self.clock() - t for t in self._asks_at.values() if t]
         return {"running": self.running,
                 "policy": {"estimateOnSaleOnly": not REALTIME.estimate_always,
                            "logOnChangeOnly": not REALTIME.log_unchanged},
                 "stats": dict(self.stats),
                 "catalogAt": self._cards_at or None,
-                "mineAt": self._asks_at or None,
+                "mineAt": max(self._asks_at.values()) if self._asks_at else None,
                 "ages": {"catalog": round(self.clock() - self._cards_at, 1)
                          if self._cards_at else None,
-                         "asks": round(self.clock() - self._asks_at, 1)
-                         if self._asks_at else None,
+                         "asks": round(max(ages), 1) if ages else None,
+                         "pool": round(self.clock() - self._pool_at, 1)
+                         if self._pool_at else None,
                          "sales": round(self.clock() - self._sales_at, 1)
                          if self._sales_at else None}}

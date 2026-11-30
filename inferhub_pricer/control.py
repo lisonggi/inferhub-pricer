@@ -423,6 +423,22 @@ def decide(facts, est, p: dict) -> Decision:
 
     drift = round(float(anchor) - my_pct, 1)
     if abs(drift) < 0.05:
+        # 已经在锚点上 —— 但**护栏可能刚被收紧**（用户把最高折扣调小了、或绝对底价改了），
+        # 这时现在的价本身是违规的。以前这里直接 hold：于是一收紧最高折扣，价格一动不动
+        # 直到市场变了才突然跳一格 —— 用户看到的就是"最高折扣设了没用、取消也没用"
+        # （2026-11-30 报的）。锚点等于我的价不等于护栏可以失效。
+        raising = my_pct > bounds.hi + 1e-9
+        fixed = finalize_pct(my_pct, bounds.lo, bounds.hi, up=not raising)
+        if abs(fixed - my_pct) > 1e-9:
+            cut = fixed > my_pct
+            why = ("超出最高折扣" if raising else "超出平台允许的最贵价")
+            return _emit(base, fixed, bounds,
+                         Reason.UNDERCUT if cut else Reason.RAISE_MARKET,
+                         _join(note_head,
+                               f"「{label}」档的锚点就是 {fmt(my_pct, 1)}%，"
+                               f"但它是违规价（{why}：允许 {fmt(bounds.lo, 1)}% ~ "
+                               f"{fmt(bounds.hi, 1)}%）：先收进区间 -> {fmt(fixed, 1)}%"),
+                         up=cut, capped=True)
         return _hold(
             base, Reason.HOLD_AT_TARGET, note_head,
             f"「{label}」档：已经停在 {fmt(my_pct, 1)}%"
