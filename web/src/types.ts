@@ -47,6 +47,17 @@ export interface Status {
   /** 账号池：账号数量 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分（30 秒一刷） */
   accounts?: PoolSummary
   accountsAge?: number | null
+  /** AI 决策：开没开 / 上次问到没 / 多少个模型有 AI 目标 */
+  ai?: {
+    enabled: boolean
+    reason: string
+    model: string
+    prompt: string
+    at: number | null
+    error: string
+    count: number
+    busy: boolean
+  }
   /**
    * 我能挂单的平台（平台切换器用它）：slug / 前缀 / 模型数 / 当前卖法。
    * 多平台各认各的：决策、分析、账号管理都按这一个 slug 过滤。
@@ -194,6 +205,10 @@ export interface Row {
   minPctOff: number | null
   /** 最低折扣是哪来的：model = 这个模型单独设的 / global = 用全局值 */
   minPctOffSource: "model" | "global" | null
+  /** 大模型这一次给的目标折扣（null = 这一次没走 AI） */
+  aiPctOff: number | null
+  /** 大模型给的一句话理由 */
+  aiNote: string
   /** 我这个模型的成交速率（笔/分钟） */
   salesRate: number | null
   action: "set" | "hold" | "skip"
@@ -306,6 +321,12 @@ export interface Config {
   /** 单模型的折扣范围（在「挂单决策」页设置；没设过的模型用上面两个全局默认值） */
   model_max_pct_off?: Record<string, number>
   model_min_pct_off?: Record<string, number>
+  /** AI 决策：开启后由大模型给每个模型定目标折扣，它失效就回落到卖法档位 */
+  ai_enabled?: boolean
+  ai_prompt?: string
+  ai_model?: string
+  ai_base_url?: string
+  ai_api_key?: string
   min_price_pct_of_official: number
   suspicious_price_pct_of_official: number
   max_requests_per_minute: number

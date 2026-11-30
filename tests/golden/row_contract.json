@@ -36,6 +36,8 @@
     "maxPctOffSource",
     "minPctOff",
     "minPctOffSource",
+    "aiPctOff",
+    "aiNote",
     "strategyLabel",
     "anchorPctOff",
     "action",
@@ -236,6 +238,16 @@
       "from": "min_pct_off_source",
       "round": null,
       "note": "最低折扣哪来的：model = 单模型 / global = 全局"
+    },
+    "aiPctOff": {
+      "from": "ai_pct_off",
+      "round": 1,
+      "note": "大模型这一次给的目标折扣（None = 这一次没走 AI）"
+    },
+    "aiNote": {
+      "from": "ai_note",
+      "round": null,
+      "note": "大模型给的一句话理由"
     },
     "strategyLabel": {
       "from": "strategy_label",

@@ -52,7 +52,7 @@ class PricingSession:
 
     def __init__(self, hub, cfg: dict, state: dict, log: Optional[Log] = None,
                  on_rows: Optional[Callable[[List[dict]], None]] = None,
-                 clock: Callable[[], float] = time.time, lock=None):
+                 clock: Callable[[], float] = time.time, lock=None, planner=None):
         self.hub = hub
         self.cfg = cfg
         self.state = state
@@ -60,7 +60,7 @@ class PricingSession:
         self.on_rows = on_rows
         self.clock = clock
         self.lock = lock                  # 与「手动跑一轮」互斥：同一份 state 只有一个写者
-        self.pricing = Pricing(hub, cfg, state, self.log)
+        self.pricing = Pricing(hub, cfg, state, self.log, planner=planner)
         self.writes = WriteQueue(hub, cfg, self.log)
         self.policy = REALTIME
 

@@ -280,8 +280,14 @@ export function Inspector(props: Props) {
           value={`${fmtPct(row.minPctOff)} ~ ${fmtPct(row.maxPctOff)}` +
             (row.maxPctOffSource === "model" || row.minPctOffSource === "model" ? " · 单模型" : " · 默认")}
         />
-        <Field label="最低合法档" value={`${row.floorUnits ?? "—"} 家`} />
-        <Field label="对手总数" value={`${row.sellers ?? "—"} 家`}
+        {row.aiPctOff !== null && row.aiPctOff !== undefined && (
+          <Field
+            label="AI 目标"
+            value={`${fmtPct(row.aiPctOff)}${row.aiNote ? ` · ${row.aiNote}` : ""}`}
+            title="大模型这一次给这个模型的目标折扣（它只换锚点，折扣范围 / 不领跌 / 熔断 照旧）"
+          />
+        )}
+        <Field label="最低合法档" value={`${row.floorUnits ?? "—"} 家`} />        <Field label="对手总数" value={`${row.sellers ?? "—"} 家`}
                title="对手簿里的卖家总数（已扣掉我自己、已剔掉恶意竞价）" />
         <Field label="主力档家数" value={`${row.refUnits ?? 0} 家`} />
         <Field label="零星更便宜" value={`${row.thinUnits ?? 0} 家`} />

@@ -5,7 +5,7 @@
  * 停售的行走另一套走法：不显示我的价，显示对手行情、回升进度、剩余时间与「立即恢复」。
  */
 import { useMemo, useState } from "react"
-import { Loader2, Power, Search } from "lucide-react"
+import { Loader2, Power, Search, Sparkles } from "lucide-react"
 
 import { PriceRuler } from "@/components/PriceRuler"
 import { Button } from "@/components/ui/button"
@@ -28,6 +28,8 @@ interface Props {
   onClearHalt: (models: string[]) => Promise<void>
   onSetSell: (models: string[], enabled: boolean, minutes?: number) => Promise<void>
   sellJob?: Status["sell"]
+  /** AI 决策的状态（开没开 / 上次问到没 / 多少模型有 AI 目标） */
+  ai?: Status["ai"]
   /** 撮合簿上一次读到的时刻（界面自己算"几秒前"，每秒走） */
   deskTs?: number | null
 }
@@ -410,6 +412,20 @@ export function DeskTable(props: Props) {
         )}
 
         <span className="ml-auto flex items-center gap-2 text-muted-foreground">
+          {props.ai?.enabled && (
+            <span
+              className={cn("flex items-center gap-1", props.ai.error ? "text-warning" : "text-up")}
+              title={
+                props.ai.error
+                  ? `AI 决策失败：${props.ai.error}\n已回落到系统档位（价格照常调）`
+                  : `AI 决策：${props.ai.model} · 已有 ${props.ai.count} 个模型的目标价\n` +
+                    `目标：${props.ai.prompt}`
+              }
+            >
+              <Sparkles className="h-3 w-3" aria-hidden="true" />
+              AI {props.ai.count}
+            </span>
+          )}
           {snap?.partial && <span className="brass">更新中 {rows.length} 个</span>}
           {sellJob?.state === "running" && (
             <span className="flex items-center gap-1 brass">

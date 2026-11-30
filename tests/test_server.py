@@ -150,6 +150,23 @@ class TestBasic(ServerTestBase):
         self.assertNotIn("max_pct_off", keys)      # 折扣范围在「挂单决策」页设，不在参数面板
         self.assertTrue(s["groups"])
 
+    def test_ai_status_and_connection_test(self):
+        """AI 决策的状态要能读到；没配好之前「测一下」必须说清缺什么。"""
+        st = self.get("/api/status")
+        self.assertIn("ai", st)
+        self.assertFalse(st["ai"]["enabled"])           # 默认关闭
+        self.assertEqual(st["ai"]["count"], 0)
+        out = self.post("/api/ai/test", {})
+        self.assertFalse(out["ok"])
+        self.assertIn("没开", out["error"])
+
+        self.put("/api/config", {"ai_enabled": True})
+        self.assertTrue(self.get("/api/status")["ai"]["enabled"] is False)  # 还缺 key
+        out = self.post("/api/ai/test", {})
+        self.assertFalse(out["ok"])
+        self.assertIn("Key", out["error"])
+        self.put("/api/config", {"ai_enabled": False})
+
     def test_config_masks_key(self):
         self.put("/api/config", {"api_key": "sk-airo-abcdefghijklmnop"})
         cfg = self.get("/api/config")
@@ -185,7 +202,7 @@ class TestBasic(ServerTestBase):
         from inferhub_pricer.store import Store
         store = Store(self.console.state)
         cfg = self.get("/api/config")
-        full = {k: v for k, v in cfg.items() if k != "has_key"}
+        full = {k: v for k, v in cfg.items() if not k.startswith("has_")}
         rev0 = store.strategy_rev()
         self.put("/api/config", full)                       # 整份回写（档位值没变）
         self.assertEqual(store.strategy_rev(), rev0)
@@ -201,7 +218,7 @@ class TestBasic(ServerTestBase):
         cfg = self.get("/api/config")
         self.assertEqual(cfg["model_max_pct_off"], {})      # 必须是表，不是被解析后的数字
         self.assertIsInstance(cfg["max_pct_off"], float)
-        saved = {k: v for k, v in cfg.items() if k != "has_key"}
+        saved = {k: v for k, v in cfg.items() if not k.startswith("has_")}
         r = self.put("/api/config", saved)                  # 整份回写不报错
         self.assertEqual(r["rejected"], [])                 # 没有字段被拒
         after = self.get("/api/config")

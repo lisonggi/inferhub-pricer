@@ -91,6 +91,9 @@ FIELDS: List[Field] = [
     F("maxPctOffSource", "max_pct_off_source", None, "最高折扣哪来的：model = 单模型 / global = 全局"),
     F("minPctOff", "min_pct_off", None, "这个模型当前生效的最低折扣（最贵那一端）"),
     F("minPctOffSource", "min_pct_off_source", None, "最低折扣哪来的：model = 单模型 / global = 全局"),
+    # -- AI 决策 -----------------------------------------------------------
+    F("aiPctOff", "ai_pct_off", 1, "大模型这一次给的目标折扣（None = 这一次没走 AI）"),
+    F("aiNote", "ai_note", None, "大模型给的一句话理由"),
     # -- 决策 --------------------------------------------------------------
     F("strategyLabel", "strategy_label", None,
       "这一行用的档位：惜售 / 稳价 / 抢单 / 压价 / 清仓（决定挂价相对市场主力价落在哪一格）"),

@@ -88,6 +88,11 @@ Windows 用户可以直接下 [Releases](https://github.com/lisonggi/inferhub-pr
 > 账号有没有额度**不在这张表里**：额度是平台侧的事，与"该挂多少钱"无关。
 > 抬价永远放行，护栏只拦让价。
 
+**也可以让大模型来定锚点**（`ai_enabled`）：它按你写的一句话目标（如
+「尽可能最大化收益的同时保证销量」）给每个模型一个目标折扣 —— 只替换第 6 道门里的
+"锚点"，前 5 道门和所有护栏照旧。它超时 / 报错 / 给不出合法数时**自动回落档位**，
+不会停卖。
+
 ---
 
 ## 三、控制台
@@ -166,6 +171,8 @@ docker run -d --name ih-pricer -p 8787:8787 -v "$PWD/data:/data" inferhub-pricer
 | `max_pct_off` | `98` | 最高折扣（护城河）：98 = 不低于官方价 2% |
 | `min_price_pct_of_official` | `0.1` | 绝对底价（占官方价的百分比） |
 | `suspicious_price_pct_of_official` | `0.5` | 低于官方价这个比例判为恶意砸价，不跟（0 = 关） |
+| `ai_enabled` | `false` | **AI 决策**：由大模型按下面那句话给每个模型定目标折扣；它失效就回落卖法档位 |
+| `ai_prompt` | `尽可能最大化收益的同时保证销量` | 写给大模型的一句话目标 |
 
 ### 高级（不确定就别动）
 
@@ -182,6 +189,7 @@ docker run -d --name ih-pricer -p 8787:8787 -v "$PWD/data:/data" inferhub-pricer
 | `only_models` / `exclude_models` / `upstreams` | 空 | 范围白名单（支持通配符） |
 | `transport` / `insecure_tls` | `auto` / `false` | urllib → 遇 TLS 问题自动回退系统 curl |
 | `webhook_url` | `""` | 恶意砸价 / 回读不一致时推一条告警 |
+| `ai_model` / `ai_base_url` / `ai_api_key` | `deepseek-chat` / DeepSeek 官方 / `""` | AI 决策用的模型；任意 OpenAI 兼容接口都行，控制台有「测一下」 |
 
 > **没有"什么时候让价 / 让多少 / 同价容差 / 防抖死区"这类旋钮**，也不需要。
 > 想换价位就换档位 —— 那是唯一的价格意图。历史上"卖不动就自动试一格 / 回撤 / 同步市场价"
@@ -250,7 +258,7 @@ python scripts/check.py          # 语法检查 + 全部单元测试 + 决策自
 python scripts/check.py --web    # 再加上前端构建
 ```
 
-- 611 条测试全部**离线**：`tests/fake_platform.py` 提供 `FakeHub`（静态 / 可注入失败）
+- 637 条测试全部**离线**：`tests/fake_platform.py` 提供 `FakeHub`（静态 / 可注入失败）
   与 `SimPlatform`（会响应改价，用于闭环收敛仿真）。
 - 契约类测试：`test_rowview.py`（字段表 ↔ `types.ts` ↔ golden）、`test_terms.py`
   （一个词一个意思）、`test_reason_kind.py`（原因码必须分类）、`test_secrets.py`

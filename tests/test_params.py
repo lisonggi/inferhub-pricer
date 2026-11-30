@@ -33,15 +33,16 @@ class TestSpecs(unittest.TestCase):
         self.assertEqual(spec.default, "steady")
 
     def test_core_is_small(self):
-        """核心参数只该跟"钱"有关：演练/自动跑/卖法/折扣范围（两端）/底价/砸价线 = 8 个，不许再加。"""
-        self.assertLessEqual(len(CORE_KEYS), 8)
+        """核心参数只该跟"钱"有关：演练/自动跑/卖法/折扣范围（两端）/底价/砸价线/AI 决策 = 10 个，不许再加。"""
+        self.assertLessEqual(len(CORE_KEYS), 10)
         for key in ("dry_run", "auto_run", "strategy", "max_pct_off", "min_pct_off",
                     "min_price_pct_of_official",
-                    "suspicious_price_pct_of_official"):
+                    "suspicious_price_pct_of_official",
+                    "ai_enabled", "ai_prompt"):
             self.assertIn(key, CORE_KEYS)
 
     def test_total_count_stays_small(self):
-        self.assertLessEqual(len(SPECS), 26)
+        self.assertLessEqual(len(SPECS), 32)
 
     def test_the_discount_range_has_both_ends(self):
         """折扣范围 = 最低折扣 + 最高折扣（用户可设），且不能设反。"""

@@ -1,0 +1,284 @@
+﻿# -*- coding: utf-8 -*-
+"""AI 决策测试：**大模型只换锚点，护栏一条都不让**。
+
+守住四件事：
+
+1. 提示词里必须有用户那句话 + 每个模型的市场数（不然模型只能瞎猜）。
+2. 返回的东西要能容错（代码块 / 多余文字 / 越界 / 不认识的模型 / 不是数）。
+3. 失败必须回落：拿不到目标就按档位跑，绝不能因为模型抽风而停卖。
+4. AI 给的价只能当"锚点"：折扣范围、不领跌、手动锁照样管得住它。
+"""
+from __future__ import annotations
+
+import json
+import sys
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from inferhub_pricer import ai                                      # noqa: E402
+from inferhub_pricer.control import HOLD, SET, Reason, decide       # noqa: E402
+from inferhub_pricer.params import resolve                          # noqa: E402
+from tests.facts import make_est, make_facts                        # noqa: E402
+
+CFG = {"ai_enabled": True, "ai_api_key": "sk-test", "ai_model": "m",
+       "ai_base_url": "https://x/v1",
+       "ai_prompt": "尽可能最大化收益的同时保证销量"}
+
+
+def card(model="cc/m1", my=81.4, ref=81.4, floor=81.4, lo=50.0, hi=99.0,
+         ref_units=199, floor_units=199, sellers=254, sales=3, last=120):
+    return {"model": model, "my": my, "ref": ref, "refUnits": ref_units,
+            "floor": floor, "floorUnits": floor_units, "sellers": sellers,
+            "lo": lo, "hi": hi, "strategy": "稳价", "sales": sales, "lastSaleAgo": last}
+
+
+class TestConfig(unittest.TestCase):
+    def test_off_by_default(self):
+        self.assertFalse(ai.configured({})[0])
+        self.assertFalse(ai.configured({"ai_enabled": False})[0])
+
+    def test_needs_every_piece(self):
+        for missing in ("ai_api_key", "ai_model", "ai_base_url"):
+            cfg = dict(CFG)
+            cfg[missing] = ""
+            ok, why = ai.configured(cfg)
+            self.assertFalse(ok, missing)
+            self.assertTrue(why)
+
+    def test_default_objective_is_a_sentence(self):
+        self.assertEqual(ai.objective({}), "尽可能最大化收益的同时保证销量")
+        self.assertEqual(ai.objective({"ai_prompt": "  保住利润 "}), "保住利润")
+
+    def test_endpoint_accepts_both_forms(self):
+        self.assertEqual(ai.endpoint(CFG), "https://x/v1/chat/completions")
+        self.assertEqual(ai.endpoint({**CFG, "ai_base_url": "https://x/v1/"}),
+                         "https://x/v1/chat/completions")
+        self.assertEqual(ai.endpoint({**CFG, "ai_base_url": "https://x/v1/chat/completions"}),
+                         "https://x/v1/chat/completions")
+
+
+class TestPrompt(unittest.TestCase):
+    def test_messages_carry_the_objective_and_the_numbers(self):
+        cards = {"cc/m1": card()}
+        msgs = ai.build_messages(CFG, cards)
+        text = json.dumps(msgs, ensure_ascii=False)
+        self.assertIn("尽可能最大化收益的同时保证销量", text)
+        self.assertIn("cc/m1", text)
+        self.assertIn("81.4", text)
+        self.assertIn("199", text)          # 主力档家数
+        self.assertIn("不领跌", text)        # 护栏必须写在提示词里
+        self.assertEqual(msgs[0]["role"], "system")
+
+
+class TestParse(unittest.TestCase):
+    def test_plain_json(self):
+        text = json.dumps({"decisions": [{"model": "cc/m1", "pctOff": 84.3,
+                                          "why": "对手多"}]})
+        got = ai.parse(text, {"cc/m1": card()})
+        self.assertEqual(got["cc/m1"][0], 84.3)
+        self.assertEqual(got["cc/m1"][1], "对手多")
+
+    def test_code_fence_and_chatter(self):
+        text = '好吧，结果如下：\n```json\n{"decisions":[{"model":"cc/m1","pctOff":90}]}\n```\n完'
+        self.assertEqual(ai.parse(text, {"cc/m1": card()})["cc/m1"][0], 90.0)
+
+    def test_out_of_range_is_clamped_not_obeyed(self):
+        text = json.dumps({"decisions": [{"model": "cc/m1", "pctOff": 20}]})
+        self.assertEqual(ai.parse(text, {"cc/m1": card(lo=70.0)})["cc/m1"][0], 70.0)
+        text = json.dumps({"decisions": [{"model": "cc/m1", "pctOff": 150}]})
+        self.assertEqual(ai.parse(text, {"cc/m1": card(hi=88.0)})["cc/m1"][0], 88.0)
+
+    def test_garbage_is_dropped(self):
+        cards = {"cc/m1": card()}
+        self.assertEqual(ai.parse("", cards), {})
+        self.assertEqual(ai.parse("不是 JSON", cards), {})
+        self.assertEqual(ai.parse('{"decisions":"nope"}', cards), {})
+        self.assertEqual(ai.parse('{"decisions":[{"model":"cc/m1","pctOff":"abc"}]}', cards), {})
+        self.assertEqual(ai.parse('{"decisions":[{"model":"zz/z9","pctOff":90}]}', cards), {})
+
+    def test_map_form_is_accepted(self):
+        self.assertEqual(ai.parse('{"cc/m1": 85.5}', {"cc/m1": card()})["cc/m1"][0], 85.5)
+
+
+class TestPlanner(unittest.TestCase):
+    def test_refresh_stores_targets(self):
+        sent = []
+
+        def send(cfg, messages):
+            sent.append(messages)
+            return json.dumps({"decisions": [{"model": "cc/m1", "pctOff": 84.5,
+                                              "why": "稳一点"}]})
+
+        p = ai.Planner(dict(CFG), send=send)
+        now = 1000.0
+        self.assertTrue(p.refresh({"cc/m1": card()}, now, wait=True))
+        self.assertEqual(len(sent), 1)
+        t = p.target("cc/m1", now)
+        self.assertIsNotNone(t)
+        self.assertEqual((t.pct_off, t.why), (84.5, "稳一点"))
+
+    def test_expired_target_is_rooted_out(self):
+        p = ai.Planner(dict(CFG), send=lambda c, m: '{"cc/m1": 84.5}')
+        now = 1000.0
+        p.refresh({"cc/m1": card()}, now, wait=True)
+        self.assertIsNotNone(p.target("cc/m1", now + 1))
+        self.assertIsNone(p.target("cc/m1", now + ai.TTL_SECONDS + 1))
+
+    def test_refresh_is_rate_limited(self):
+        calls = []
+
+        def send(cfg, messages):
+            calls.append(1)
+            return '{"cc/m1": 84.5}'
+
+        p = ai.Planner(dict(CFG), send=send)
+        now = 1000.0
+        p.refresh({"cc/m1": card()}, now, wait=True)
+        p.refresh({"cc/m1": card()}, now + 5, wait=True)          # 太近，不问
+        self.assertEqual(len(calls), 1)
+        p.refresh({"cc/m1": card()}, now + ai.REFRESH_SECONDS + 1, wait=True)
+        self.assertEqual(len(calls), 2)
+
+    def test_failure_keeps_the_old_targets_and_backs_off(self):
+        state = {"fail": False}
+
+        def send(cfg, messages):
+            if state["fail"]:
+                raise RuntimeError("503")
+            return '{"cc/m1": 84.5}'
+
+        p = ai.Planner(dict(CFG), send=send)
+        now = 1000.0
+        p.refresh({"cc/m1": card()}, now, wait=True)
+        state["fail"] = True
+        self.assertFalse(p.refresh({"cc/m1": card()}, now + 200, wait=True))
+        # 老目标还在（没到期就能继续用），错误被记下来
+        self.assertIsNotNone(p.target("cc/m1", now + 200))
+        self.assertIn("503", p.status()["error"])
+        # 后退避：不会每拍都去打一个挂掉的接口
+        self.assertFalse(p.due(now + 201))
+
+    def test_no_usable_decision_counts_as_failure(self):
+        p = ai.Planner(dict(CFG), send=lambda c, m: "我觉得还行")
+        self.assertFalse(p.refresh({"cc/m1": card()}, 1000.0, wait=True))
+        self.assertTrue(p.status()["error"])
+
+    def test_disabled_never_calls_out(self):
+        called = []
+        p = ai.Planner({**CFG, "ai_enabled": False}, send=lambda c, m: called.append(1) or "")
+        self.assertFalse(p.refresh({"cc/m1": card()}, 1000.0, wait=True))
+        self.assertEqual(called, [])
+
+    def test_panel_roundtrips_through_json(self):
+        p = ai.Planner(dict(CFG), send=lambda c, m: '{"cc/m1": 84.5}')
+        p.refresh({"cc/m1": card()}, 1000.0, wait=True)
+        panel = json.loads(json.dumps(p.panel()))
+        q = ai.Planner(dict(CFG))
+        q.load(panel)
+        self.assertEqual(q.target("cc/m1", 1001.0).pct_off, 84.5)
+
+
+class TestControlUsesAI(unittest.TestCase):
+    """AI 只换锚点。护栏（折扣范围 / 不领跌 / 手动锁）必须照样管得住。"""
+
+    def go(self, facts=None, params=None, ai_target=None):
+        facts = facts or make_facts(official=10.0, my_pct=80.0,
+                                    book=((2.0, 5), (1.8, 20), (1.6, 3)), my_live=1)
+        return decide(facts, make_est(facts.model),
+                      params or resolve({"strategy": "steady"}, "cc/m1"), ai=ai_target)
+
+    def test_ai_sets_the_anchor(self):
+        d = self.go(ai_target=(92.0, "对手多"))
+        self.assertEqual(d.action, SET)
+        self.assertEqual(d.target_pct_off, 92.0)
+        self.assertEqual(d.ai_pct_off, 92.0)
+        self.assertEqual(d.ai_note, "对手多")
+
+    def test_without_ai_the_ladder_decides(self):
+        d = self.go()
+        self.assertIsNone(d.ai_pct_off)
+        self.assertNotEqual(d.target_pct_off, 92.0)
+
+    def test_ai_cannot_break_the_discount_range(self):
+        d = self.go(params=resolve({"max_pct_off": 90.0}, "cc/m1"), ai_target=(99.9, "更便宜"))
+        self.assertLessEqual(d.target_pct_off, 90.0)
+        self.assertEqual(d.ai_pct_off, 90.0)     # 夹到上限，但仍然是"用了 AI"
+
+    def test_ai_cannot_lead_a_price_drop(self):
+        """市场最低价就在我这个价上时，AI 也不能领着往下让（不领跌是硬规则）。"""
+        facts = make_facts(official=10.0, my_pct=80.0, book=((2.0, 8),), my_live=1)
+        d = decide(facts, make_est(facts.model), resolve({"strategy": "steady"}, "cc/m1"),
+                   ai=(92.0, "想多卖点"))
+        self.assertEqual(d.action, HOLD)
+        self.assertEqual(d.reason, Reason.HOLD_LEADING)
+
+    def test_ai_cannot_override_a_manual_lock(self):
+        facts = make_facts(official=10.0, my_pct=80.0, book=((2.0, 5), (1.8, 20)), my_live=1)
+        facts.manual_pct = 80.0
+        facts.manual_until = time.time() + 600
+        d = decide(facts, make_est(facts.model), resolve({}, "cc/m1"), ai=(70.0, "抬价"))
+        self.assertEqual(d.action, HOLD)
+        self.assertEqual(d.reason, Reason.HOLD_MANUAL)
+
+    def test_no_competition_still_holds(self):
+        facts = make_facts(official=10.0, my_pct=80.0, book=((2.0, 1),), my_live=1)
+        d = decide(facts, make_est(facts.model), resolve({}, "cc/m1"), ai=(90.0, "x"))
+        self.assertEqual(d.action, HOLD)
+        self.assertEqual(d.reason, Reason.HOLD_NO_COMPETITION)
+
+
+class TestEngineUsesAI(unittest.TestCase):
+    """整轮里：第一拍喂数据、第二拍起用 AI 目标；AI 挂了就按档位跑。"""
+
+    CFG = {"dry_run": True, "cooldown_seconds_per_model": 0, "verify_writes": False,
+           "ai_enabled": True, "ai_api_key": "sk-test", "ai_model": "m",
+           "ai_base_url": "https://x/v1", "ai_prompt": "保住利润"}
+
+    def make(self, send):
+        import inferhub_pricer as ih
+        from tests.fake_platform import FakeHub
+        from tests.test_engine import asks, card, pool, row
+        hub = FakeHub(market={}, cards=[card([[2.0, 1], [1.9, 20]])],
+                      pool=pool(), asks=asks(rows=[row(pct=80.0)]))
+        eng = ih.Engine(hub, dict(self.CFG), {}, ih.Log(None, verbose=False),
+                        planner=ai.Planner(dict(self.CFG), send=send))
+        return hub, eng
+
+    def test_second_round_follows_the_ai_target(self):
+        seen = []
+
+        def send(cfg, messages):
+            seen.append(messages)
+            return '{"decisions":[{"model":"cc/m1","pctOff":77.0,"why":"对手多"}]}'
+
+        hub, eng = self.make(send)
+        first = eng.run(live=False)
+        self.assertEqual(seen, [], "第一拍还没有行情卡片，不该问")
+        self.assertIsNone(first.rows[0].ai_pct_off)        # 第一拍还没有目标
+
+        second = eng.run(live=False)
+        self.assertTrue(seen, "第二拍该把上一拍的行情喂给大模型")
+        row2 = second.rows[0]
+        self.assertEqual(row2.ai_pct_off, 77.0)
+        self.assertEqual(row2.ai_note, "对手多")
+        self.assertEqual(row2.anchor_pct_off, 77.0)
+        self.assertIn("AI", row2.reason_text)
+
+    def test_a_dead_model_falls_back_to_the_ladder(self):
+        def send(cfg, messages):
+            raise RuntimeError("连不上")
+
+        hub, eng = self.make(send)
+        eng.run(live=False)
+        second = eng.run(live=False)
+        row2 = second.rows[0]
+        self.assertIsNone(row2.ai_pct_off)                  # 没目标 = 用档位
+        self.assertIsNotNone(row2.anchor_pct_off)
+        self.assertIn(row2.action, ("set", "hold"))         # 照常跑，没停售
+
+
+if __name__ == "__main__":
+    unittest.main()

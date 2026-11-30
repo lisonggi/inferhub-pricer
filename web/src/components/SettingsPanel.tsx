@@ -7,6 +7,7 @@ import { useMemo, useState } from "react"
 import { Check, KeyRound, RotateCcw } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { api } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import type { Config, Schema, SchemaField } from "@/types"
 
@@ -18,12 +19,14 @@ interface Props {
   onChange: (patch: Partial<Config>) => void
   onSave: () => void
   onReset: () => void
-  onSetKey: (key: string) => void
+  onSetKey: (key: string, value: string) => void
 }
 
 export function SettingsPanel({ cfg, schema, dirty, saving, onChange, onSave, onReset, onSetKey }: Props) {
   const [group, setGroup] = useState<string | null>(null)
-  const [apiKey, setApiKey] = useState("")
+  const [keys, setKeys] = useState<Record<string, string>>({})
+  const [testing, setTesting] = useState(false)
+  const [tested, setTested] = useState<{ ok: boolean; text: string } | null>(null)
   // 数字字段的"正在打的字"：允许中间态（空、半截、越界），越界时给提示而不是吞掉
   const [draft, setDraft] = useState<Record<string, string>>({})
 
@@ -36,7 +39,7 @@ export function SettingsPanel({ cfg, schema, dirty, saving, onChange, onSave, on
 
   const active = group ?? groups[0]?.id ?? null
   const current = groups.find((g) => g.id === active)
-  const secret = schema?.fields.find((f) => f.secret)
+  const secrets = schema?.fields.filter((f) => f.secret) ?? []
 
   if (!cfg || !schema) {
     return <div className="flex-1 px-4 py-10 text-center text-[12px] text-muted-foreground">正在读取参数…</div>
@@ -130,6 +133,19 @@ export function SettingsPanel({ cfg, schema, dirty, saving, onChange, onSave, on
       )
     }
     const text = draft[f.key] ?? (v === null || v === undefined ? "" : String(v))
+    if (f.kind === "str") {
+      // 文本类（AI 目标一句话 / URL / 模型名）：左对齐、不要数字输入法
+      return (
+        <input
+          type="text"
+          value={text}
+          onChange={(e) => onChange({ [f.key]: e.target.value } as Partial<Config>)}
+          placeholder={f.default === null || f.default === undefined ? "" : String(f.default)}
+          className="h-7 w-full rounded-sm border border-input bg-background px-1.5 text-[11px] focus-visible:border-primary"
+          aria-label={f.label}
+        />
+      )
+    }
     const bad = outOfRange(f, text)
     return (
       <div className="flex flex-col gap-0.5">
@@ -183,44 +199,82 @@ export function SettingsPanel({ cfg, schema, dirty, saving, onChange, onSave, on
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-3 lg:flex-row">
-        {/* API key */}
-        {secret && (
-          <div className="rounded-sm border border-border bg-card p-2.5 lg:w-[300px] lg:shrink-0">
-            <div className="flex items-center gap-1.5 text-[11px] font-medium">
-              <KeyRound className="h-3 w-3" />
-              {secret.label}
+        {/* 密钥（平台 key / AI key 各一张卡） */}
+        {secrets.length > 0 && (
+        <div className="flex flex-col gap-2 lg:w-[300px] lg:shrink-0">
+        {secrets.map((f) => {
+          const has = !!(cfg as unknown as Record<string, unknown>)[`has_${f.key}`]
+          const draft = keys[f.key] ?? ""
+          const isAi = f.key.startsWith("ai_")
+          return (
+            <div key={f.key} className="rounded-sm border border-border bg-card p-2.5">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium">
+                <KeyRound className="h-3 w-3" />
+                {f.label}
+              </div>
+              <p className="mt-1 text-[10px] leading-snug text-muted-foreground">{f.hint}</p>
+              <div className="mt-2 flex gap-1">
+                <input
+                  type="password"
+                  value={draft}
+                  onChange={(e) => setKeys((m) => ({ ...m, [f.key]: e.target.value }))}
+                  placeholder={has ? "已配置（粘贴新的可替换）" : "粘贴 key"}
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="num h-7 w-full rounded-sm border border-input bg-background px-1.5 text-[11px] focus-visible:border-primary"
+                  aria-label={f.label}
+                />
+                <Button
+                  size="sm"
+                  className="h-7 px-2 text-[11px]"
+                  disabled={!draft.trim()}
+                  onClick={() => {
+                    onSetKey(f.key, draft.trim())
+                    setKeys((m) => ({ ...m, [f.key]: "" }))
+                  }}
+                >
+                  保存
+                </Button>
+              </div>
+              <div className="mt-1.5 flex items-center gap-2 text-[10px] text-muted-foreground">
+                <span className={has ? "text-up" : "text-warning"}>
+                  {has ? "已配置" : "未配置"}
+                </span>
+                {isAi ? (
+                  <button
+                    type="button"
+                    className="underline hover:text-foreground disabled:opacity-50"
+                    disabled={!has || testing}
+                    onClick={() => {
+                      setTesting(true)
+                      setTested(null)
+                      api
+                        .aiTest()
+                        .then((r) =>
+                          setTested({
+                            ok: r.ok,
+                            text: r.ok ? `通 · ${r.model} · ${r.ms}ms` : r.error || "失败",
+                          })
+                        )
+                        .catch((e) => setTested({ ok: false, text: (e as Error).message }))
+                        .finally(() => setTesting(false))
+                    }}
+                  >
+                    {testing ? "测试中…" : "测一下"}
+                  </button>
+                ) : (
+                  <span>dashboard → API Keys → kind 选 config</span>
+                )}
+              </div>
+              {isAi && tested && (
+                <p className={cn("mt-1 text-[10px]", tested.ok ? "text-up" : "text-destructive")}>
+                  {tested.text}
+                </p>
+              )}
             </div>
-            <p className="mt-1 text-[10px] leading-snug text-muted-foreground">{secret.hint}</p>
-            <div className="mt-2 flex gap-1">
-              <input
-                type="password"
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                placeholder={cfg.has_key ? "已配置（粘贴新的可替换）" : "粘贴 config 类型的 key"}
-                autoComplete="off"
-                spellCheck={false}
-                className="num h-7 w-full rounded-sm border border-input bg-background px-1.5 text-[11px] focus-visible:border-primary"
-                aria-label={secret.label}
-              />
-              <Button
-                size="sm"
-                className="h-7 px-2 text-[11px]"
-                disabled={!apiKey.trim()}
-                onClick={() => {
-                  onSetKey(apiKey.trim())
-                  setApiKey("")
-                }}
-              >
-                保存
-              </Button>
-            </div>
-            <div className="mt-1.5 flex items-center gap-2 text-[10px] text-muted-foreground">
-              <span className={cfg.has_key ? "text-up" : "text-warning"}>
-                {cfg.has_key ? "已连接" : "未配置"}
-              </span>
-              <span>dashboard → API Keys → kind 选 config</span>
-            </div>
-          </div>
+          )
+        })}
+        </div>
         )}
 
         {/* 分组切换 */}

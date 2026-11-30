@@ -22,6 +22,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import control, estimate, pause as pause_mod, rowview, safety, sensing
+from . import ai as ai_mod
 from . import market as market_mod
 from .api import is_not_served
 from .control import HOLD, SET, Decision, Reason
@@ -79,6 +80,8 @@ class ModelResult:
     max_pct_off_source: str = "global"
     min_pct_off: Optional[float] = None
     min_pct_off_source: str = "global"
+    ai_pct_off: Optional[float] = None
+    ai_note: str = ""
     sales_rate: Optional[float] = None
     target_pct_off: Optional[float] = None
     target_price: Optional[float] = None
@@ -197,18 +200,27 @@ class Context:
     now: float
     tick: Tick
     policy: Policy
+    # 这一拍要不要**同步**等大模型（整轮模式等；实时模式一拍 3 秒，绝不等）
+    ai_wait: bool = False
 
 
 class Pricing:
     """决策 + 写意图。只依赖注入进来的 hub / cfg / state / log，自己无状态。"""
 
     def __init__(self, hub, cfg: dict, state: Optional[dict] = None,
-                 log: Optional[Log] = None):
+                 log: Optional[Log] = None, planner=None):
         self.hub = hub
         self.cfg = cfg
         self.state = state if state is not None else {}
         self.log = log or Log(None, verbose=False)
         self._resume_at: Dict[str, float] = {}
+        # 唯一的例外状态：AI 决策的行情卡片与上一次的目标（跨拍复用，见 ai.py）。
+        # 除此之外这里仍然无状态 —— 决策只看当拍事实。
+        # planner 由调用方传进来时**整个控制台共用一份**（实时/整轮看到同一个 AI 目标）。
+        self._ai = planner or ai_mod.Planner(self.cfg, self.log)
+        self._ai_cards: Dict[str, dict] = {}
+        self._ai_tick = None
+        self._ai_saved_at = 0.0
 
     # -- 停售 --------------------------------------------------------------
     def resume(self, rec, model_key: str, slug: Optional[str], uuid: Optional[str],
@@ -276,8 +288,49 @@ class Pricing:
             ctx.tick.notified[key] = ctx.now
         self.notify(text)
 
+    # -- AI 决策 -----------------------------------------------------------
+    def _maybe_ai(self, ctx) -> None:
+        """一拍只问一次大模型；实时模式在后台问，绝不占定价那一拍的预算。
+
+        卡片是**上一拍**算出来的那批数（每个模型一行），所以第一拍没有卡片 = 不问，
+        第二拍开始才有 AI 目标。这样就不用为了喂模型把感知算两遍。
+        """
+        if ctx.tick is self._ai_tick:
+            return
+        self._ai_tick = ctx.tick
+        on, _why = ai_mod.configured(self.cfg)
+        if not on:
+            return
+        self._ai.restore(Store(self.state).ai_panel())
+        if not self._ai_cards:
+            return
+        self._ai.refresh(self._ai_cards, ctx.now, wait=ctx.ai_wait)
+        st = self._ai.status()
+        if st["at"] and st["at"] != self._ai_saved_at:
+            self._ai_saved_at = float(st["at"])
+            Store(self.state).put_ai_panel(self._ai.panel())
+
+    def _ai_card(self, facts, p: dict) -> dict:
+        """喂给大模型的一行（只放它真正需要的数）：折扣口径，越大越便宜。"""
+        off = float(facts.official or 0.0)
+
+        def pc(price):
+            if not price or off <= 0:
+                return None
+            return round(100.0 * (1.0 - float(price) / off), 1)
+
+        lo, _ = effective_min_pct(self.cfg, facts.model)
+        hi, _ = effective_max_pct(self.cfg, facts.model)
+        return {"model": facts.model, "my": facts.my_pct,
+                "ref": pc(facts.ref_price), "refUnits": int(facts.ref_units or 0),
+                "floor": pc(facts.floor), "floorUnits": int(facts.floor_units or 0),
+                "sellers": int(facts.sellers or 0), "lo": lo, "hi": hi,
+                "strategy": control.STRATEGY_LABEL.get(control.strategy_of(p), ""),
+                "sales": int(facts.my_sales or 0), "lastSaleAgo": facts.last_sale_ago}
+
     # -- 单个模型 ----------------------------------------------------------
     def evaluate(self, row: dict, ctx: Context) -> Optional[ModelResult]:
+        self._maybe_ai(ctx)
         upid, uuid = row.get("upstreamModelId"), row.get("upstreamCatalogModelId")
         if not upid or not uuid:
             return None
@@ -319,8 +372,14 @@ class Pricing:
         ctx.tick.examined += 1
 
         est = self._estimate(ctx, facts, model_key)
-        d = control.decide(facts, est, p)
+        ai_t = self._ai.target(model_key, now) if ai_mod.configured(self.cfg)[0] else None
+        d = control.decide(facts, est, p,
+                           ai=(ai_t.pct_off, ai_t.why) if ai_t is not None else None)
         d.reason_text = d.reason_text or control.text_for(d.reason)
+        if d.ai_pct_off is not None and d.ai_note:
+            d.reason_text = f"{d.reason_text}（AI：{d.ai_note}）"
+        if not facts.not_priced and ai_mod.configured(self.cfg)[0]:
+            self._ai_cards[model_key] = self._ai_card(facts, p)
 
         blocked = ""
         if not ctx.live:
@@ -348,6 +407,8 @@ class Pricing:
         result.max_pct_off = cap_pct
         result.max_pct_off_source = cap_src
         result.min_pct_off, result.min_pct_off_source = effective_min_pct(self.cfg, model_key)
+        result.ai_pct_off = d.ai_pct_off
+        result.ai_note = d.ai_note
 
         self._log(ctx, d, result, facts, est, blocked)
         if blocked:

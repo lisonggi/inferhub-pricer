@@ -99,6 +99,21 @@ SPECS: Tuple[Spec, ...] = (
     Spec("suspicious_price_pct_of_official", 0.5, FLOAT, "core", "恶意砸价线（占官方价）",
          "最低价低于官方价的这个比例 -> 判定恶意砸价/僵尸挂单，只报警不跟（0 = 关闭）",
          minimum=0.0, maximum=100.0, step=0.1, suffix="%"),
+    # AI 决策：开着的时候由大模型给每个模型定目标折扣；它不给就按上面的卖法档位跑
+    Spec("ai_enabled", False, BOOL, "core", "AI 决策",
+         "开着 = 由下面配的大模型按你的一句话目标给每个模型定目标折扣；"
+         "大模型超时 / 报错 / 给不出合法价时，自动回落到卖法档位（不会停卖）。"
+         "护栏全部照旧：折扣范围、绝对底价、不领跌、熔断、冷却、手动锁"),
+    Spec("ai_prompt", "尽可能最大化收益的同时保证销量", STR, "core", "AI 目标（一句话）",
+         "写给大模型的一句话，例如「尽可能最大化收益的同时保证销量」"
+         "或「保住利润，没成交的模型才让价」"),
+    Spec("ai_model", "deepseek-chat", STR, "advanced", "AI 模型",
+         "接口上的模型名（DeepSeek: deepseek-chat；SiliconFlow: deepseek-ai/DeepSeek-V3；"
+         "OpenAI: gpt-4o-mini；本机 vLLM 也行）"),
+    Spec("ai_base_url", "https://api.deepseek.com/v1", STR, "advanced", "AI 接口地址",
+         "任意 OpenAI 兼容的 /v1 基址；填到 /chat/completions 也认"),
+    Spec("ai_api_key", "", STR, "advanced", "AI API Key",
+         "给大模型用的 key（和平台 key 无关，独立计费）", secret=True),
 
     # ================= 高级：连接与运维 =================
     Spec("api_key", "", STR, "advanced", "API Key",

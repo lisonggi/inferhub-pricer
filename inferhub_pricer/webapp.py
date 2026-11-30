@@ -46,6 +46,7 @@ from . import pool as pool_mod
 from .engine import Engine
 from .fsutil import atomic_write_json, read_json
 from .log import Log
+from . import ai as ai_mod
 from .params import (effective_max_pct, effective_min_pct, strategy_by_upstream,
                      SPECS, fill_defaults, prune, resolve, schema, validate_patch)
 from .price import PCT_MAX, PCT_MIN, TICK_PP, fmt, pct_of
@@ -381,6 +382,8 @@ class Console:
         self.timeline = timeline_mod.Timeline(
             [Path(log_path + ".1"), Path(log_path)] if log_path else [])
         self.session = None                  # 实时定价（realtime_repricing 打开时才有）
+        # AI 决策的记忆：整个控制台共用一份（实时一拍与手动跑一轮看到同一批目标价）
+        self.planner = ai_mod.Planner(self.cfg, self.log)
         threading.Thread(target=self._auto_loop, name="auto-pricer", daemon=True).start()
         threading.Thread(target=self._pause_loop, name="pause-watcher", daemon=True).start()
         threading.Thread(target=self._desk_loop, name="desk-tick", daemon=True).start()
@@ -394,7 +397,8 @@ class Console:
     def _make_session(self):
         from .session import PricingSession
         session = PricingSession(self.get_hub(), self.cfg, self.state, self.log,
-                                 on_rows=self._apply_session_rows, lock=self.lock)
+                                 on_rows=self._apply_session_rows, lock=self.lock,
+                                 planner=self.planner)
         session.on_save = self.save_state
         session.on_mine = self._apply_session_mine
         return session
@@ -547,8 +551,11 @@ class Console:
         for spec in SPECS:
             if not spec.editable:
                 out.pop(spec.key, None)
-        out["api_key"] = mask_key(self.cfg.get("api_key"))
-        out["has_key"] = bool(self.cfg.get("api_key"))
+        for spec in SPECS:                 # 密钥一律只给掩码（回写时 validate_patch 会忽略）
+            if spec.secret:
+                out[spec.key] = mask_key(self.cfg.get(spec.key))
+                out["has_" + spec.key] = bool(self.cfg.get(spec.key))
+        out["has_key"] = bool(self.cfg.get("api_key"))     # 老前端用的别名，别删
         return out
 
     def update_cfg(self, patch: dict) -> dict:
@@ -1155,7 +1162,7 @@ class Console:
             self._partial_ts = 0.0
             engine = Engine(self.get_hub(), self.cfg, self.state, self.log,
                             on_progress=lambda rows, rep: self._publish_partial(rows, rep, live),
-                            income_mark=dict(self._income))
+                            income_mark=dict(self._income), planner=self.planner)
             report = engine.run(live=live)
             if report.income_mark:
                 # 每一次读数都推进起点（演练也算）：这个数就是"两次读数之间"的平均收入。
@@ -1722,6 +1729,26 @@ class Console:
             rows.append(r)
         self.last = {**self.last, "rows": rows, "ts": time.time()}
 
+    def ai_status(self) -> dict:
+        """给界面用：AI 开没开、上次问到没、多少个模型有 AI 目标。
+
+        读数一律来自 state 里的 `ai` 面板（引擎写完就落盘），不依赖某个 Engine 实例。
+        """
+        cfg = self.cfg
+        on, why = ai_mod.configured(cfg)
+        st = self.planner.status()
+        panel = Store(self.state).ai_panel()
+        items = panel.get("items") or {}
+        now = time.time()
+        fresh = sum(1 for _m, r in items.items()
+                    if now - float((r or {}).get("at") or 0.0) <= ai_mod.TTL_SECONDS)
+        return {"enabled": on, "reason": why,
+                "model": str(cfg.get("ai_model") or ""),
+                "prompt": ai_mod.objective(cfg),
+                "at": st["at"] or panel.get("at") or None,
+                "error": st["error"] or str(panel.get("err") or ""),
+                "count": st["count"] or fresh, "busy": st["busy"]}
+
     def status(self) -> dict:
         last = self.last or {}
         interval = max(60, int(self.cfg.get("interval_seconds") or 300))
@@ -1776,6 +1803,8 @@ class Console:
             "accountsAge": (round(time.time() - self._acct["ts"], 1)
                             if self._acct.get("ts") else None),
             # 平台切换器：slug / 前缀 / 模型数 / 当前卖法（多平台各认各的）
+            # AI 决策：开没开 / 上次问到没 / 多少模型有目标（大模型是我们外部依赖）
+            "ai": self.ai_status(),
             "upstreams": self.platforms(),
             "job": self.job.get("state"),
             "lastMode": last.get("mode"),
@@ -1973,6 +2002,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(CONSOLE.halt_clear(body.get("models") or []))
             if path == "/api/manual/unlock":
                 return self._json(CONSOLE.manual_unlock(body.get("models") or []))
+            if path == "/api/ai/test":
+                return self._json(ai_mod.test_connection(CONSOLE.cfg))
             if path == "/api/sell":
                 return self._json(CONSOLE.start_sell(
                     body.get("models") or [],

@@ -32,6 +32,8 @@ LEDGER_KEYS = ("sales", "sales_count", "sales_recent", "sales_watermark",
                "sales_last_id", "sales_amounts", "sales_since")
 # 收入速率的起点：上一次运行时的累计收入 + 时刻（见 engine._income_delta）
 INCOME_STATE_KEY = "income"
+# AI 决策：大模型上一次给出的目标折扣（重启后还能接着用，不用等两分钟）
+AI_STATE_KEY = "ai"
 
 
 def _f(value) -> Optional[float]:
@@ -373,6 +375,14 @@ class Store:
         n = len(raw)
         raw.clear()
         return n
+
+    # -- AI 决策的目标折扣（大模型给的建议，形状由 ai.py 解释）----------------
+    def ai_panel(self) -> dict:
+        panel = self.state.get(AI_STATE_KEY)
+        return dict(panel) if isinstance(panel, dict) else {}
+
+    def put_ai_panel(self, panel: dict) -> None:
+        self.state[AI_STATE_KEY] = dict(panel or {})
 
     def drop_manual_for(self, prefixes) -> int:
         """只解锁这些平台（model key 的 `prefix/`）下的手动价，别的平台不动。

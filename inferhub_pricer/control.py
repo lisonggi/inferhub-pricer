@@ -66,7 +66,7 @@ import math
 import time
 from dataclasses import dataclass, replace
 from enum import Enum
-from typing import List, Optional, Sequence
+from typing import List, Optional, Sequence, Tuple
 
 from . import bounds as bounds_mod
 from .bounds import Bounds
@@ -366,6 +366,8 @@ class Decision:
     model_enabled: bool = True
     reason_text: str = ""     # 决策原因的中文整句（Web 只显示这个）
     note: str = ""
+    ai_pct_off: Optional[float] = None   # 大模型给的目标折扣（None = 没用 AI）
+    ai_note: str = ""                    # 大模型给的一句话理由
 
     @property
     def will_write(self) -> bool:
@@ -375,12 +377,16 @@ class Decision:
 # ---------------------------------------------------------------------------
 # 主函数：一条决策链（模块开头那张表的 1~6），顺序不能改
 # ---------------------------------------------------------------------------
-def decide(facts, est, p: dict) -> Decision:
+def decide(facts, est, p: dict, ai: Optional[Tuple[float, str]] = None) -> Decision:
     """一个模型的定价决策：纯函数，无 IO。
 
     facts = sensing.ModelFacts（这一轮从平台读到的价，以及**扣掉我之后**的对手簿）
     est   = estimate.ModelEstimate（跨轮统计量，可能为 None；只用于说明文字）
     p     = 这个模型生效的参数（含卖法档位 strategy）
+    ai    = 大模型给的目标折扣 (pctOff, 一句话理由)；None = 这次不用 AI
+
+    AI 只替换**锚点**（档位算出来的落点），六道门和所有护栏照旧：
+    手动锁 / 没对手 / 防砸价 / 折扣范围 / 绝对底价 / 不领跌 一条都不让。
     """
     # ---- 1) 缺官方价 -----------------------------------------------------
     official = float(facts.official or 0.0)
@@ -436,7 +442,22 @@ def decide(facts, est, p: dict) -> Decision:
     # 锚点一次算好并挂到 base 上：后面任何一条早退分支（手动锁）界面上都能看到
     # "这个档位本来该落在哪一格"。
     anchor = anchor_pct(mode, ref_pct, floor_pct, _ladder(facts, bounds))
-    base = replace(base, anchor_pct_off=anchor)
+    ai_note = ""
+    ai_pct: Optional[float] = None
+    if ai is not None:
+        # 大模型给的价只当"锚点"用：先按 0.1 格吸附、收进折扣范围，
+        # 剩下的（不领跌 / 熔断 / 冷却 / 绝对底价）全走原来的门。
+        try:
+            want = float(ai[0])
+        except (TypeError, ValueError, IndexError):
+            want = None
+        if want is not None and math.isfinite(want):
+            ai_pct = finalize_pct(want, bounds.lo, bounds.hi,
+                                  up=(my_pct is None or want > float(my_pct)))
+            ai_note = str(ai[1] or "")[:40] if len(ai) > 1 else ""
+            anchor = ai_pct
+    base = replace(base, anchor_pct_off=anchor,
+                   ai_pct_off=ai_pct, ai_note=ai_note)
 
     # ---- 5) 手动锁：你亲手定的价，锁定期内不覆盖 -------------------------
     # 手动改一次价，说明你有判断（或者想试一下）；下一轮立刻被档位覆盖掉，

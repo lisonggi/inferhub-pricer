@@ -850,6 +850,7 @@ export default function App() {
                 onUnlockManual={unlockManual}
                 onSetSell={setSell}
                 sellJob={status?.sell}
+                ai={status?.ai}
                 deskTs={status?.deskTs ?? null}
         />
               <div className="max-h-[60dvh] overflow-y-auto border-t border-border xl:hidden">
@@ -883,7 +884,7 @@ export default function App() {
                 setCfg(orig)
                 setDirty(false)
               }}
-              onSetKey={(k) => void saveCfg({ api_key: k } as Partial<Config>)}
+              onSetKey={(key, value) => void saveCfg({ [key]: value } as Partial<Config>)}
             />
           )}
           {/* 分析页不是操作台：日志（定价决策流水）放在这里只会挤掉图表和表格 */}

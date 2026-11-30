@@ -133,6 +133,13 @@ export const api = {
       body: JSON.stringify({ models }),
     }),
 
+  // ---- AI 决策：测一下这把 key / 这个模型能不能用 ----
+  aiTest: () =>
+    req<{ ok: boolean; error?: string; ms?: number; reply?: string; model?: string }>(
+      "/api/ai/test",
+      { method: "POST", body: "{}" }
+    ),
+
   // ---- 账号管理 ----
   accounts: (slug = "") =>
     req<AccountList>(`/api/accounts${slug ? `?slug=${encodeURIComponent(slug)}` : ""}`),

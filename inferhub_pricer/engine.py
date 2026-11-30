@@ -78,7 +78,7 @@ class Engine:
 
     def __init__(self, hub, cfg: dict, state: Optional[dict] = None,
                  log: Optional[Log] = None, on_progress=None,
-                 income_mark: Optional[dict] = None):
+                 income_mark: Optional[dict] = None, pricing=None, planner=None):
         self.hub = hub
         self.cfg = cfg
         self.state = state if state is not None else {}
@@ -86,7 +86,9 @@ class Engine:
         self.income_mark = dict(income_mark if income_mark is not None
                                 else Store(self.state).income_mark())
         self.on_progress = on_progress
-        self.pricing = Pricing(hub, cfg, self.state, self.log)
+        # 传 pricing 就复用（控制台持有的那一份）；planner 是 AI 决策的记忆，
+        # 整个控制台共用一份 —— 否则演练每点一次「刷新」都要从头再问一遍大模型。
+        self.pricing = pricing or Pricing(hub, cfg, self.state, self.log, planner=planner)
         self.writes = WriteQueue(hub, cfg, self.log)
 
     # -- 收入速率 ----------------------------------------------------------
@@ -192,7 +194,7 @@ class Engine:
                           market=market, my_live=meta.get("my_live"),
                           my_total=meta.get("my_total"), store=store, sales=snap.sales,
                           cooldown=cooldown, live=live, now=time.time(),
-                          tick=tick, policy=policy)
+                          tick=tick, policy=policy, ai_wait=True)
             for row in rows:
                 result = self.pricing.evaluate(row, ctx)
                 if result is not None:
