@@ -901,16 +901,16 @@ export default function App() {
         dryRun={!!cfg?.dry_run}
         grid={schema?.grid}
         maxPctOff={modelCaps[priceRow?.model ?? ""] ?? cfg?.max_pct_off}
-        maxSource={priceRow?.maxPctOffSource ?? "global"}
+        minPctOff={cfg?.model_min_pct_off?.[priceRow?.model ?? ""]}
         globalMax={cfg?.max_pct_off}
         globalMin={cfg?.min_pct_off}
         onClose={() => setPriceRow(null)}
         onSubmit={submitAsk}
-        onSaveMax={async (model, value) => {
-          await setCaps([model], value)
+        onSaveRange={async (model, low, high) => {
+          await applyRange([model], { min: low, max: high })
         }}
-        onClearMax={async (model) => {
-          await clearCaps([model])
+        onClearRange={async (model) => {
+          await clearRange([model])
         }}
       />
 

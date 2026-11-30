@@ -1,8 +1,11 @@
 /**
- * 改价对话框：手动把某个模型的折扣挪到指定位置，或给它单独设一个最高折扣。
+ * 改价对话框：手动把某个模型的折扣挪到指定位置，顺便管这个模型的折扣范围。
  *
  * 平台唯一的旋钮是 pctOff（越大越便宜，0.1 一格）。所以这里全程用折扣表达，
  * 挂单价只是换算出来的辅助信息。
+ *
+ * 这里的折扣范围读的是**这一行**实际生效的 min/max（引擎用的是同一份），
+ * 所以和决策台工具条里设的范围永远一致，不会出现两套数。
  */
 import { useState } from "react"
 import { TriangleAlert } from "lucide-react"
@@ -24,25 +27,33 @@ interface Props {
   dryRun: boolean
   /** 平台价格网格（来自 /api/schema 的 grid）；兜底值必须与 price.py 一致 */
   grid?: { min: number; max: number; tick: number }
-  /** 这个模型当前生效的最高折扣 */
+  /** 这个模型当前生效的最高折扣（行里没有时兜底） */
   maxPctOff?: number
-  maxSource?: "model" | "global"
+  /** 这个模型当前生效的最低折扣（行里没有时兜底） */
+  minPctOff?: number
+  /** 没单独设过时用的默认值 */
   globalMax?: number
-  /** 折扣范围贵的那一端（最低折扣，全局值） */
   globalMin?: number
   onClose: () => void
   onSubmit: (pctOff: number, force: boolean) => Promise<void>
-  onSaveMax: (model: string, value: number) => Promise<void>
-  onClearMax: (model: string) => Promise<void>
+  /** 保存这个模型的折扣范围（最低 ~ 最高） */
+  onSaveRange: (model: string, low: number, high: number) => Promise<void>
+  /** 清掉这个模型单独设的范围，回落到默认 */
+  onClearRange: (model: string) => Promise<void>
 }
 
 export function RangeDialog(props: Props) {
-  const { row, dryRun, maxPctOff, maxSource, globalMax, globalMin,
+  const { row, dryRun, maxPctOff, minPctOff, globalMax, globalMin,
     grid = { min: 50, max: 99.9, tick: 0.1 } } = props
   // 每次打开（App 用 key 换行）都从当前价重新开始 —— 不需要 effect 同步
   const [pct, setPct] = useState(() => row?.targetPctOff ?? row?.myPctOff ?? Math.min(grid.max, 90))
   const [force, setForce] = useState(false)
-  const [cap, setCap] = useState(() => maxPctOff ?? Number(globalMax ?? 98))
+  // 范围以**这一行**实际生效的两个数为准（和决策台、引擎同一份数据）
+  const rangeLow = row?.minPctOff ?? minPctOff ?? globalMin ?? grid.min
+  const rangeHigh = row?.maxPctOff ?? maxPctOff ?? globalMax ?? grid.max
+  const rangeCustom = row?.minPctOffSource === "model" || row?.maxPctOffSource === "model"
+  const [lo, setLo] = useState(() => String(rangeLow))
+  const [hi, setHi] = useState(() => String(rangeHigh))
   const [busy, setBusy] = useState(false)
   // 打开那一刻的数据年龄（固定下来就够：这个框只活几十秒）
   const [openedAt] = useState(() => Date.now() / 1000)
@@ -51,9 +62,12 @@ export function RangeDialog(props: Props) {
 
   const money = priceOf(row.official, pct)
   const lead = row.refPctOff !== null ? pct - row.refPctOff : null
-  const hardStop = maxPctOff !== undefined && pct > maxPctOff + 1e-9
-  const underLimit = globalMin !== undefined && pct < globalMin - 1e-9
+  const hardStop = pct > rangeHigh + 1e-9
+  const underLimit = pct < rangeLow - 1e-9
   const overGrid = pct > grid.max + 1e-9 || pct < grid.min - 1e-9
+  const inverted = Number(lo) > Number(hi)
+  const badLow = !Number.isFinite(Number(lo)) || Number(lo) < grid.min - 1e-9 || Number(lo) > grid.max + 1e-9
+  const badHigh = !Number.isFinite(Number(hi)) || Number(hi) < grid.min - 1e-9 || Number(hi) > grid.max + 1e-9
   const staleData = row.dataAt !== null && row.dataAt !== undefined && openedAt - row.dataAt > 90
 
   const submit = async () => {
@@ -132,8 +146,8 @@ export function RangeDialog(props: Props) {
               {overGrid
                 ? `超出平台接受范围（${grid.min}–${grid.max}）`
                 : underLimit
-                  ? `低于你设的最低折扣 ${globalMin}%`
-                  : `超过这个模型的最高折扣 ${maxPctOff}%（${maxSource === "model" ? "单模型单独设的" : "全局值"}）`}
+                  ? `比这个模型的最低折扣 ${rangeLow}% 还贵（更贵那一端）`
+                  : `超过这个模型的最高折扣 ${rangeHigh}%（不许跌得更低）`}
             </p>
           )}
 
@@ -150,44 +164,62 @@ export function RangeDialog(props: Props) {
           )}
         </div>
 
-        {/* 这个模型的最高折扣 */}
+        {/* 这个模型的折扣范围（最低 ~ 最高）—— 和决策台是同一份设置 */}
         <div className="rounded-sm border border-border p-2.5">
-          <div className="flex items-center justify-between text-[11px]">
-            <span>
-              最高折扣（不许跌得更低）
-              <span className="ml-1 text-muted-foreground">
-                当前 {maxPctOff ?? "—"}%{maxSource === "model" ? " · 单模型" : ` · 全局 ${globalMax ?? "—"}%`}
-              </span>
+          <div className="text-[11px]">
+            折扣范围
+            <span className="ml-1 text-muted-foreground">
+              {rangeCustom
+                ? "单模型"
+                : `默认 ${globalMin ?? grid.min} ~ ${globalMax ?? grid.max}`}
             </span>
           </div>
           <div className="mt-1.5 flex items-center gap-1.5">
-            <input
-              type="number"
-              min={grid.min}
-              max={grid.max}
-              step={grid.tick}
-              value={cap}
-              onChange={(e) => setCap(Number(e.target.value))}
-              className="num h-7 w-24 rounded-sm border border-input bg-background px-1.5 text-right text-[12px] focus-visible:border-primary"
-              aria-label="这个模型的最高折扣"
-            />
+            <label className="flex items-center gap-1 text-[10px] text-muted-foreground">
+              最低
+              <input
+                type="number"
+                min={grid.min}
+                max={grid.max}
+                step={grid.tick}
+                value={lo}
+                onChange={(e) => setLo(e.target.value)}
+                className="num h-7 w-20 rounded-sm border border-input bg-background px-1.5 text-right text-[12px] focus-visible:border-primary"
+                aria-label="这个模型的最低折扣（最贵那一端）"
+                aria-invalid={badLow || inverted}
+              />
+            </label>
+            <label className="flex items-center gap-1 text-[10px] text-muted-foreground">
+              最高
+              <input
+                type="number"
+                min={grid.min}
+                max={grid.max}
+                step={grid.tick}
+                value={hi}
+                onChange={(e) => setHi(e.target.value)}
+                className="num h-7 w-20 rounded-sm border border-input bg-background px-1.5 text-right text-[12px] focus-visible:border-primary"
+                aria-label="这个模型的最高折扣（最便宜那一端）"
+                aria-invalid={badHigh || inverted}
+              />
+            </label>
             <Button
               size="sm"
               variant="outline"
               className="h-7 px-2 text-[11px]"
-              disabled={busy || !Number.isFinite(cap)}
+              disabled={busy || inverted || badLow || badHigh}
               onClick={async () => {
                 setBusy(true)
                 try {
-                  await props.onSaveMax(row.model, Number(cap.toFixed(1)))
+                  await props.onSaveRange(row.model, Number(lo), Number(hi))
                 } finally {
                   setBusy(false)
                 }
               }}
             >
-              只保存最高折扣
+              保存范围
             </Button>
-            {maxSource === "model" && (
+            {rangeCustom && (
               <Button
                 size="sm"
                 variant="ghost"
@@ -196,16 +228,23 @@ export function RangeDialog(props: Props) {
                 onClick={async () => {
                   setBusy(true)
                   try {
-                    await props.onClearMax(row.model)
+                    await props.onClearRange(row.model)
                   } finally {
                     setBusy(false)
                   }
                 }}
               >
-                清掉，回落全局
+                清掉，回落默认
               </Button>
             )}
           </div>
+          {(inverted || badLow || badHigh) && (
+            <p className="mt-1 text-[11px] text-warning">
+              {inverted
+                ? "最低折扣不能高于最高折扣"
+                : `两个数都要在平台范围（${grid.min}–${grid.max}）里`}
+            </p>
+          )}
         </div>
 
         {staleData && (
