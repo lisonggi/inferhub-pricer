@@ -2,6 +2,35 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [6.5.2] - 2026-12-01
+
+### 新参数 `ai_thinking`：AI 的思考等级可以设了
+
+用户要求："思考等级可设置"。
+
+思考型模型（返回 `reasoning_content` 的那些）会先"想"再答，想得越多越慢越贵，
+而且会吃掉输出预算。在线上那把接口（`io.iioooo.com` 的 `deepseek-flash`）实测了 7 种写法：
+
+| 请求体 | 思考 token | 结论 |
+|---|---|---|
+| 什么都不加 | 73 | 默认（会想） |
+| `reasoning_effort: low` | 73 | **不生效**（这个代理不认） |
+| `reasoning_effort: none` | 55 | 只是少想一点 |
+| `thinking: {"type": "disabled"}` | **0** | ✅ 真关掉 |
+| `enable_thinking: false` | 92 | 不生效 |
+| `chat_template_kwargs` | 70 | 不生效 |
+| `thinking_budget: 0` | 67 | 不生效 |
+
+所以：`off` -> `thinking.type=disabled`；`low/medium/high` -> `reasoning_effort`
+（OpenAI 那套标准字段；这个代理不认也没关系 —— 见下面的兜底）。
+接口对不认识的字段直接回 400 时，`call()` 会**去掉这些字段重试一次**，
+绝不让"锦上添花的参数"把 AI 决策弄挂。
+
+- 新参数 `ai_thinking`（高级，`select`）：默认（不干预）/ 关闭（最快最省）/ 低 / 中 / 高。
+- `/api/status.ai.thinking` 与「测一下」的返回都带上当前等级，决策台 `AI N` 的悬停能看到。
+
+**影响**：默认值 `default` = 行为和 6.5.1 一样；测试 646 → 649；版本 6.5.1 → 6.5.2。
+
 ## [6.5.1] - 2026-12-01
 
 ### 修 AI 决策："返回里没有可用的决策"（思考型模型 + 输出被截断）

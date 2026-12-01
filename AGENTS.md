@@ -34,7 +34,7 @@ ssh srv         # 进不去就看下面的"进不去服务器"兜底
 # 4) 克隆 + 构建 + 自检
 git clone git@github.com:lisonggi/inferhub-pricer.git
 cd inferhub-pricer/web; npm ci; npm run build; cd ..
-python scripts/check.py --web                 # 语法 + 单测（646 条）+ 决策自检 + 前端构建
+python scripts/check.py --web                 # 语法 + 单测（649 条）+ 决策自检 + 前端构建
 ```
 
 **本机还要重建的东西（脚本已经备份在 `deploy/local/`，见那里的 README）**：

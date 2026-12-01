@@ -114,6 +114,12 @@ SPECS: Tuple[Spec, ...] = (
          "任意 OpenAI 兼容的 /v1 基址；填到 /chat/completions 也认"),
     Spec("ai_api_key", "", STR, "advanced", "AI API Key",
          "给大模型用的 key（和平台 key 无关，独立计费）", secret=True),
+    Spec("ai_thinking", "default", SELECT, "advanced", "AI 思考等级",
+         "思考型模型（返回 reasoning_content 的那些）会先想再答，想得越多越慢越贵。"
+         "关闭 = 发 thinking.type=disabled（实测最省）；低/中/高 = reasoning_effort。"
+         "接口不认这些字段时自动退回默认重试一次",
+         options=_opt(("default", "默认（不干预）"), ("off", "关闭（最快最省）"),
+                      ("low", "低"), ("medium", "中"), ("high", "高"))),
 
     # ================= 高级：连接与运维 =================
     Spec("api_key", "", STR, "advanced", "API Key",

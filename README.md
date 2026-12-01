@@ -190,6 +190,7 @@ docker run -d --name ih-pricer -p 8787:8787 -v "$PWD/data:/data" inferhub-pricer
 | `transport` / `insecure_tls` | `auto` / `false` | urllib → 遇 TLS 问题自动回退系统 curl |
 | `webhook_url` | `""` | 恶意砸价 / 回读不一致时推一条告警 |
 | `ai_model` / `ai_base_url` / `ai_api_key` | `deepseek-chat` / DeepSeek 官方 / `""` | AI 决策用的模型；任意 OpenAI 兼容接口都行，控制台有「测一下」 |
+| `ai_thinking` | `default` | 思考等级：`off`（发 `thinking.type=disabled`，最快最省）/ `low` / `medium` / `high`；接口不认就自动去掉重试 |
 
 > **没有"什么时候让价 / 让多少 / 同价容差 / 防抖死区"这类旋钮**，也不需要。
 > 想换价位就换档位 —— 那是唯一的价格意图。历史上"卖不动就自动试一格 / 回撤 / 同步市场价"
@@ -258,7 +259,7 @@ python scripts/check.py          # 语法检查 + 全部单元测试 + 决策自
 python scripts/check.py --web    # 再加上前端构建
 ```
 
-- 646 条测试全部**离线**：`tests/fake_platform.py` 提供 `FakeHub`（静态 / 可注入失败）
+- 649 条测试全部**离线**：`tests/fake_platform.py` 提供 `FakeHub`（静态 / 可注入失败）
   与 `SimPlatform`（会响应改价，用于闭环收敛仿真）。
 - 契约类测试：`test_rowview.py`（字段表 ↔ `types.ts` ↔ golden）、`test_terms.py`
   （一个词一个意思）、`test_reason_kind.py`（原因码必须分类）、`test_secrets.py`

@@ -14,6 +14,7 @@
   "ai_model": "deepseek-chat",
   "ai_base_url": "https://api.deepseek.com/v1",
   "ai_api_key": "",
+  "ai_thinking": "default",
   "api_key": "",
   "base_url": "https://inferhub.dev/api",
   "only_models": [],

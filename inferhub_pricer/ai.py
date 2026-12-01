@@ -243,6 +243,25 @@ def parse(text: str, cards: Dict[str, dict]) -> Dict[str, Tuple[float, str]]:
     return out
 
 
+THINKING_LEVELS = ("default", "off", "low", "medium", "high")
+
+
+def thinking_fields(cfg: dict) -> dict:
+    """思考等级 -> 请求体里那几个字段。
+
+    各家接口的名字不一样，这里只发最通用的两种（实测 io.iioooo 那个代理认第一个）：
+        关闭    thinking.type = disabled          （真正的 0 思考 token）
+        低/中/高 reasoning_effort = low/medium/high
+    接口不认这些字段时 `call` 会自动去掉它们重试一次，绝不会因此调不动价。
+    """
+    level = str((cfg or {}).get("ai_thinking") or "default").strip().lower()
+    if level == "off":
+        return {"thinking": {"type": "disabled"}}
+    if level in ("low", "medium", "high"):
+        return {"reasoning_effort": level}
+    return {}
+
+
 def _text_of(message: dict) -> str:
     """从 message 里取正文：普通模型在 content，思考型模型可能只有 reasoning_content，
     还有把 content 写成 [{type:text,text:...}] 的兼容实现。"""
@@ -262,28 +281,41 @@ def _text_of(message: dict) -> str:
     return "\n".join(parts)
 
 
+def _post(cfg: dict, payload: dict) -> Tuple[int, str]:
+    status, body, _hdrs, err = http_request(
+        "POST", endpoint(cfg),
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {str(cfg.get('ai_api_key') or '').strip()}"},
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        timeout=TIMEOUT_SECONDS,
+        transport=cfg.get("transport", "auto"),
+        insecure_tls=bool(cfg.get("insecure_tls", False)))
+    if status == 0:
+        raise RuntimeError(f"连不上 AI 接口：{err}")
+    return status, body.decode("utf-8", "replace") if body else ""
+
+
 def call(cfg: dict, messages: List[dict]) -> str:
     """一次 OpenAI 兼容的 chat/completions 调用，返回文本内容。
 
     思考型模型（`reasoning_content`、`content` 为空、`finish_reason=length`）也认：
     正文为空时退回思考内容，交给 `parse` 从里面按括号配平捞 JSON。
     """
-    payload = json.dumps({
+    payload = {
         "model": str(cfg.get("ai_model") or DEFAULT_MODEL),
         "messages": messages,
         "temperature": 0.2,
         "max_tokens": MAX_TOKENS,
-    }, ensure_ascii=False).encode("utf-8")
-    status, body, _hdrs, err = http_request(
-        "POST", endpoint(cfg),
-        headers={"Content-Type": "application/json",
-                 "Authorization": f"Bearer {str(cfg.get('ai_api_key') or '').strip()}"},
-        data=payload, timeout=TIMEOUT_SECONDS,
-        transport=cfg.get("transport", "auto"),
-        insecure_tls=bool(cfg.get("insecure_tls", False)))
-    if status == 0:
-        raise RuntimeError(f"连不上 AI 接口：{err}")
-    text = body.decode("utf-8", "replace") if body else ""
+    }
+    extra = thinking_fields(cfg)
+    if extra:
+        payload.update(extra)
+    status, text = _post(cfg, payload)
+    if status == 400 and extra:
+        # 有的接口不认 thinking / reasoning_effort，会直接 400。
+        # 去掉这两类字段再试一次（参数是"锦上添花"，不能因为它让定价失去 AI）。
+        payload = {k: v for k, v in payload.items() if k not in extra}
+        status, text = _post(cfg, payload)
     if status >= 400:
         raise RuntimeError(f"AI 接口回 {status}：{text[:200]}")
     try:
@@ -493,6 +525,7 @@ def test_connection(cfg: dict) -> dict:
     return {"ok": True, "ms": int((time.time() - t0) * 1000),
             "reply": (text or "").strip()[:60],
             "model": str(cfg.get("ai_model") or ""),
+            "thinking": str(cfg.get("ai_thinking") or "default"),
             "endpoint": endpoint(cfg)}
 
 

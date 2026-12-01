@@ -53,6 +53,8 @@ export interface Status {
     reason: string
     model: string
     prompt: string
+    /** 思考等级：default / off / low / medium / high */
+    thinking?: string
     at: number | null
     error: string
     count: number
@@ -327,6 +329,8 @@ export interface Config {
   ai_model?: string
   ai_base_url?: string
   ai_api_key?: string
+  /** 思考等级：default / off / low / medium / high */
+  ai_thinking?: string
   min_price_pct_of_official: number
   suspicious_price_pct_of_official: number
   max_requests_per_minute: number

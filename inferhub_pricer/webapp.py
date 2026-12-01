@@ -1745,6 +1745,7 @@ class Console:
         return {"enabled": on, "reason": why,
                 "model": str(cfg.get("ai_model") or ""),
                 "prompt": ai_mod.objective(cfg),
+                "thinking": str(cfg.get("ai_thinking") or "default"),
                 "at": st["at"] or panel.get("at") or None,
                 "error": st["error"] or str(panel.get("err") or ""),
                 "count": st["count"] or fresh, "busy": st["busy"]}

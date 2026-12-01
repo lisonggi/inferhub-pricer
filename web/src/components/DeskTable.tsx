@@ -34,6 +34,15 @@ interface Props {
   deskTs?: number | null
 }
 
+/** AI 思考等级 -> 界面上的字（悬停提示里用） */
+const THINKING_LABEL: Record<string, string> = {
+  default: "默认",
+  off: "关闭",
+  low: "低",
+  medium: "中",
+  high: "高",
+}
+
 /** 数据年龄：每秒自己走，只让这一小块重渲染（整张表不跟着刷新）。 */
 function DataAge({ deskTs, snapTs }: { deskTs?: number | null; snapTs?: number | null }) {
   const now = useNow() / 1000
@@ -418,8 +427,8 @@ export function DeskTable(props: Props) {
               title={
                 props.ai.error
                   ? `AI 决策失败：${props.ai.error}\n已回落到系统档位（价格照常调）`
-                  : `AI 决策：${props.ai.model} · 已有 ${props.ai.count} 个模型的目标价\n` +
-                    `目标：${props.ai.prompt}`
+                  : `AI 决策：${props.ai.model}（思考 ${THINKING_LABEL[props.ai.thinking ?? "default"] ?? "默认"}）` +
+                    ` · 已有 ${props.ai.count} 个模型的目标价\n目标：${props.ai.prompt}`
               }
             >
               <Sparkles className="h-3 w-3" aria-hidden="true" />

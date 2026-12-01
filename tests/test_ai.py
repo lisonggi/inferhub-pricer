@@ -14,6 +14,7 @@ import json
 import sys
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -267,6 +268,48 @@ class TestPlanner(unittest.TestCase):
         q = ai.Planner(dict(CFG))
         q.load(panel)
         self.assertEqual(q.target("cc/m1", 1001.0).pct_off, 84.5)
+
+
+class TestThinking(unittest.TestCase):
+    """思考等级：关闭发 thinking.type=disabled，低/中/高发 reasoning_effort。"""
+
+    def test_mapping(self):
+        self.assertEqual(ai.thinking_fields({}), {})
+        self.assertEqual(ai.thinking_fields({"ai_thinking": "default"}), {})
+        self.assertEqual(ai.thinking_fields({"ai_thinking": "off"}),
+                         {"thinking": {"type": "disabled"}})
+        self.assertEqual(ai.thinking_fields({"ai_thinking": "low"}), {"reasoning_effort": "low"})
+        self.assertEqual(ai.thinking_fields({"ai_thinking": "HIGH"}), {"reasoning_effort": "high"})
+
+    def test_payload_carries_the_level(self):
+        seen = []
+
+        def fake(method, url, headers=None, data=None, **kw):
+            seen.append(json.loads(data))
+            return 200, json.dumps({"choices": [{"message": {"content": '{"cc/m1": 84}'}}]}).encode(), {}, None
+
+        with mock.patch.object(ai, "http_request", fake):
+            ai.call({**CFG, "ai_thinking": "off"}, [{"role": "user", "content": "x"}])
+            ai.call({**CFG, "ai_thinking": "medium"}, [{"role": "user", "content": "x"}])
+        self.assertEqual(seen[0]["thinking"], {"type": "disabled"})
+        self.assertEqual(seen[1]["reasoning_effort"], "medium")
+
+    def test_unsupported_field_is_dropped_and_retried(self):
+        """接口不认 thinking 字段会 400 —— 去掉再试一次，绝不能因此用不了 AI。"""
+        bodies = []
+
+        def fake(method, url, headers=None, data=None, **kw):
+            body = json.loads(data)
+            bodies.append(body)
+            if "thinking" in body:
+                return 400, b'{"error":"unknown field thinking"}', {}, None
+            return 200, json.dumps({"choices": [{"message": {"content": '{"cc/m1": 84}'}}]}).encode(), {}, None
+
+        with mock.patch.object(ai, "http_request", fake):
+            out = ai.call({**CFG, "ai_thinking": "off"}, [{"role": "user", "content": "x"}])
+        self.assertIn("cc/m1", out)
+        self.assertEqual(len(bodies), 2)
+        self.assertNotIn("thinking", bodies[1])
 
 
 class TestControlUsesAI(unittest.TestCase):
