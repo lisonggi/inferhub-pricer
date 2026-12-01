@@ -894,6 +894,7 @@ export default function App() {
                   onClearHalt={clearHalt}
                   onUnlockManual={unlockManual}
                   onClearCap={clearCaps}
+                  aiOn={!!status?.ai?.enabled}
                 />
               </div>
             </>
@@ -940,6 +941,7 @@ export default function App() {
               onUnlockManual={unlockManual}
               onClearCap={clearCaps}
               lateAfter={Math.max(120, (status?.intervalSeconds ?? 300) * 1.5)}
+              aiOn={!!status?.ai?.enabled}
             />
           </div>
         )}

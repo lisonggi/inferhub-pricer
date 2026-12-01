@@ -95,6 +95,8 @@ Windows 用户可以直接下 [Releases](https://github.com/lisonggi/inferhub-pr
 以及**自己在每个价位上的实测成交**（`learning.py`：挂了几小时、出了几单，24 小时半衰期）；
 "哪一档算主力"由它判断，系统那套只是没开 AI 时的启发式。
 决策台上可以按行「立即决策」或「全部立即决策」，不等定时刷新。
+每一行的原因都会写明**是谁定的**：`AI 目标 81.4% 已经挂上了…` / `「稳价」档已对齐…`，
+被护栏挡住时也直说（`AI 想降到 79.4%，但市场最低价就在我这个价上：不领跌`）。
 
 ---
 
@@ -262,7 +264,7 @@ python scripts/check.py          # 语法检查 + 全部单元测试 + 决策自
 python scripts/check.py --web    # 再加上前端构建
 ```
 
-- 670 条测试全部**离线**：`tests/fake_platform.py` 提供 `FakeHub`（静态 / 可注入失败）
+- 674 条测试全部**离线**：`tests/fake_platform.py` 提供 `FakeHub`（静态 / 可注入失败）
   与 `SimPlatform`（会响应改价，用于闭环收敛仿真）。
 - 契约类测试：`test_rowview.py`（字段表 ↔ `types.ts` ↔ golden）、`test_terms.py`
   （一个词一个意思）、`test_reason_kind.py`（原因码必须分类）、`test_secrets.py`

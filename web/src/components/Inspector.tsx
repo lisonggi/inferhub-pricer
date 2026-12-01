@@ -24,6 +24,8 @@ interface Props {
   onClearCap: (models: string[]) => Promise<void>
   /** 数据超过这个年龄才算"那一轮真迟到了"（秒）；正常轮询间隔内的年龄只是信息 */
   lateAfter?: number
+  /** AI 是否在接管定价（开着时「档位」只是备用方案） */
+  aiOn?: boolean
 }
 
 function Field({ label, value, tone, title }: { label: string; value: React.ReactNode; tone?: string; title?: string }) {
@@ -257,14 +259,18 @@ export function Inspector(props: Props) {
           }
         />
         <Field
-          label="档位"
+          label={props.aiOn ? "卖法（备用）" : "档位"}
           value={row.strategyLabel || "—"}
-          title="卖法：惜售（比主力贵）/ 稳价（与主力并列）/ 抢单（便宜一格）/ 压价（便宜三格）/ 清仓（压过全场最低）"
+          title={
+            props.aiOn
+              ? "AI 正在接管定价：卖法只是备用（AI 失效 / 没给出目标时才用它）"
+              : "卖法：惜售（比主力贵）/ 稳价（与主力并列）/ 抢单（便宜一格）/ 压价（便宜三格）/ 清仓（压过全场最低）"
+          }
         />
         <Field
-          label="锚点"
+          label={row.aiPctOff !== null && row.aiPctOff !== undefined ? "AI 目标（锚点）" : "锚点"}
           value={fmtPct(row.anchorPctOff)}
-          title="这个档位该落在哪一格（折扣 %）：决策就是往这个锚点对齐，最高折扣 / 绝对底价 / 让价额度 / 熔断 才是护栏"
+          title="这一行该落在哪一格（折扣 %）：AI 接管时是 AI 给的目标，否则是卖法档位算出来的；最高折扣 / 绝对底价 / 不领跌 / 熔断 才是护栏"
         />
         <Field label="官方价" value={`$${fmtPrice(row.official, 4)}`} />
         <Field label="我的挂单价" value={`$${fmtPrice(row.myPrice)}`} />

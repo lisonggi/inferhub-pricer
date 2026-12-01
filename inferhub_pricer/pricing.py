@@ -414,8 +414,14 @@ class Pricing:
         d = control.decide(facts, est, p,
                            ai=(ai_t.pct_off, ai_t.why) if ai_t is not None else None)
         d.reason_text = d.reason_text or control.text_for(d.reason)
+        ai_on = ai_mod.configured(self.cfg)[0]
         if d.ai_pct_off is not None and d.ai_note:
-            d.reason_text = f"{d.reason_text}（AI：{d.ai_note}）"
+            d.reason_text = f"{d.reason_text}（AI 理由：{d.ai_note}）"
+        elif (ai_on and not facts.not_priced
+              and d.reason not in (Reason.SKIP_NOT_LISTED, Reason.SKIP_NO_OFFICIAL_PRICE)):
+            # AI 开着但这一行没有目标（没问到 / 过期了）：说清这一行现在是谁在定价，
+            # 别让用户以为"AI 开着却按档位跑"是 bug。
+            d.reason_text = f"{d.reason_text}（AI 没有这一行的目标 · 按卖法）"
         if not facts.not_priced and ai_mod.configured(self.cfg)[0]:
             self._ai_cards[model_key] = self._ai_card(facts, p, mine_age, now, hist)
 

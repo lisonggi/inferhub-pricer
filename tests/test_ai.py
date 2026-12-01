@@ -499,6 +499,33 @@ class TestControlUsesAI(unittest.TestCase):
         self.assertEqual(d.action, HOLD)
         self.assertEqual(d.reason, Reason.HOLD_NO_COMPETITION)
 
+    def test_reason_says_whose_decision_it_is(self):
+        """AI 有目标时，原因不能再说成「「稳价」档已对齐」—— 用户会以为档位还在生效。
+
+        2026-12-01 线上：行里同时显示「「稳价」档已对齐：81.4% 就是锚点」和
+        「（AI：有成交）」，用户问「到底谁的决策说了算」。
+        """
+        d = self.go(ai_target=(80.0, "有成交"))
+        self.assertEqual(d.reason, Reason.HOLD_AT_TARGET)
+        self.assertIn("AI 目标 80%", d.reason_text)
+        self.assertNotIn("稳价", d.reason_text)
+
+    def test_reason_without_ai_names_the_strategy(self):
+        facts = make_facts(official=10.0, my_pct=80.0, book=((2.0, 8),), my_live=1)
+        d = decide(facts, make_est(facts.model), resolve({"strategy": "steady"}, "cc/m1"))
+        self.assertEqual(d.reason, Reason.HOLD_AT_TARGET)
+        self.assertIn("「稳价」档", d.reason_text)
+        self.assertNotIn("AI", d.reason_text)
+
+    def test_blocked_ai_target_says_what_blocked_it(self):
+        """被护栏拦下时要直说：AI 想降到哪、被哪条护栏挡住。"""
+        facts = make_facts(official=10.0, my_pct=80.0, book=((2.0, 8),), my_live=1)
+        d = decide(facts, make_est(facts.model), resolve({"strategy": "steady"}, "cc/m1"),
+                   ai=(92.0, "想多卖点"))
+        self.assertEqual(d.reason, Reason.HOLD_LEADING)
+        self.assertIn("AI 想降到", d.reason_text)
+        self.assertIn("不领跌", d.reason_text)
+
 
 class TestEngineUsesAI(unittest.TestCase):
     """整轮里：第一拍喂数据、第二拍起用 AI 目标；AI 挂了就按档位跑。"""
@@ -528,6 +555,7 @@ class TestEngineUsesAI(unittest.TestCase):
         first = eng.run(live=False)
         self.assertEqual(seen, [], "第一拍还没有行情卡片，不该问")
         self.assertIsNone(first.rows[0].ai_pct_off)        # 第一拍还没有目标
+        self.assertIn("AI 没有这一行的目标", first.rows[0].reason_text)   # 说清现在按卖法
 
         second = eng.run(live=False)
         self.assertTrue(seen, "第二拍该把上一拍的行情喂给大模型")

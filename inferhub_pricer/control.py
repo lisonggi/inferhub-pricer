@@ -459,6 +459,11 @@ def decide(facts, est, p: dict, ai: Optional[Tuple[float, str]] = None) -> Decis
     base = replace(base, anchor_pct_off=anchor,
                    ai_pct_off=ai_pct, ai_note=ai_note)
 
+    # 这一行的锚点是谁给的：AI 给了目标就是 AI，否则才是卖法档位。
+    # 原因文案必须跟着它走 —— 否则界面上会出现「「稳价」档已对齐（AI：有成交）」
+    # 这种自相矛盾的话（用户 2026-12-01 报："到底谁的决策说了算，乱七八糟的"）。
+    who = f"AI 目标 {fmt(anchor, 1)}%" if ai_pct is not None else f"「{label}」档"
+
     # ---- 5) 手动锁：你亲手定的价，锁定期内不覆盖 -------------------------
     # 手动改一次价，说明你有判断（或者想试一下）；下一轮立刻被档位覆盖掉，
     # 是最让人火大的一种"自动化"。锁定期过了自动回到档位，换档位立刻解锁。
@@ -467,7 +472,7 @@ def decide(facts, est, p: dict, ai: Optional[Tuple[float, str]] = None) -> Decis
         mins = max(1, int(math.ceil(lock_left / 60.0)))
         return _hold(base, Reason.HOLD_MANUAL, note_head,
                      f"这个价是你手动定的（{fmt(my_pct, 1)}%）：{mins} 分钟内引擎不覆盖它；"
-                     f"「{label}」档的锚点是 {fmt(anchor, 1)}%，换档位会立刻解锁并重新对齐",
+                     f"{who}，解锁后才会往它对齐（换档位会立刻解锁）",
                      text=f"手动价 {fmt(my_pct, 1)}%，锁定 {mins} 分钟内不覆盖")
 
     # ---- 6) 档位锚点：把挂价对齐到"这一档该在的那一格" --------------------
@@ -480,7 +485,7 @@ def decide(facts, est, p: dict, ai: Optional[Tuple[float, str]] = None) -> Decis
     if my_pct is None:
         # 平台给了挂单价却没给 pctOff（极少数行）：直接挂到锚点，不猜方向
         return _emit(base, anchor, bounds, Reason.MATCH,
-                     _join(note_head, f"「{label}」档：直接挂到锚点 {fmt(anchor, 1)}%"),
+                     _join(note_head, f"{who}：直接挂到 {fmt(anchor, 1)}%"),
                      up=(mode != "shy"))
 
     drift = round(float(anchor) - my_pct, 1)
@@ -497,15 +502,19 @@ def decide(facts, est, p: dict, ai: Optional[Tuple[float, str]] = None) -> Decis
             return _emit(base, fixed, bounds,
                          Reason.UNDERCUT if cut else Reason.RAISE_MARKET,
                          _join(note_head,
-                               f"「{label}」档的锚点就是 {fmt(my_pct, 1)}%，"
+                               f"{who} 就是 {fmt(my_pct, 1)}%，"
                                f"但它是违规价（{why}：允许 {fmt(bounds.lo, 1)}% ~ "
                                f"{fmt(bounds.hi, 1)}%）：先收进区间 -> {fmt(fixed, 1)}%"),
                          up=cut, capped=True)
+        if ai_pct is not None:
+            text = (f"{who} 已经挂上了：停在 {fmt(my_pct, 1)}%，不动"
+                    f"（主力价（系统估）{fmt(ref_pct, 1)}%）")
+        else:
+            text = f"「{label}」档已对齐：{fmt(my_pct, 1)}% 就是锚点（主力 {fmt(ref_pct, 1)}%）"
         return _hold(
             base, Reason.HOLD_AT_TARGET, note_head,
-            f"「{label}」档：已经停在 {fmt(my_pct, 1)}%"
-            f"（锚点 {fmt(anchor, 1)}%，主力价 {fmt(ref_pct, 1)}%），不动",
-            text=f"「{label}」档已对齐：{fmt(my_pct, 1)}% 就是锚点（主力 {fmt(ref_pct, 1)}%）")
+            f"{who}：已经停在 {fmt(my_pct, 1)}%（主力价 {fmt(ref_pct, 1)}%），不动",
+            text=text)
 
     cut = drift > 0                        # 锚点比现在更便宜 -> 让价
     # 真正落点（可能被最高折扣 / 绝对底价 / 平台最贵价夹住）。
@@ -518,13 +527,12 @@ def decide(facts, est, p: dict, ai: Optional[Tuple[float, str]] = None) -> Decis
     if actual_cut:
         rival_floor = facts.rival_floor_pct
         if rival_floor is None or float(rival_floor) <= my_pct + LEAD_TOLERANCE:
-            return _hold(
-                base, Reason.HOLD_LEADING, note_head,
-                f"「{label}」档的锚点是 {fmt(anchor, 1)}%，但市场最低价 "
-                f"{fmt(rival_floor, 1)}% 就在我这个价上：再往下让就是领跌，先不动",
-                text=("市场最低价就在我这个价上：再让就是领跌，先不动"
-                      if rival_floor is not None else
-                      "簿里没有比我更便宜的对手：再让就是领跌，先不动"))
+            head = (f"AI 想降到 {fmt(anchor, 1)}%" if ai_pct is not None
+                    else f"「{label}」档的锚点是 {fmt(anchor, 1)}%")
+            tail = (f"但市场最低价 {fmt(rival_floor, 1)}% 就在我这个价上"
+                    if rival_floor is not None else "但簿里没有比我更便宜的对手")
+            text = f"{head}，{tail}：不领跌，先不动"
+            return _hold(base, Reason.HOLD_LEADING, note_head, text, text=text)
 
     if actual_cut:
         # 稳价档的让价就是"跟到主力价本身"；抢单/压价/清仓才是真的比主力便宜
@@ -536,10 +544,11 @@ def decide(facts, est, p: dict, ai: Optional[Tuple[float, str]] = None) -> Decis
     clamped = abs(want - anchor) > 1e-9
     tail = (f"（锚点 {fmt(anchor, 1)}%，被护栏夹到 {fmt(want, 1)}%）" if clamped
             else f"（锚点 {fmt(anchor, 1)}%）")
+    head = (f"AI 目标 {fmt(anchor, 1)}%" if ai_pct is not None
+            else f"「{label}」档：主力价 {fmt(ref_pct, 1)}%")
     return _emit(base, want, bounds, reason,
                  _join(note_head,
-                       f"「{label}」档：主力价 {fmt(ref_pct, 1)}%，"
-                       f"从 {fmt(my_pct, 1)}% {verb}到 {fmt(want, 1)}%{tail}"),
+                       f"{head}，从 {fmt(my_pct, 1)}% {verb}到 {fmt(want, 1)}%{tail}"),
                  up=actual_cut, capped=clamped)
 
 
