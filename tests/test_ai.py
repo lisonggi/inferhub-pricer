@@ -73,6 +73,16 @@ class TestPrompt(unittest.TestCase):
         self.assertIn("不领跌", text)        # 护栏必须写在提示词里
         self.assertEqual(msgs[0]["role"], "system")
 
+    def test_the_users_objective_comes_first(self):
+        """用户那句话是最高优先级：必须在系统提示词的开头，而且两处都有。"""
+        msgs = ai.build_messages({**CFG, "ai_prompt": "保住利润，别降价"}, {"cc/m1": card()})
+        system, user = msgs[0]["content"], msgs[1]["content"]
+        self.assertTrue(system.startswith("用户给的目标"), system[:40])
+        self.assertIn("保住利润，别降价", system[:80])
+        self.assertIn("最高优先级", system[:80])
+        self.assertIn("保住利润，别降价", user)
+        self.assertLess(system.index("保住利润，别降价"), system.index("pctOff"))
+
 
 class TestParse(unittest.TestCase):
     def test_plain_json(self):
@@ -345,6 +355,55 @@ class TestThinking(unittest.TestCase):
         self.assertIn("cc/m1", out)
         self.assertEqual(len(bodies), 2)
         self.assertNotIn("thinking", bodies[1])
+
+
+    def test_truncated_thinking_is_retried_without_thinking(self):
+        """思考把输出预算吃光（finish=length，正文里没有 JSON）-> 关掉思考重问一次。
+
+        线上实测（2026-12-01 09:11）：thinking=high 时一整批的思考就能超 4096 token，
+        正文一个字还没写，用户看到的就是"返回里没有可用的决策"。
+        """
+        bodies = []
+
+        def fake(method, url, headers=None, data=None, **kw):
+            body = json.loads(data)
+            bodies.append(body)
+            if (body.get("thinking") or {}).get("type") == "disabled":
+                return 200, json.dumps({"choices": [{
+                    "finish_reason": "stop",
+                    "message": {"content": '{"decisions":[{"model":"cc/m1","pctOff":84}]}'},
+                }]}).encode(), {}, None
+            return 200, json.dumps({"choices": [{
+                "finish_reason": "length",
+                "message": {"content": "",
+                            "reasoning_content": "We need answer JSON only. Need reason carefully..."},
+            }]}).encode(), {}, None
+
+        with mock.patch.object(ai, "http_request", fake):
+            out = ai.call({**CFG, "ai_thinking": "high"}, [{"role": "user", "content": "x"}])
+        self.assertIn("decisions", out)
+        self.assertEqual(len(bodies), 2)
+        self.assertEqual(bodies[1]["thinking"], {"type": "disabled"})
+
+    def test_thinking_already_off_is_not_retried(self):
+        bodies = []
+
+        def fake(method, url, headers=None, data=None, **kw):
+            bodies.append(json.loads(data))
+            return 200, json.dumps({"choices": [{
+                "finish_reason": "stop", "message": {"content": "没有 JSON"}}]}).encode(), {}, None
+
+        with mock.patch.object(ai, "http_request", fake):
+            out = ai.call({**CFG, "ai_thinking": "off"}, [{"role": "user", "content": "x"}])
+        self.assertEqual(out, "没有 JSON")
+        self.assertEqual(len(bodies), 1)                 # 已经关着思考了，不再重试
+
+    def test_unusable_detection(self):
+        self.assertTrue(ai._unusable("", "stop"))
+        self.assertTrue(ai._unusable("We need answer JSON only…", "length"))
+        self.assertTrue(ai._unusable("好的，这就给", "stop"))
+        self.assertFalse(ai._unusable('{"cc/m1": 84}', "stop"))
+        self.assertFalse(ai._unusable('{"decisions":[{"model":"a","pctOff":84}]}', "length"))
 
 
 class TestNoFighting(unittest.TestCase):

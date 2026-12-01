@@ -78,36 +78,26 @@ def endpoint(cfg: dict) -> str:
 # ---------------------------------------------------------------------------
 # 提示词
 # ---------------------------------------------------------------------------
-SYSTEM_PROMPT = """你是一个自动比价系统的定价决策者。
+SYSTEM_PROMPT = """只输出一个 JSON 对象：不要解释、不要复述数据、不要逐项分析、不要写思考过程。
 
-平台只有一个价格旋钮：折扣 pctOff（0~100，**越大越便宜**，最小一格 0.1）。
-挂单价 = 官方价 × (1 − pctOff/100)。你的任务：按用户给的目标，给每个模型一个目标折扣。
+价格旋钮：pctOff（0~100，**越大越便宜**，0.1 一格）。给每个模型一个目标折扣。
 
-数据怎么读（每行一个模型）：
-- 我的：我现在的折扣；括号里是我在这个价上已经挂了多久。
-  比我便宜：折扣比我大的对手**家数**。> 0 = 我被压住了（别人在我下面卖）。
-  簿：真实的对手价位，格式 "折扣×家数"，**便宜的在前**，系统已把我自己扣掉。
-  30 分钟成交：我这个模型最近 30 分钟的成交笔数与上一笔距现在多久。
-  "我的实测"：我在**每个价位**上挂了多久、出了几单（"折扣:单数/h"），系统按 24 小时
-  半衰期衰减。这是判断"这个价到底卖不卖得动"最硬的证据 —— 没有数据时是 —。
-  ⚠ "主力" 那一列是系统用启发式估的（会跳过"我占多数的档"），**可能不准**；
-  到底哪一档算主力、自己该贴哪一格，以「簿」这一列的真实价位为准，你自己判断。
+每行数据的含义：
+我的 价格(已挂多久) | 比我便宜 的家数 | 对手 总家数 | 簿 "折扣×家数"（便宜在前，已扣掉我）
+| 主力(系统估，**可能不准**，以簿为准) | 30分钟成交 | 我的实测（我在各价位 单数/小时） | 区间 | 卖法
 
-判断方向（先看有没有"需求"，再决定要不要动价）：
-1. 我有成交 → 这个价能卖得动，优先保利润（可以往上抬到下一个真实档位，别主动降价）。
-   尤其看「我的实测」：某个价位挂了几小时、单量明显更好，就往那一档靠。
-2. 我没成交，但"比我便宜"的人很多、而且他们那个价位一直有单 → 我是被压住了 / 太贵了，
-   可以往下一个真实档位靠（但别自己当成全场最低：压过全场会引发跟价战，
-   系统会拒绝，这就是「不领跌」）。
-3. 我没成交、"比我便宜"也是 0、簿里各档都没什么动静、实测各价位都是 0 单 → 
-   大概率是**市场本来就没人买**，别降价（降价只丢利润，不会带来单）。
-4. 别剧烈跳动：目标价通常和现在的价差在 0~3 个百分点内，除非数据明显变了。
-5. 价格必须落在该模型的区间 [lo, hi] 内，否则会被系统夹回来。
+判断参考（**只是参考，不是目标**：用来解释"为什么没成交"，与用户目标冲突时以用户目标为准）：
+1. 我有成交 → 这个价卖得动，通常别降价。
+2. 我没成交，但"比我便宜" > 0 → 我被压住了，价格可能太高。
+3. 我没成交、"比我便宜" = 0、各档也都没动静 → 市场本来就没人买，降价没用。
 
-回答格式：**最终只输出一个 JSON 对象，不要 markdown 代码块，不要任何前后说明**
-（如果你需要在思考里推理，推理完再输出这唯一一个 JSON）：
-{"decisions":[{"model":"<模型>","pctOff":<数字>,"why":"<不超过 10 个字的理由>"}]}
-上面数据里的每一个模型都要给一条。"""
+硬约束（不能违反）：
+- 与现在的价差不超过 3 个百分点（除非数据明显变了）；必须落在 [lo, hi] 内。
+- 不要主动当全场最低（不领跌）：市场最低价已经是我时，再降会被系统拒绝。
+
+输出格式（就这一个形状，不要别的字段）：
+{"decisions":[{"model":"<模型>","pctOff":<数字>,"why":"<≤10字>"}]}
+数据里每个模型给一条。示例：{"decisions":[{"model":"cbcn/x","pctOff":81.4,"why":"有成交"}]}"""
 
 
 def _row_line(c: dict) -> str:
@@ -133,16 +123,18 @@ def _row_line(c: dict) -> str:
 
 def build_messages(cfg: dict, cards: Dict[str, dict]) -> List[dict]:
     rows = [_row_line(c) for c in cards.values() if c.get("model")]
+    # 用户那句话放在**系统提示词的第一行**：它才是最高优先级，
+    # 下面那些规则只是"怎么把它落地"的参考（以前目标混在数据里，容易被规则盖过去）。
+    system = (f"用户给的目标（最高优先级，下面所有规则都只是实现它的手段）：\n"
+              f"{objective(cfg)}\n\n" + SYSTEM_PROMPT)
     user = "\n".join([
         f"目标：{objective(cfg)}",
         "",
-        "模型数据（pctOff，越大越便宜）：",
-        "model | 我的 | 主力(家数) | 最低(家数) | 对手总数 | 区间 | 卖法 | 成交",
+        "model | 我的 | 比我便宜 | 对手 | 簿 | 主力(系统估) | 30分钟成交 | 我的实测 | 区间 | 卖法",
         *rows,
-        "",
-        '只返回 JSON：{"decisions":[{"model":"...","pctOff":数字,"why":"..."}]}',
+        f"只回 JSON，共 {len(rows)} 条。",
     ])
-    return [{"role": "system", "content": SYSTEM_PROMPT},
+    return [{"role": "system", "content": system},
             {"role": "user", "content": user}]
 
 
@@ -326,19 +318,14 @@ def _post(cfg: dict, payload: dict) -> Tuple[int, str]:
     return status, body.decode("utf-8", "replace") if body else ""
 
 
-def call(cfg: dict, messages: List[dict]) -> str:
-    """一次 OpenAI 兼容的 chat/completions 调用，返回文本内容。
-
-    思考型模型（`reasoning_content`、`content` 为空、`finish_reason=length`）也认：
-    正文为空时退回思考内容，交给 `parse` 从里面按括号配平捞 JSON。
-    """
+def _chat(cfg: dict, messages: List[dict], extra: dict) -> Tuple[str, str]:
+    """发一次请求，返回 (正文, finish_reason)。正文按 `_text_of` 取（含思考兜底）。"""
     payload = {
         "model": str(cfg.get("ai_model") or DEFAULT_MODEL),
         "messages": messages,
         "temperature": 0.2,
         "max_tokens": MAX_TOKENS,
     }
-    extra = thinking_fields(cfg)
     if extra:
         payload.update(extra)
     status, text = _post(cfg, payload)
@@ -355,12 +342,46 @@ def call(cfg: dict, messages: List[dict]) -> str:
         msg = choice.get("message") or {}
     except Exception:                        # noqa: BLE001
         raise RuntimeError(f"AI 返回的不是 chat/completions 格式：{text[:200]}") from None
-    out = _text_of(msg)
-    if not out.strip():
-        why = choice.get("finish_reason") or "?"
-        raise RuntimeError(f"AI 返回了空内容（finish_reason={why}）："
-                           f"模型把输出预算花光了，换一个非思考模型或调小批量")
-    return out
+    return _text_of(msg), str(choice.get("finish_reason") or "")
+
+
+def _unusable(text: str, finish: str) -> bool:
+    """这次回答能不能用：空的 / 被截断到没写出 JSON / 根本没有 JSON。"""
+    if not (text or "").strip():
+        return True
+    if "{" not in text:
+        return True
+    return finish == "length" and "}" not in text
+
+
+def call(cfg: dict, messages: List[dict]) -> str:
+    """一次 OpenAI 兼容的 chat/completions 调用，返回文本内容。
+
+    思考型模型（`reasoning_content`、`content` 为空、`finish_reason=length`）也认：
+    正文为空时退回思考内容，交给 `parse` 从里面按括号配平捞 JSON。
+
+    **自动纠偏**：如果"想"把输出预算用光了（线上实测：`thinking=high` 时
+    一整批 8 个模型的思考就能超 4096 token，正文一个字还没写），
+    就关掉思考把同一批再问一次 —— 这一问又便宜又快，几乎一定给出 JSON。
+    """
+    extra = thinking_fields(cfg)
+    text, finish = _chat(cfg, messages, extra)
+    already_off = extra == {"thinking": {"type": "disabled"}}
+    if extra and not already_off and _unusable(text, finish):
+        try:
+            text2, finish2 = _chat(cfg, messages, {"thinking": {"type": "disabled"}})
+        except Exception as e:               # noqa: BLE001
+            if text.strip():
+                return text                  # 退而求其次：用思考内容让 parse 试试
+            raise RuntimeError(f"关掉思考重试也失败：{e}") from None
+        if not _unusable(text2, finish2):
+            return text2
+        if text.strip():
+            return text
+    if not (text or "").strip():
+        raise RuntimeError(f"AI 返回了空内容（finish_reason={finish or '?'}）："
+                           f"换一个非思考模型，或把「AI 思考等级」调成关闭")
+    return text
 
 
 # ---------------------------------------------------------------------------
