@@ -26,8 +26,8 @@ interface Props {
   lateAfter?: number
   /** AI 是否在接管定价（开着时「档位」只是备用方案） */
   aiOn?: boolean
-  /** 这个平台此刻能接单的账号数 + 这些账号是不是都开着全部模型 */
-  usable?: { onsale: number; allModelsOn: boolean }
+  /** 这个平台的账号数 / 在售数 + 这些账号是不是都开着全部模型 */
+  usable?: { total: number; onsale: number; allModelsOn: boolean }
 }
 
 function Field({ label, value, tone, title }: { label: string; value: React.ReactNode; tone?: string; title?: string }) {
@@ -300,20 +300,21 @@ export function Inspector(props: Props) {
             (row.maxPctOffSource === "model" || row.minPctOffSource === "model" ? " · 单模型" : " · 默认")}
         />
         <Field
-          label="我的挂单量"
-          value={`${row.myUnits ?? 0} 个号`}
-          title="我在这一档挂了多少个号（平台把每个在架账号算一个卖家，扣自己时扣的就是这些）"
+          label="簿里扣掉的家数"
+          value={`${row.myUnits ?? 0} 家`}
+          title="决策时把自己从撮合簿里扣掉的家数（按在售账号数扣，受那一档家数限制）—— 这是估计值，不是挂单账号数"
         />
         {props.usable && (
           <Field
-            label="在售账号"
-            value={`${props.usable.onsale} 个${props.usable.allModelsOn ? "" : "（上限）"}`}
+            label="挂单 / 在售"
+            value={`${props.usable.total} / ${props.usable.onsale} 个${props.usable.allModelsOn ? "" : "（上限）"}`}
             title={
-              props.usable.allModelsOn
-                ? "这个平台此刻在售的账号数（启用 + key 有效 + 没耗尽 + 不在冷却）。" +
-                  "这些账号都开着全部模型，所以它就是这个模型的在售账号数"
-                : "这个平台此刻在售的账号数。有账号没开全部模型 —— " +
-                  "平台没有按模型统计的批量接口，这里只能给上限"
+              "挂单价是按上游设的（一次写入作用于这条上游的所有账号）：" +
+              `${props.usable.total} 个账号都挂着这个模型的价，其中 ${props.usable.onsale} 个在售（能接单）；` +
+              "抽干的账号还挂着价，但平台不派单。" +
+              (props.usable.allModelsOn
+                ? "这些账号都开着全部模型。"
+                : "有账号没开全部模型 —— 挂单账号数只能给上限。")
             }
           />
         )}

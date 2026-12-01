@@ -376,6 +376,10 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
   （`observedWindow`），一个 CodeBuddy 账号实测有 19 个窗口 —— 只算一个 = 少算一大半
   （2026-12-02 线上：47 万 vs 实际 155 万，用户报的就是这个）。`/publisher/pool` 的
   `limitTokens`/`usedTokens` 是同一个偏小口径，只能当兜底。
+- **挂单（ask）是 upstream 级的**：`PUT /publisher/upstreams/{slug}/asks/{modelId}`
+  一次作用于这条上游的**全部账号**（抽干的账号也挂着价，只是平台不派单）。所以
+  「这个模型挂了多少个号」= 上游账号数（界面「挂单 / 在售」）；`myUnits` 是决策时从撮合簿
+  扣掉的家数（估计值，按在售账号数扣、受那一档家数限制），**不是**挂单账号数。
 - **额度只有"账号 × 窗口"这一个口径**（`/publisher/providers/usage-windows`）：平台
   **没有**"每个账号 × 每个模型还剩多少"（额度与模型无关，per-model 只有累计已用量
   `totalPromptTokens`），也**没有**"某个模型有几个账号可用"的批量接口（`enabled` 是
