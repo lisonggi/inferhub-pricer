@@ -637,10 +637,11 @@ class Planner:
 
     def _ask(self, cards: Dict[str, dict], now: float, budget: float,
              force: bool = False) -> bool:
+        started = time.time()
         with self._lock:
             self._busy = True
             self._busy_since = float(now)
-            self._tried = now
+            self._tried = float(now)
         got: Dict[str, Tuple[float, str]] = {}
         reused = 0
         snippet = ""
@@ -660,7 +661,8 @@ class Planner:
             if not todo:
                 with self._lock:
                     self._err = ""
-                    self._at = now
+                    self._at = float(now)
+                    self._tried = float(now)
                 return True
             # 一次问太多会被输出长度截断（51 个模型 ≈ 3000+ token，实时实测
             # finish_reason=length、content 为空），所以分批。
@@ -707,16 +709,21 @@ class Planner:
         except Exception as e:               # noqa: BLE001
             with self._lock:
                 self._err = str(e)[:300]
+                self._tried = float(now) + max(0.0, time.time() - started)
             self.log.warn(f"AI 决策失败（回落到系统档位）: {e}")
             return False
         finally:
             with self._lock:
                 self._busy = False
                 self._busy_since = 0.0
+        done = float(now) + max(0.0, time.time() - started)
         with self._lock:
             # 部分批次失败时保留那句错误（界面上能看到"没拿全"），但目标照常更新
             self._err = errs[-1] if errs else ""
-            self._at = now
+            # `_at` 用**这一轮回来的时刻**（不是开始时刻）：一轮要问好几分钟，
+            # 拿开始时刻算 age，会在一轮还没结束时就被判成「AI 失效」。
+            self._at = done
+            self._tried = done
             # 保留没被这次回答覆盖的旧目标（它们各自到期就自然失效）——
             # 否则"模型这次漏答了几个"会让那些行在 AI 价 / 档位价之间来回跳。
             for model, (pct, why) in got.items():
