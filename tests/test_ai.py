@@ -212,6 +212,29 @@ class TestPlanner(unittest.TestCase):
         p.refresh({"cc/m1": card(ref=83.0)}, now + ai.REFRESH_SECONDS + 1, wait=True)
         self.assertEqual(len(calls), 2)
 
+    def test_sales_noise_does_not_cause_a_new_question(self):
+        """成交笔数 / 挂了几小时每拍都在涨：照它们重问，AI 会在两个价之间来回跳。
+
+        2026-12-01 线上实测：同一个模型十分钟里 80% → 73% → 80% —— 每次"重问"
+        都只是拿到了新的成交数字，市场其实一动没动。
+        """
+        calls = []
+
+        def send(cfg, messages):
+            calls.append(1)
+            return '{"cc/m1": 84.5}'
+
+        p = ai.Planner(dict(CFG), send=send)
+        now = 1000.0
+        p.refresh({"cc/m1": card(sales=3, per100=12.9)}, now, wait=True)
+        p.refresh({"cc/m1": {**card(sales=9, per100=13.4), "hist": "80.0:9单/0.9h"}},
+                  now + ai.REFRESH_SECONDS + 1, wait=True)
+        self.assertEqual(len(calls), 1)                # 量级没变 -> 不重问
+        # 从"有量"掉到"没量"：这才是新信息
+        p.refresh({"cc/m1": card(sales=0, per100=0.0)},
+                  now + 2 * (ai.REFRESH_SECONDS + 1), wait=True)
+        self.assertEqual(len(calls), 2)
+
     def test_unchanged_market_costs_nothing(self):
         calls = []
 

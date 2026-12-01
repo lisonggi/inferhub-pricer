@@ -157,14 +157,28 @@ def build_messages(cfg: dict, cards: Dict[str, dict]) -> List[dict]:
 # 解析
 # ---------------------------------------------------------------------------
 def _fp(card: dict) -> str:
-    """行情指纹：**只看市场**有没有变（不含我自己的价）。
+    """行情指纹：只看市场，以及"成交的量级"。
 
     为什么不看自己的价：AI 一拍把 82.4 定下来之后，"我的价"就变了；
     如果指纹跟着变，就会立刻再问一次 —— AI 追着自己的影子改价，
-    系统又拿档位锚点对一遍，看起来就是"定了又被拉回来"。市场没动就不要再问。
+    系统又拿档位锚点对一遍，看起来就是"定了又被拉回来"。
+
+    为什么也不看成交笔数的精确值 / 我挂了多久：30 分钟窗口里每卖一单数字就变，
+    `hist` 更是每拍都在涨 —— 照这些重问，AI 每次都拿到"新数据"重新想一遍，
+    线上实测会在两个价之间来回跳（2026-12-01：80% ↔ 73% 十分钟一个来回）。
+    成交只按**量级**进指纹：没量 / 零星 / 一般 / 有量。
     """
     parts = {k: v for k, v in (card or {}).items()
-             if k not in ("my", "lastSaleAgo")}
+             if k not in ("my", "lastSaleAgo", "sales", "per100", "hist", "mine")}
+    rate = card.get("per100")
+    if rate is None:
+        parts["vol"] = "none"
+    elif rate < 1:
+        parts["vol"] = "low"
+    elif rate < 3:
+        parts["vol"] = "some"
+    else:
+        parts["vol"] = "good"
     return json.dumps(parts, sort_keys=True, ensure_ascii=False)
 
 
