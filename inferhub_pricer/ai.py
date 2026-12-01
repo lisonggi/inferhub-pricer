@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import math
+import socket
 import threading
 import time
 from dataclasses import dataclass
@@ -32,11 +33,12 @@ REFRESH_SECONDS = 120        # 同一份行情最多这么久问一次大模型
 TTL_SECONDS = 900            # 一条 AI 目标最多采信这么久（之后由档位接管）
 DEGRADE_SECONDS = 600        # 这么久没有新目标 = 认定 AI 失效（状态里标红；价格仍用最后的目标到 TTL）
 BACKOFF_SECONDS = 180        # 问失败之后这么久不再问（避免每拍都打一个挂掉的接口）
-TIMEOUT_SECONDS = 60         # 单次请求超时（思考型模型很慢；只跑在后台线程里，不占定价）
+TIMEOUT_SECONDS = 120        # 单次请求超时（思考型模型很慢：8 个模型一批实测常要 60~90 秒）
 BATCH_SIZE = 8               # 一次问几个模型：太多会被输出长度/超时截断（思考也算长度）
-WAIT_BUDGET_SECONDS = 60     # 整轮模式（同步等）最多耗这么久，剩下的模型下次再说
-BG_BUDGET_SECONDS = 180      # 实时模式（后台线程）可以问久一点，但也要收手
-STUCK_SECONDS = 300          # 后台那一轮卡了这么久 = 当作死了，重开一轮（否则永远不再问）
+MIN_REQUEST_SECONDS = 30     # 剩余预算不足这个数就不再开新的一批（开了也只会超时）
+WAIT_BUDGET_SECONDS = 150    # 整轮模式（同步等）最多耗这么久，剩下的模型下次再说
+BG_BUDGET_SECONDS = 300      # 实时模式（后台线程）可以问久一点，但也要收手
+STUCK_SECONDS = 600          # 后台那一轮卡了这么久 = 当作死了，重开一轮（否则永远不再问）
 MAX_TOKENS = 4096            # 单次输出预算（思考型模型的思考也算在里面）
 MAX_WHY = 40                 # 理由只留一句话，表格里放得下
 
@@ -161,20 +163,56 @@ def build_messages(cfg: dict, cards: Dict[str, dict]) -> List[dict]:
 # ---------------------------------------------------------------------------
 # 解析
 # ---------------------------------------------------------------------------
+def _bucket(n) -> int:
+    """家数（或成交）只按**量级**进指纹：61 家和 62 家、241 和 249 都算同一档市场。
+
+    为什么要这么做：撮合簿里每一档的家数每秒都在动（有人上下架），
+    拿精确值当指纹，等于每拍都是"新行情" —— 51 个模型每两分钟全问一遍，
+    AI 接口被打到超时（线上实测：一轮只能问 24~40/51），而且答案是上一份的翻版。
+    """
+    try:
+        n = int(float(n or 0))
+    except (TypeError, ValueError):
+        return 0
+    if n <= 0:
+        return 0
+    for level, edge in enumerate((2, 10, 30, 100, 300, 1000, 3000), start=1):
+        if n <= edge:
+            return level
+    return 8
+
+
+def _book_fp(book: str) -> str:
+    """把 "83.3×3 > 81.4×196" 里的家数换成量级（价位一位不变）。"""
+    out = []
+    for part in str(book or "").split(" > "):
+        pct, _, count = part.partition("×")
+        out.append(f"{pct}×{_bucket(count)}")
+    return " > ".join(out)
+
+
 def _fp(card: dict) -> str:
-    """行情指纹：只看市场，以及"成交的量级"。
+    """行情指纹：只看市场（价位的**形状** + 家数的量级），加上成交的量级。
 
     为什么不看自己的价：AI 一拍把 82.4 定下来之后，"我的价"就变了；
     如果指纹跟着变，就会立刻再问一次 —— AI 追着自己的影子改价，
     系统又拿档位锚点对一遍，看起来就是"定了又被拉回来"。
 
-    为什么也不看成交笔数的精确值 / 我挂了多久：30 分钟窗口里每卖一单数字就变，
-    `hist` 更是每拍都在涨 —— 照这些重问，AI 每次都拿到"新数据"重新想一遍，
-    线上实测会在两个价之间来回跳（2026-12-01：80% ↔ 73% 十分钟一个来回）。
-    成交只按**量级**进指纹：没量 / 零星 / 一般 / 有量。
+    为什么不看精确值：家数每秒都在动、成交笔数每单都涨、`hist` 每拍都涨。
+    照这些重问，AI 每次拿到的"新行情"其实还是上一个价 —— 既烧钱又会让它
+    在两个价之间来回跳（2026-12-01：80% ↔ 73% 十分钟一个来回）。
+    所以：**价位一位小数照旧，家数按量级，成交按量级**。
     """
-    parts = {k: v for k, v in (card or {}).items()
-             if k not in ("my", "lastSaleAgo", "sales", "per100", "perHour", "hist", "mine")}
+    parts = {}
+    for key, value in (card or {}).items():
+        if key in ("my", "lastSaleAgo", "sales", "per100", "perHour", "hist", "mine"):
+            continue
+        if key == "book":
+            parts[key] = _book_fp(value)
+        elif key in ("below", "myUnits", "thinUnits", "refUnits", "floorUnits", "sellers"):
+            parts[key] = _bucket(value)
+        else:
+            parts[key] = value
     rate = card.get("per100")
     if rate is None:
         parts["vol"] = "none"
@@ -338,6 +376,14 @@ def _text_of(message: dict) -> str:
     return "\n".join(parts)
 
 
+def _is_timeout(err) -> bool:
+    """这次失败是不是"等太久"（不是 DNS / 证书 / 拒绝连接那种）。"""
+    if isinstance(err, (TimeoutError, socket.timeout)):
+        return True
+    text = str(err or "").lower()
+    return "timed out" in text or "timeout" in text
+
+
 def _post(cfg: dict, payload: dict, timeout: Optional[float] = None) -> Tuple[int, str]:
     status, body, _hdrs, err = http_request(
         "POST", endpoint(cfg),
@@ -348,6 +394,12 @@ def _post(cfg: dict, payload: dict, timeout: Optional[float] = None) -> Tuple[in
         transport=cfg.get("transport", "auto"),
         insecure_tls=bool(cfg.get("insecure_tls", False)))
     if status == 0:
+        secs = int(round(float(timeout or TIMEOUT_SECONDS)))
+        if _is_timeout(err):
+            # 思考型模型（尤其 high）问 8 个模型很容易超过一分钟。说清等了多久、怎么办，
+            # 别只丢一句 "The read operation timed out"。
+            raise RuntimeError(f"AI 接口超时：等了 {secs} 秒还没返回"
+                               f"（可以调低「AI 思考等级」，或让它每批少问几个模型）")
         raise RuntimeError(f"连不上 AI 接口：{err}")
     return status, body.decode("utf-8", "replace") if body else ""
 
@@ -590,6 +642,7 @@ class Planner:
             self._busy_since = float(now)
             self._tried = now
         got: Dict[str, Tuple[float, str]] = {}
+        reused = 0
         snippet = ""
         try:
             # 只问"行情变了"的模型：价格和对手都没动 = 上次的答案还成立，
@@ -603,6 +656,7 @@ class Planner:
                     with self._lock:
                         t = self._targets[model]
                         self._targets[model] = Target(model, t.pct_off, t.why, now)
+                    reused += 1
             if not todo:
                 with self._lock:
                     self._err = ""
@@ -615,16 +669,17 @@ class Planner:
             errs = []
             for i in range(0, len(todo), BATCH_SIZE):
                 batch = dict(todo[i:i + BATCH_SIZE])
-                if i and time.time() > deadline:
+                left = deadline - time.time()
+                if i and left < MIN_REQUEST_SECONDS:
                     enough = False
-                    break                    # 预算到了：先用手上这批，下次再问剩下的
+                    break                    # 预算不够再问一批了：剩下的下一轮接着问
                 try:
                     msgs = build_messages(self.cfg, batch)
-                    left = max(5.0, deadline - time.time())
                     if self._send is call:
-                        # 单次请求最多吃掉剩余预算：别让某一批拖到预算之外
+                        # 单次请求最多吃掉剩余预算（但至少给 MIN_REQUEST_SECONDS）
                         text = self._send(self.cfg, msgs,
-                                          timeout=min(TIMEOUT_SECONDS, left))
+                                          timeout=min(TIMEOUT_SECONDS,
+                                                      max(MIN_REQUEST_SECONDS, left)))
                     else:
                         text = self._send(self.cfg, msgs)
                 except Exception as e:       # noqa: BLE001
@@ -667,6 +722,7 @@ class Planner:
             for model, (pct, why) in got.items():
                 self._targets[model] = Target(model, pct, why, now)
         self.log.info(f"AI 决策：{len(got)} 个模型的目标折扣已更新"
+                      f"{f'，{reused} 个沿用上次（行情没变）' if reused else ''}"
                       f"（模型 {self.cfg.get('ai_model') or '—'}）")
         return True
 

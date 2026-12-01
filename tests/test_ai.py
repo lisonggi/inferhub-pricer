@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import sys
 import time
 import unittest
@@ -142,6 +143,36 @@ class TestCard(unittest.TestCase):
 
     def test_nobody_cheaper_has_no_mark(self):
         self.assertEqual(self.card(0)["pressed"], "")
+
+
+class TestFingerprint(unittest.TestCase):
+    """指纹只按"价位的形状 + 家数的量级"：撮合簿里家数每秒都在抖，抖一下就重问等于没缓存。"""
+
+    def test_count_noise_does_not_change_the_fingerprint(self):
+        a = {**card(), "below": 61, "sellers": 1375, "refUnits": 177,
+             "book": "82.8×61 > 71.0×177"}
+        b = {**card(), "below": 62, "sellers": 1380, "refUnits": 179,
+             "book": "82.8×63 > 71.0×180"}
+        self.assertEqual(ai._fp(a), ai._fp(b))
+
+    def test_a_new_price_level_does_change_it(self):
+        a = {**card(), "book": "82.8×61 > 71.0×177"}
+        b = {**card(), "book": "83.5×61 > 71.0×177"}
+        self.assertNotEqual(ai._fp(a), ai._fp(b))
+
+    def test_a_count_regime_change_does_change_it(self):
+        self.assertNotEqual(ai._fp({**card(), "below": 9}),
+                            ai._fp({**card(), "below": 11}))
+
+    def test_bucket_boundaries(self):
+        self.assertEqual(ai._bucket(0), 0)
+        self.assertEqual(ai._bucket(1), 1)
+        self.assertEqual(ai._bucket(2), 1)
+        self.assertEqual(ai._bucket(3), 2)
+        self.assertEqual(ai._bucket(61), 4)
+        self.assertEqual(ai._bucket(100), 4)
+        self.assertEqual(ai._bucket(101), 5)
+        self.assertEqual(ai._bucket(5000), 8)
 
 
 class TestParse(unittest.TestCase):
@@ -440,6 +471,18 @@ class TestThinking(unittest.TestCase):
             ai.call({**CFG, "ai_thinking": "medium"}, [{"role": "user", "content": "x"}])
         self.assertEqual(seen[0]["thinking"], {"type": "disabled"})
         self.assertEqual(seen[1]["reasoning_effort"], "medium")
+
+    def test_a_timeout_says_how_long_it_waited(self):
+        """线上告警里只有一句 The read operation timed out，看不出等了多久、该怎么调。"""
+        def fake(method, url, headers=None, data=None, **kw):
+            return 0, b"", {}, socket.timeout("The read operation timed out")
+
+        with mock.patch.object(ai, "http_request", fake):
+            with self.assertRaises(RuntimeError) as ctx:
+                ai.call({**CFG, "ai_thinking": "off"}, [{"role": "user", "content": "x"}])
+        msg = str(ctx.exception)
+        self.assertIn("超时", msg)
+        self.assertIn(str(ai.TIMEOUT_SECONDS), msg)
 
     def test_unsupported_field_is_dropped_and_retried(self):
         """接口不认 thinking 字段会 400 —— 去掉再试一次，绝不能因此用不了 AI。"""
