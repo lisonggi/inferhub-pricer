@@ -350,6 +350,10 @@ class Pricing:
         per100 = round(100.0 * sales / mine, 1) if mine > 0 else None
         win = float(facts.my_window or 1800.0)
         per_hour = round(sales * 3600.0 / win, 1) if win > 0 else None
+        # 比我便宜的那批"有没有分量"：一两家零星的根本吃不下需求，跟着他们让价只是白送利润
+        # （AGENTS §2.2 的不对称亏损）。至少到我号数的 1/10、且不少于 3 家，才算被压住。
+        need = max(3, int(round(mine / 10.0))) if mine else 3
+        pressed = "压住" if below >= need else ("零星" if below else "")
         return {"model": facts.model, "my": my_pct,
                 "myAge": int(mine_age) if mine_age else None,
                 "myUnits": at_mine,                       # 和我同一档的对手家数
@@ -360,6 +364,7 @@ class Pricing:
                 "ref": pc(facts.ref_price), "refUnits": int(facts.ref_units or 0),
                 "floor": pc(facts.floor), "floorUnits": int(facts.floor_units or 0),
                 "below": below,                           # 比我便宜的对手家数
+                "pressed": pressed,                       # 压住 / 零星 / ""（没人比我便宜）
                 "sellers": int(facts.sellers or 0),
                 "book": " > ".join(f"{pct:.1f}×{c}" for pct, c in cheapest),
                 "sales": sales, "lastSaleAgo": facts.last_sale_ago,

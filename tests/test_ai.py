@@ -90,11 +90,19 @@ class TestPrompt(unittest.TestCase):
         """
         p = ai.SYSTEM_PROMPT
         self.assertIn("第一梯队", p)
-        self.assertIn("比我便宜 > 0", p)
+        self.assertIn("压住", p)
+        self.assertIn("零星", p)                 # 一两家更便宜的不跟
         self.assertIn("★", p)                    # 我的最好一档要标出来
         self.assertIn("每100个号", p)             # 量/成交折算仍在
         self.assertNotIn("我有成交 → 这个价卖得动", p)
         self.assertNotIn("≥ 3 笔：卖得动", p)     # 旧口径（绝对量）已经废掉
+
+    def test_thin_cheaper_sellers_are_marked_sporadic(self):
+        """一两家更便宜只是"零星"，不跟；要到号数的 1/10 才算"压住"（订单被他们吃掉）。"""
+        one = ai._row_line({**card(), "below": 1, "pressed": "零星"})
+        many = ai._row_line({**card(), "below": 62, "pressed": "压住"})
+        self.assertIn("1 家·零星", one)
+        self.assertIn("62 家·压住", many)
 
     def test_step_is_still_capped(self):
         """单次别挪太远（一次 7pp 会来回跳）；只有跟对手最便宜的档时放开。"""
@@ -111,6 +119,29 @@ class TestPrompt(unittest.TestCase):
         self.assertIn("最高优先级", system[:80])
         self.assertIn("保住利润，别降价", user)
         self.assertLess(system.index("保住利润，别降价"), system.index("pctOff"))
+
+
+class TestCard(unittest.TestCase):
+    """喂给 AI 的那一行：位置、量、以及"压住/零星"（一两家更便宜的不跟）。"""
+
+    def card(self, cheaper_units, my_units=240):
+        from inferhub_pricer.pricing import Pricing
+        book = ((2.0, my_units),) if cheaper_units <= 0 else (
+            (1.5, cheaper_units), (2.0, my_units))
+        facts = make_facts(official=10.0, my_pct=80.0, book=book, my_live=my_units)
+        return Pricing(None, {})._ai_card(facts, {"strategy": "steady"})
+
+    def test_a_crowd_cheaper_is_pressing(self):
+        c = self.card(30)
+        self.assertEqual(c["pressed"], "压住")
+        self.assertEqual(c["mine"], 240)
+        self.assertEqual(c["below"], 30)
+
+    def test_one_or_two_cheaper_sellers_are_sporadic(self):
+        self.assertEqual(self.card(2)["pressed"], "零星")
+
+    def test_nobody_cheaper_has_no_mark(self):
+        self.assertEqual(self.card(0)["pressed"], "")
 
 
 class TestParse(unittest.TestCase):
