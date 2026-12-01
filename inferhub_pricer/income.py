@@ -85,6 +85,17 @@ def advance(mark: Optional[dict], total: Optional[float], now: float,
     now = float(now)
 
     samples = [s for s in _samples(base) if s[0] < now]
+
+    # 提现 / 平台扣款：累计余额变小了。那不是"赚了负数"，是另一件事。
+    # 以前直接相减，于是提现之后界面上出现「收入 -$0.78/秒」「这一段赚了 $-229.71」
+    # （2026-12-01 用户报的）。这里把窗口从这一笔重开：不沿用那个负速率，
+    # 等重新攒够 30 秒再按提现后的余额算 —— 提现既不算收入，也不会把速率清零。
+    # 旧的 state 里可能已经存着"提现前 → 提现后"的窗口，所以整段查一遍有没有下降。
+    dropped = bool(samples and total < float(samples[-1][1]) - 1e-6) or any(
+        b[1] < a[1] - 1e-6 for a, b in zip(samples, samples[1:]))
+    if dropped:
+        samples = []
+        base = {}                     # 别把上面那个（可能已是负的）速率再沿用过来
     samples.append((now, total))
 
     # 只留窗口内的读数；至少留两个点（不然没有"差"可算）

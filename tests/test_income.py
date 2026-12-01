@@ -87,6 +87,39 @@ class TestIncomeAdvance(unittest.TestCase):
         m = income.advance({}, 7.0, 1000.0)
         self.assertEqual(income.advance(m, None, 1600.0), m)
 
+    def test_a_withdrawal_is_not_negative_income(self):
+        """提现：累计余额变小了 —— 不能算成"负收入"（线上报过：收入变成负数）。"""
+        m = income.advance({}, 100.0, 1000.0)
+        m = income.advance(m, 110.0, 1600.0)
+        self.assertAlmostEqual(m["delta"], 10.0, places=6)
+        m = income.advance(m, 60.0, 1660.0)           # 提现 50
+        self.assertEqual(m["total"], 60.0)             # 余额照常显示最新的
+        self.assertIsNone(m["delta"])                  # 不能说"这一段赚了 $-50"
+        self.assertIsNone(m["perSecond"])              # 也不显示负速率
+        m = income.advance(m, 66.0, 1720.0)            # 提现后重新攒够 30 秒
+        self.assertAlmostEqual(m["delta"], 6.0, places=6)
+        self.assertGreater(m["perSecond"], 0.0)
+
+    def test_a_withdrawal_while_the_app_was_down_is_also_handled(self):
+        old = {"total": 100.0, "usd": 90.0, "at": 900.0, "source": "balance",
+               "span": 600.0, "perSecond": 0.01, "delta": 6.0,
+               "samples": [[900.0, 90.0], [1500.0, 100.0]]}
+        m = income.advance(old, 40.0, 1560.0)          # 停机期间提现过
+        self.assertIsNone(m["perSecond"])
+        self.assertEqual(m["total"], 40.0)
+
+    def test_a_window_poisoned_by_a_withdrawal_is_reset(self):
+        """升级前的 state 里已经存着"提现前 → 提现后"的负窗口：下一次读数就纠正。"""
+        bad = {"total": 1.76, "usd": 231.47, "at": 1000.0, "source": "balance",
+               "span": 292.0, "perSecond": -0.78, "delta": -229.71,
+               "samples": [[1000.0, 231.47], [1100.0, 231.5], [1200.0, 1.76]]}
+        m = income.advance(bad, 1.77, 1210.0)
+        self.assertIsNone(m["perSecond"])              # 不再沿用那个负速率
+        self.assertIsNone(m["delta"])
+        self.assertEqual(m["total"], 1.77)
+        m = income.advance(m, 1.80, 1250.0)            # 40 秒后按新余额算
+        self.assertAlmostEqual(m["delta"], 0.03, places=6)
+
     def test_fields_are_what_the_ui_shows(self):
         m = income.advance(income.advance({}, 7.0, 1000.0), 7.06, 1600.0)
         f = income.fields(m)
