@@ -85,12 +85,16 @@ class TestPrompt(unittest.TestCase):
     def test_prompt_does_not_treat_any_sale_as_demand(self):
         """线上（2026-12-01）：241 个号只出几单，AI 却写"有成交稳价"不动。
 
-        提示词不能把"有成交"等同于"卖得动"，必须按每 100 个号的成交率判断。
+        用户的口径是"卖得动 = 市场销量的第一梯队"：平台的单先给最便宜的价，
+        所以只要还有人比我便宜，我就不在第一梯队。
         """
         p = ai.SYSTEM_PROMPT
-        self.assertIn("每 100 个号", p)
-        self.assertIn("被压住", p)
+        self.assertIn("第一梯队", p)
+        self.assertIn("比我便宜 > 0", p)
+        self.assertIn("★", p)                    # 我的最好一档要标出来
+        self.assertIn("每100个号", p)             # 量/成交折算仍在
         self.assertNotIn("我有成交 → 这个价卖得动", p)
+        self.assertNotIn("≥ 3 笔：卖得动", p)     # 旧口径（绝对量）已经废掉
 
     def test_step_is_still_capped(self):
         """单次别挪太远（一次 7pp 会来回跳）；只有跟对手最便宜的档时放开。"""

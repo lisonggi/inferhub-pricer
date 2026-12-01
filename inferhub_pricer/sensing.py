@@ -102,6 +102,7 @@ class ModelFacts:
     max_ask_price: Optional[float] = None   # 平台允许的最贵挂单价
     # 我的成交
     my_sales: int = 0                       # 最近窗口我成交了多少笔
+    my_window: float = 1800.0               # 那个窗口有多长（秒）：折算"单/小时"用
     last_sale_ago: Optional[int] = None
     # 手动锁（用户在界面上亲手定的价；引擎从 store 读出来塞进来，sensing 不管）
     manual_pct: Optional[float] = None
@@ -231,6 +232,7 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
         market_min=f((market_row or {}).get("minAskIn")),
         max_ask_price=f(row.get("maxAskIn")),
         my_sales=my_sales,
+        my_window=window,
         last_sale_ago=last_ago,
         book_raw=tuple(book),
         rival_book=tuple(rival),

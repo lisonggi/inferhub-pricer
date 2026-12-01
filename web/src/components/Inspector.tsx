@@ -305,13 +305,13 @@ export function Inspector(props: Props) {
               ? "—"
               : `${row.salesPer100.toFixed(1)} 笔 / 30 分钟`
           }
-          title="每 100 个号 30 分钟成交几笔：AI 判断'卖得动'用的是这个比例，不是成交笔数。≥3 笔算卖得动，<1 笔算没量"
+          title="每 100 个号 30 分钟成交几笔（把'我有多少号'折算进成交）。AI 拿它和「实测成交」里 ★ 那一档比，判断在不在市场销量的第一梯队"
         />
         {row.learned ? (
           <Field
             label="实测成交"
             value={row.learned}
-            title="自我学习：这个模型**在每个价位**上挂了多久、出了几单（按 24 小时半衰期衰减）。只看我自己真实的成交，不预测"
+            title="自我学习：这个模型在每个价位上挂了多久、出了几单，折成单/小时；★ = 你卖出过的最好一档（市场销量的第一梯队的水平）"
           />
         ) : null}
         <Field label="最低合法档" value={`${row.floorUnits ?? "—"} 家`} />        <Field label="对手总数" value={`${row.sellers ?? "—"} 家`}

@@ -117,17 +117,23 @@ def rows(rec: dict, now: float) -> List[dict]:
 
 
 def describe(rec: dict, now: float, limit: int = 5) -> str:
-    """给大模型看的一行：「82.0:1.3单/0.6h」按折扣排好（便宜的在前面）。"""
+    """给大模型看的一行：「★82.0:875单/h(0.2h) 80.0:232单/h(0.8h)」。
+
+    按折扣排好（便宜的在前面），★ 标出**我自己卖出过的最高速率** —— 它就是
+    "我在这个模型上属于第一梯队"的样子，AI 拿当前速率和它比。
+    小时数一起给：0.02h 的一单不算证据。
+    """
     items = rows(rec, now)
     if not items:
         return ""
-    # 便宜（折扣大）的在前，最多 limit 个
     picked = sorted(items, key=lambda r: -r["pct"])[:limit]
+    best = max(items, key=lambda r: r["rate"])
+    if best["rate"] > 0 and best["pct"] not in [r["pct"] for r in picked]:
+        picked.append(best)                 # 最好的那一档必须让 AI 看到
     parts = []
     for r in sorted(picked, key=lambda r: r["pct"]):
-        sales = r["sales"]
-        num = f"{sales:.1f}" if 0 < sales < 10 else f"{sales:.0f}"
-        parts.append(f"{r['pct']:.1f}:{num}单/{r['hours']:.1f}h")
+        star = "★" if best["rate"] > 0 and abs(r["pct"] - best["pct"]) < 1e-9 else ""
+        parts.append(f"{star}{r['pct']:.1f}:{r['rate']:.0f}单/h({r['hours']:.1f}h)")
     return " ".join(parts)
 
 

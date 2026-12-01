@@ -348,11 +348,15 @@ class Pricing:
         mine = int(facts.removed or 0)
         sales = int(facts.my_sales or 0)
         per100 = round(100.0 * sales / mine, 1) if mine > 0 else None
+        win = float(facts.my_window or 1800.0)
+        per_hour = round(sales * 3600.0 / win, 1) if win > 0 else None
         return {"model": facts.model, "my": my_pct,
                 "myAge": int(mine_age) if mine_age else None,
                 "myUnits": at_mine,                       # 和我同一档的对手家数
                 "mine": mine,                             # 我在这一档挂了多少个号
                 "per100": per100,                         # 每 100 个号 30 分钟成交几笔
+                "perHour": per_hour,                      # 折成"单/小时"（和我的实测同一把尺）
+                "win": int(win),                          # 成交窗口多长（秒）
                 "ref": pc(facts.ref_price), "refUnits": int(facts.ref_units or 0),
                 "floor": pc(facts.floor), "floorUnits": int(facts.floor_units or 0),
                 "below": below,                           # 比我便宜的对手家数
