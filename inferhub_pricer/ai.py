@@ -31,7 +31,10 @@ DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
 REFRESH_SECONDS = 120        # 同一份行情最多这么久问一次大模型
 TTL_SECONDS = 300            # 一条 AI 目标最多用这么久（之后回落到系统档位）
 BACKOFF_SECONDS = 180        # 问失败之后这么久不再问（避免每拍都打一个挂掉的接口）
-TIMEOUT_SECONDS = 20         # 单次请求超时
+TIMEOUT_SECONDS = 40         # 单次请求超时（思考型模型很慢）
+BATCH_SIZE = 10              # 一次问几个模型：太多会被输出长度截断（思考型模型的思考也算长度）
+WAIT_BUDGET_SECONDS = 60     # 同步等待（整轮模式）最多耗这么久，剩下的模型下次再说
+MAX_TOKENS = 4096            # 单次输出预算（思考型模型的思考也算在里面）
 MAX_WHY = 40                 # 理由只留一句话，表格里放得下
 
 
@@ -74,14 +77,15 @@ SYSTEM_PROMPT = """你是一个自动比价系统的定价决策者。
 挂单价 = 官方价 × (1 − pctOff/100)。你的任务：按用户给的目标，给每个模型一个目标折扣。
 
 必须遵守：
-1. 只填数字，不要解释过程；why 用不超过 15 个字说明理由。
+1. 只填数字，不要解释过程；why 用不超过 10 个字说明理由。
 2. 价格必须落在该模型的区间 [lo, hi] 内，否则会被系统夹回来。
 3. 别为了抢单把自己压成全市场最低：市场最低价已经是我的价时，再让价会引发跟价战，
    系统会直接拒绝（不领跌）。想让价，必须有人已经比我更便宜。
 4. 卖得慢但对手少（或我占多数档位）时可以抬价保利润；成交多而对手多时可以小幅让价。
 5. 不要剧烈跳动：目标价通常和现在的价差在 0~3 个百分点内，除非数据明显变了。
 
-只返回 JSON：
+回答格式：**最终只输出一个 JSON 对象，不要 markdown 代码块，不要任何前后说明**
+（如果你需要在思考里推理，推理完再输出这唯一一个 JSON）：
 {"decisions":[{"model":"<模型>","pctOff":<数字>,"why":"<理由>"}]}
 上面数据里的每一个模型都要给一条。"""
 
@@ -121,58 +125,154 @@ def build_messages(cfg: dict, cards: Dict[str, dict]) -> List[dict]:
 # ---------------------------------------------------------------------------
 # 解析
 # ---------------------------------------------------------------------------
+def _fp(card: dict) -> str:
+    """行情指纹：这一行喂给模型的数有没有变。没变就不用重问。"""
+    return json.dumps(card, sort_keys=True, ensure_ascii=False)
+
+
+def _objects(text: str) -> List[str]:
+    """文本里所有**括号配平**的 {...} 片段（按出现顺序）。
+
+    为什么不用"第一个 { 到最后一个 }"：思考型模型会把 JSON 样例写在推理过程里，
+    直接截取会拼出一段不是 JSON 的东西。这里按花括号配平切，再逐个试。
+    """
+    out: List[str] = []
+    depth = 0
+    start = -1
+    in_str = False
+    esc = False
+    for i, ch in enumerate(text):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}":
+            if depth:
+                depth -= 1
+                if depth == 0 and start >= 0:
+                    out.append(text[start:i + 1])
+                    start = -1
+    return out
+
+
+def _known(cards: Dict[str, dict], model: str) -> Optional[str]:
+    """把模型写出来的名字对到我们认识的模型键上（容忍引号 / 大小写 / 只写后缀）。"""
+    if not model:
+        return None
+    if model in cards:
+        return model
+    low = model.strip().strip("\"'`").lower()
+    for key in cards:
+        if key.lower() == low:
+            return key
+    if "/" not in low:                       # 只写了 deepseek-v4-flash：后缀唯一才认
+        hit = [k for k in cards if k.lower().endswith("/" + low)]
+        if len(hit) == 1:
+            return hit[0]
+    return None
+
+
+def _candidates(text: str) -> List[str]:
+    """所有值得一试的 JSON 片段（越靠后越可能是正经答案）。
+
+    先给"括号配平"的完整对象；再补上从每个 `{` 到最后一个 `}` 的切片 ——
+    思考过程里常有半截花括号，配平扫描会因此整段失效，但真正的答案往往在后面。
+    """
+    out = list(reversed(_objects(text)))
+    last = text.rfind("}")
+    if last > 0:
+        starts = [i for i, ch in enumerate(text) if ch == "{"]
+        for i in reversed(starts[-40:]):
+            if i < last:
+                out.append(text[i:last + 1])
+    return out
+
+
 def parse(text: str, cards: Dict[str, dict]) -> Dict[str, Tuple[float, str]]:
     """模型返回的文本 -> {model: (目标折扣, 理由)}。认不出来就返回空（= 用系统决策）。"""
     raw = (text or "").strip()
     if not raw:
         return {}
-    start, end = raw.find("{"), raw.rfind("}")
-    if start < 0 or end <= start:
-        return {}
-    try:
-        data = json.loads(raw[start:end + 1])
-    except Exception:                        # noqa: BLE001
-        return {}
-    items = data.get("decisions") if isinstance(data, dict) else data
-    if items is None and isinstance(data, dict):
-        items = data                          # {"cc/m1": 84.3} 这种也行
-    if isinstance(items, dict):
-        items = [{"model": k, "pctOff": v} for k, v in items.items()]
-    if not isinstance(items, list):
-        return {}
-
     out: Dict[str, Tuple[float, str]] = {}
-    for it in items:
-        if not isinstance(it, dict):
-            continue
-        model = str(it.get("model") or "").strip()
-        card = cards.get(model)
-        if card is None or not model:
-            continue                         # 我们不认识的模型：直接丢
+    # 从后往前试：正经的答案在最后（思考过程里的样例在前面）
+    for blob in _candidates(raw):
         try:
-            pct = float(it.get("pctOff"))
-        except (TypeError, ValueError):
+            data = json.loads(blob)
+        except Exception:                    # noqa: BLE001
             continue
-        if not math.isfinite(pct):
+        items = data.get("decisions") if isinstance(data, dict) else data
+        if items is None and isinstance(data, dict):
+            items = data                     # {"cc/m1": 84.3} 这种也行
+        if isinstance(items, dict):
+            items = [{"model": k, "pctOff": v} for k, v in items.items()]
+        if not isinstance(items, list):
             continue
-        lo, hi = card.get("lo"), card.get("hi")
-        if lo is not None:
-            pct = max(pct, float(lo))
-        if hi is not None:
-            pct = min(pct, float(hi))
-        pct = round(min(max(pct, 50.0), 99.9), 1)
-        why = str(it.get("why") or "").strip()[:MAX_WHY]
-        out[model] = (pct, why)
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            model = _known(cards, str(it.get("model") or ""))
+            if model is None:
+                continue                     # 我们不认识的模型：直接丢
+            card = cards[model]
+            try:
+                pct = float(it.get("pctOff", it.get("pct")))
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(pct):
+                continue
+            lo, hi = card.get("lo"), card.get("hi")
+            if lo is not None:
+                pct = max(pct, float(lo))
+            if hi is not None:
+                pct = min(pct, float(hi))
+            pct = round(min(max(pct, 50.0), 99.9), 1)
+            why = str(it.get("why") or "").strip()[:MAX_WHY]
+            out[model] = (pct, why)
+        if out:
+            break
     return out
 
 
+def _text_of(message: dict) -> str:
+    """从 message 里取正文：普通模型在 content，思考型模型可能只有 reasoning_content，
+    还有把 content 写成 [{type:text,text:...}] 的兼容实现。"""
+    parts: List[str] = []
+    content = message.get("content")
+    if isinstance(content, str) and content.strip():
+        parts.append(content)
+    elif isinstance(content, list):
+        for chunk in content:
+            if isinstance(chunk, dict) and chunk.get("text"):
+                parts.append(str(chunk["text"]))
+    if not parts:
+        # 思考型模型：content 是空的，答案（有时连 JSON 一起）在 reasoning_content 里
+        think = message.get("reasoning_content") or message.get("reasoning")
+        if isinstance(think, str) and think.strip():
+            parts.append(think)
+    return "\n".join(parts)
+
+
 def call(cfg: dict, messages: List[dict]) -> str:
-    """一次 OpenAI 兼容的 chat/completions 调用，返回文本内容。"""
+    """一次 OpenAI 兼容的 chat/completions 调用，返回文本内容。
+
+    思考型模型（`reasoning_content`、`content` 为空、`finish_reason=length`）也认：
+    正文为空时退回思考内容，交给 `parse` 从里面按括号配平捞 JSON。
+    """
     payload = json.dumps({
         "model": str(cfg.get("ai_model") or DEFAULT_MODEL),
         "messages": messages,
         "temperature": 0.2,
-        "max_tokens": 1600,
+        "max_tokens": MAX_TOKENS,
     }, ensure_ascii=False).encode("utf-8")
     status, body, _hdrs, err = http_request(
         "POST", endpoint(cfg),
@@ -188,9 +288,16 @@ def call(cfg: dict, messages: List[dict]) -> str:
         raise RuntimeError(f"AI 接口回 {status}：{text[:200]}")
     try:
         data = json.loads(text)
-        return data["choices"][0]["message"]["content"] or ""
+        choice = (data.get("choices") or [{}])[0]
+        msg = choice.get("message") or {}
     except Exception:                        # noqa: BLE001
         raise RuntimeError(f"AI 返回的不是 chat/completions 格式：{text[:200]}") from None
+    out = _text_of(msg)
+    if not out.strip():
+        why = choice.get("finish_reason") or "?"
+        raise RuntimeError(f"AI 返回了空内容（finish_reason={why}）："
+                           f"模型把输出预算花光了，换一个非思考模型或调小批量")
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -224,6 +331,7 @@ class Planner:
         self._err = ""
         self._busy = False
         self._restored = False
+        self._fps: Dict[str, str] = {}      # 每个模型上次问过的行情指纹
 
     # -- 读 ----------------------------------------------------------------
     def targets(self, now: Optional[float] = None) -> Dict[str, Target]:
@@ -315,14 +423,46 @@ class Planner:
         with self._lock:
             self._busy = True
             self._tried = now
+        got: Dict[str, Tuple[float, str]] = {}
+        snippet = ""
         try:
-            text = self._send(self.cfg, build_messages(self.cfg, cards))
-            got = parse(text, cards)
+            # 只问"行情变了"的模型：价格和对手都没动 = 上次的答案还成立，
+            # 给它续期就行（否则每两分钟把 51 个模型重问一遍，钱和时间都白花）。
+            todo = []
+            for model, c in cards.items():
+                fp = _fp(c)
+                if self._fps.get(model) != fp:
+                    todo.append((model, c))
+                elif model in self._targets:
+                    with self._lock:
+                        t = self._targets[model]
+                        self._targets[model] = Target(model, t.pct_off, t.why, now)
+            if not todo:
+                with self._lock:
+                    self._err = ""
+                    self._at = now
+                return True
+            # 一次问太多会被输出长度截断（51 个模型 ≈ 3000+ token，实时实测
+            # finish_reason=length、content 为空），所以分批。
+            deadline = time.time() + WAIT_BUDGET_SECONDS
+            for i in range(0, len(todo), BATCH_SIZE):
+                batch = dict(todo[i:i + BATCH_SIZE])
+                if i and time.time() > deadline:
+                    break                    # 整轮模式预算到了：先用手上这批，下次再问剩下的
+                text = self._send(self.cfg, build_messages(self.cfg, batch))
+                if not snippet:
+                    snippet = (text or "").strip().replace("\n", " ")[:160]
+                done = parse(text, batch)
+                got.update(done)
+                with self._lock:             # 问到过的就记住指纹（下次行情没变就不再问）
+                    for model in done:
+                        self._fps[model] = _fp(batch[model])
             if not got:
-                raise RuntimeError("返回里没有可用的决策（不是 JSON / 没认得模型）")
+                raise RuntimeError("返回里没有可用的决策（不是 JSON / 没认得模型）"
+                                   + (f"：{snippet}" if snippet else "：返回是空的"))
         except Exception as e:               # noqa: BLE001
             with self._lock:
-                self._err = str(e)[:200]
+                self._err = str(e)[:300]
             self.log.warn(f"AI 决策失败（回落到系统档位）: {e}")
             return False
         finally:
@@ -331,7 +471,10 @@ class Planner:
         with self._lock:
             self._err = ""
             self._at = now
-            self._targets = {m: Target(m, pct, why, now) for m, (pct, why) in got.items()}
+            # 保留没被这次回答覆盖的旧目标（它们各自到期就自然失效）——
+            # 否则"模型这次漏答了几个"会让那些行在 AI 价 / 档位价之间来回跳。
+            for model, (pct, why) in got.items():
+                self._targets[model] = Target(model, pct, why, now)
         self.log.info(f"AI 决策：{len(got)} 个模型的目标折扣已更新"
                       f"（模型 {self.cfg.get('ai_model') or '—'}）")
         return True

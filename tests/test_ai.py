@@ -102,6 +102,39 @@ class TestParse(unittest.TestCase):
     def test_map_form_is_accepted(self):
         self.assertEqual(ai.parse('{"cc/m1": 85.5}', {"cc/m1": card()})["cc/m1"][0], 85.5)
 
+    def test_reasoning_text_with_json_at_the_end(self):
+        """思考型模型：正文里全是推理，最后才给 JSON（线上 6.5.0 就是被这种情况打回的）。"""
+        text = ('先想一下：比如 {"decisions":[{"model":"sample/nope","pctOff":50}]} 这样答。\n'
+                '好了，最终答案：{"decisions":[{"model":"cc/m1","pctOff":86.2,"why":"保利润"}]}')
+        got = ai.parse(text, {"cc/m1": card()})
+        self.assertEqual(got["cc/m1"][0], 86.2)
+        self.assertEqual(got["cc/m1"][1], "保利润")
+
+    def test_broken_braces_do_not_kill_a_later_good_object(self):
+        text = '半截 {"decisions":[{"model":"cc/m1","pctOff":85\n然后我给正确答案：{"cc/m1": 84.4}'
+        self.assertEqual(ai.parse(text, {"cc/m1": card()})["cc/m1"][0], 84.4)
+
+    def test_suffix_model_name_is_matched(self):
+        """模型常常只写模型名不写平台前缀 —— 后缀唯一时就认。"""
+        got = ai.parse('{"decisions":[{"model":"m1","pctOff":85}]}', {"cc/m1": card()})
+        self.assertEqual(got["cc/m1"][0], 85.0)
+
+
+class TestThinkingModels(unittest.TestCase):
+    """思考型模型：content 是空的，答案在 reasoning_content 里。"""
+
+    def test_reasoning_content_is_used(self):
+        msg = {"role": "assistant", "content": "",
+               "reasoning_content": '想完了。{"decisions":[{"model":"cc/m1","pctOff":83}]}'}
+        self.assertIn("decisions", ai._text_of(msg))
+
+    def test_content_blocks(self):
+        msg = {"content": [{"type": "text", "text": '{"cc/m1": 81}'}]}
+        self.assertEqual(ai._text_of(msg), '{"cc/m1": 81}')
+
+    def test_empty_message_yields_empty_text(self):
+        self.assertEqual(ai._text_of({"content": "", "reasoning_content": ""}), "")
+
 
 class TestPlanner(unittest.TestCase):
     def test_refresh_stores_targets(self):
@@ -139,8 +172,25 @@ class TestPlanner(unittest.TestCase):
         p.refresh({"cc/m1": card()}, now, wait=True)
         p.refresh({"cc/m1": card()}, now + 5, wait=True)          # 太近，不问
         self.assertEqual(len(calls), 1)
-        p.refresh({"cc/m1": card()}, now + ai.REFRESH_SECONDS + 1, wait=True)
+        # 行情变了才会重问（没变就直接给上次的答案续期，不花钱）
+        p.refresh({"cc/m1": card(my=82.0)}, now + ai.REFRESH_SECONDS + 1, wait=True)
         self.assertEqual(len(calls), 2)
+
+    def test_unchanged_market_costs_nothing(self):
+        calls = []
+
+        def send(cfg, messages):
+            calls.append(1)
+            return '{"cc/m1": 84.5}'
+
+        p = ai.Planner(dict(CFG), send=send)
+        now = 1000.0
+        p.refresh({"cc/m1": card()}, now, wait=True)
+        for k in range(1, 6):                                     # 行情没变：只续期，不问
+            self.assertTrue(p.refresh({"cc/m1": card()},
+                                      now + k * (ai.REFRESH_SECONDS + 1), wait=True))
+        self.assertEqual(len(calls), 1)
+        self.assertIsNotNone(p.target("cc/m1", now + 5 * (ai.REFRESH_SECONDS + 1)))
 
     def test_failure_keeps_the_old_targets_and_backs_off(self):
         state = {"fail": False}
@@ -150,11 +200,13 @@ class TestPlanner(unittest.TestCase):
                 raise RuntimeError("503")
             return '{"cc/m1": 84.5}'
 
+        cards = {"cc/m1": card()}
         p = ai.Planner(dict(CFG), send=send)
         now = 1000.0
-        p.refresh({"cc/m1": card()}, now, wait=True)
+        p.refresh(cards, now, wait=True)
         state["fail"] = True
-        self.assertFalse(p.refresh({"cc/m1": card()}, now + 200, wait=True))
+        cards["cc/m1"] = card(my=82.0)          # 行情变了 -> 会重问 -> 这次失败
+        self.assertFalse(p.refresh(cards, now + 200, wait=True))
         # 老目标还在（没到期就能继续用），错误被记下来
         self.assertIsNotNone(p.target("cc/m1", now + 200))
         self.assertIn("503", p.status()["error"])
@@ -171,6 +223,42 @@ class TestPlanner(unittest.TestCase):
         p = ai.Planner({**CFG, "ai_enabled": False}, send=lambda c, m: called.append(1) or "")
         self.assertFalse(p.refresh({"cc/m1": card()}, 1000.0, wait=True))
         self.assertEqual(called, [])
+
+    def test_large_round_is_split_into_batches(self):
+        """51 个模型一次问会被输出长度截断（线上实测 finish_reason=length）—— 分批问。"""
+        cards = {f"cc/m{i}": card(model=f"cc/m{i}") for i in range(20)}
+        calls = []
+
+        def send(cfg, messages):
+            calls.append(1)
+            text = messages[1]["content"]
+            hit = [k for k in cards if k in text]
+            return json.dumps({"decisions": [{"model": k, "pctOff": 80.0} for k in hit]})
+
+        p = ai.Planner(dict(CFG), send=send)
+        self.assertTrue(p.refresh(cards, 1000.0, wait=True))
+        self.assertEqual(len(calls), 2)                  # 20 / 16 = 2 批
+        self.assertEqual(len(p.targets(1000.0)), 20)
+
+    def test_missing_models_keep_their_previous_target(self):
+        """模型这次漏答了几个：那些行保留上一次的目标，别在 AI 价 / 档位价之间来回跳。"""
+        state = {"full": True}
+
+        def send(cfg, messages):
+            if state["full"]:
+                return json.dumps({"decisions": [{"model": "cc/m1", "pctOff": 84.0},
+                                                 {"model": "cc/m2", "pctOff": 86.0}]})
+            return json.dumps({"decisions": [{"model": "cc/m1", "pctOff": 85.0}]})
+
+        cards = {"cc/m1": card(), "cc/m2": card("cc/m2")}
+        p = ai.Planner(dict(CFG), send=send)
+        p.refresh(cards, 1000.0, wait=True)
+        state["full"] = False
+        # m1 的行情变了 -> 会重问（但它这次只答 m1）；m2 没变 -> 直接续期
+        cards["cc/m1"] = card(my=82.0)
+        p.refresh(cards, 1000.0 + ai.REFRESH_SECONDS + 1, wait=True)
+        self.assertEqual(p.target("cc/m1", 1200.0).pct_off, 85.0)
+        self.assertEqual(p.target("cc/m2", 1200.0).pct_off, 86.0)
 
     def test_panel_roundtrips_through_json(self):
         p = ai.Planner(dict(CFG), send=lambda c, m: '{"cc/m1": 84.5}')
