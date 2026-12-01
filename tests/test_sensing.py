@@ -25,11 +25,16 @@ class TestRemoveSelf(unittest.TestCase):
         kept, removed = minus_me(((2.0, 30),), (2.5,), 54)
         self.assertEqual((kept, removed), (((2.0, 30),), 0))
 
-    def test_tier_not_bigger_than_my_accounts_is_all_mine(self):
+    def test_a_tier_smaller_than_my_live_is_not_mine(self):
+        """簿里那一档比我的在售数还少 -> 平台还没把我这一块挂上去，一家都不能扣。
+
+        实测（2026-12-02，cbcn，在售 527）：`sum(pricePointsIn)` == `activeProviderCount`
+        —— 簿里只算"在售"账号，所以我这一块的家数一定 >= 在售数。少了就是簿还没刷新。
+        """
         kept, removed = minus_me(((2.0, 54),), (2.0,), 54)
         self.assertEqual((kept, removed), ((), 54))
         kept, removed = minus_me(((2.0, 10),), (2.0,), 54)
-        self.assertEqual((kept, removed), ((), 10))
+        self.assertEqual((kept, removed), (((2.0, 10),), 0))
 
     def test_rivals_remain_when_tier_is_bigger_than_my_accounts(self):
         kept, removed = minus_me(((2.0, 100),), (2.0,), 54)
@@ -58,27 +63,28 @@ class TestRemoveSelf(unittest.TestCase):
         kept, removed = minus_me(((2.0, 200),), (2.0,), 0, my_total=82)
         self.assertEqual((kept, removed), (((2.0, 118),), 82))
 
-    def test_previous_price_is_also_mine(self):
-        """簿刷新滞后：旧价那一档里也全是我 —— 总额度要跨两个价位共用，不能各扣一次。"""
-        book = ((2.0, 20), (2.5, 30))
-        kept, removed = minus_me(book, (2.0, 2.5), 40)
-        self.assertEqual(removed, 40)
-        self.assertEqual(kept, ((2.5, 10),))          # 先扣现价 20，再从旧价 30 里扣 20
+    def test_partial_publish_is_left_alone(self):
+        """现价 20 + 旧价 30，我在售 40：哪一档都装不下我这一整块。
 
-    def test_settle_deducts_one_block_only(self):
-        """刚改完价时平台可能把同一批账号同时在旧价和现价各挂一份。
+        挂单价是按 upstream 设的（写一次作用于全部账号），簿里出现"两档都不够"只可能是
+        簿正在重建的中间态 —— 这一拍不扣，下一拍（几十秒）就正常了。
+        绝不能像旧逻辑那样"跨价位凑够 40 家"：那会把两档里的对手当成我的号抹掉。
+        """
+        kept, removed = minus_me(((2.0, 20), (2.5, 30)), (2.0, 2.5), 40)
+        self.assertEqual((kept, removed), (((2.0, 20), (2.5, 30)), 0))
 
-        2026-11-29 线上：80% 档 93 家、84.1% 档 19 家、我 13 个号。旧实现"两档都扣"，
-        2026-11-30 因此把一个 364 家的**对手**聚集档抹掉 199 家（主力价从 86.3% 跳到
-        50.0%，两分钟一个 36pp 来回）。现在只扣"最像我一整份挂单"的那一档：
+    def test_settle_deducts_both_copies_but_only_me(self):
+        """刚改完价：同一批账号可能同时在旧价和现价各挂一份 —— 两份各扣我这一份。
 
-        · 84.1% 档 19 家 ≈ 我 13 + 对手 6 -> 扣它；
-        · 80% 档 93 家 = 我 13 + 对手 80，扣了会白白抹掉 13 个对手 -> 不动。
+        2026-11-29 线上：80% 档 93 家、84.1% 档 19 家、我 13 个号（现价 80%）。
+        现价那一档装得下我 -> 平台已经挂上去了，它就是我的整块（93 = 我 13 + 对手 80）；
+        旧价那一档 19 家也在"我这一份"的量级（<= 1.5 × 13）-> 那是同一块的另一份，也扣 13。
+        结果两边各剩 80 / 6 个对手，我一个都不剩（2026-11-30 的 364 家对手档永远不碰）。
         """
         book = ((2.4, 19), (2.5, 93))
         kept, removed = minus_me(book, (2.5, 2.4), 13, settle=True)
-        self.assertEqual(removed, 13, "只扣我这一份")
-        self.assertEqual(kept, ((2.4, 6), (2.5, 93)))
+        self.assertEqual(removed, 26)
+        self.assertEqual(kept, ((2.4, 6), (2.5, 80)))
 
     def test_settle_deducts_a_true_duplicate_when_both_tiers_are_my_size(self):
         """两档家数都只比我的号数多一点 -> 那是同一块挂单被挂了两份，两档都要扣。"""

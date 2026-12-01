@@ -231,7 +231,9 @@ class SimPlatform:
             mine = self.my_ask(m)
             rows = units(m["comps_in"])
             if mine:
-                rows = units(rows + [[mine, 1]])
+                # 平台把**我的每个在售账号**都算一个卖家（挂单价是 upstream 级的，
+                # 一次写入作用于全部账号）—— 所以簿里我这一档有 providers 家。
+                rows = units(rows + [[mine, self.providers]])
             prices = [p for p, _ in rows]
             uid = f"{slug}-{upid}"
             card = by_slug.setdefault(slug, {
@@ -258,7 +260,7 @@ class SimPlatform:
                 "askInputPerMtok": None if mine is None else f"{mine:.6f}",
                 "askOutputPerMtok": None if mine is None else f"{mine * 5:.6f}",
                 "enabled": m["my_pct"] is not None,
-                "enabledProviderCount": 1 if m["my_pct"] is not None else 0,
+                "enabledProviderCount": self.providers if m["my_pct"] is not None else 0,
                 "totalProviderCount": self.providers,
                 "officialInputPerMtok": f'{m["official_in"]:.6f}',
                 "officialOutputPerMtok": f'{m["official_out"]:.6f}',

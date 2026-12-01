@@ -85,6 +85,8 @@ class ModelResult:
     ai_note: str = ""
     learned: str = ""        # 自我学习：这个模型在各个价位上的实测成交
     my_units: int = 0        # 我在这一档挂了多少个号（= 扣自己时从簿里扣掉的）
+    onsale_units: Optional[int] = None   # 这个模型此刻在售（能接单）的账号数：决策扣自己用的就是这个数
+    rivals_at_mine: Optional[int] = None   # 跟我在同一价位上的对手有几家（簿没更新时 None）
     sales_per100: Optional[float] = None   # 每 100 个号 30 分钟成交几笔
     sales_rate: Optional[float] = None
     target_pct_off: Optional[float] = None
@@ -343,9 +345,9 @@ class Pricing:
                       if my_pct is not None and abs(pct - float(my_pct)) <= 1e-9)
         lo, _ = effective_min_pct(self.cfg, facts.model)
         hi, _ = effective_max_pct(self.cfg, facts.model)
-        # 我的挂单量：从簿里扣掉的那几家就是"我在这一档挂了多少个号"。
+        # 我的挂单量：簿里我那一整块 = 在售账号数（decision 扣自己用的就是这个口径）。
         # 没有它，"30 分钟成交 3 笔"看起来像"卖得动"—— 但 3 笔 / 241 个号其实是没量。
-        mine = int(facts.removed or 0)
+        mine = int(facts.my_block or facts.removed or 0)
         sales = int(facts.my_sales or 0)
         per100 = round(100.0 * sales / mine, 1) if mine > 0 else None
         win = float(facts.my_window or 1800.0)
@@ -472,8 +474,12 @@ class Pricing:
         result.ai_note = d.ai_note
         result.learned = hist
         result.my_units = int(facts.removed or 0)
-        if result.my_units > 0:
-            result.sales_per100 = round(100.0 * result.farm_sales / result.my_units, 1)
+        # 在售 = 平台判定的 routable（这一行扣自己、算主力价用的就是它）
+        result.onsale_units = None if ctx.my_live is None else int(ctx.my_live)
+        result.rivals_at_mine = facts.rivals_at_mine
+        base = int(facts.my_block or result.my_units or 0)
+        if base > 0:
+            result.sales_per100 = round(100.0 * result.farm_sales / base, 1)
 
         self._log(ctx, d, result, facts, est, blocked)
         if blocked:
@@ -593,6 +599,7 @@ class Pricing:
             my_price=(price_of(official, pct) if pct else None),
             reason_text=note, model_enabled=False,
             income_total=(ctx.sales.get("amount_by_model") or {}).get(model_key),
+            onsale_units=None if ctx.my_live is None else int(ctx.my_live),
             ref_price=(official * (1 - ref_pct / 100.0) if ref_pct else None),
             ref_units=int(ref_units or 0),
             floor=(official * (1 - floor_pct / 100.0) if floor_pct else None),

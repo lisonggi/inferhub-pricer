@@ -115,7 +115,12 @@ export function Inspector(props: Props) {
           <div className={cn("num text-[22px] font-semibold leading-tight", off ? "text-muted-foreground line-through decoration-1" : "brass")}>
             {off ? "—" : fmtPct(row.myPctOff)}
           </div>
-          <div className="num text-[10px] text-muted-foreground">${fmtPrice(row.myPrice)}</div>
+          <div
+            className="num text-[10px] text-muted-foreground"
+            title="这个模型此刻在售（能接单）的账号数 —— 决策扣自己、算主力价用的就是这个数"
+          >
+            在售 {row.onsaleUnits ?? "—"} 家
+          </div>
         </div>
         <div>
           <div className="text-[10px] text-muted-foreground">市场主力</div>
@@ -302,19 +307,25 @@ export function Inspector(props: Props) {
         <Field
           label="簿里扣掉的家数"
           value={`${row.myUnits ?? 0} 家`}
-          title="决策时把自己从撮合簿里扣掉的家数（按在售账号数扣，受那一档家数限制）—— 这是估计值，不是挂单账号数"
+          title="决策时从撮合簿里扣掉的我自己的账号数（= 在售数）。簿还没挂上我这次的价格时是 0 —— 那几档里的人是对手，一家都不扣"
+        />
+        <Field
+          label="同价对手"
+          value={row.rivalsAtMine === null || row.rivalsAtMine === undefined ? "—" : `${row.rivalsAtMine} 家`}
+          title={
+            "跟我在同一价位上的对手有几家（簿里那一档的家数 − 我在售数）。" +
+            "「—」= 平台还没把这次的价格挂上去（撮合簿 40~60 秒刷新一次），这个数还不可信"
+          }
         />
         {props.usable && (
           <Field
-            label="挂单 / 在售"
-            value={`${props.usable.total} / ${props.usable.onsale} 个${props.usable.allModelsOn ? "" : "（上限）"}`}
+            label="挂单账号"
+            value={`${props.usable.total} 个${props.usable.allModelsOn ? "" : "（上限）"}`}
             title={
               "挂单价是按上游设的（一次写入作用于这条上游的所有账号）：" +
-              `${props.usable.total} 个账号都挂着这个模型的价，其中 ${props.usable.onsale} 个在售（能接单）；` +
-              "抽干的账号还挂着价，但平台不派单。" +
-              (props.usable.allModelsOn
-                ? "这些账号都开着全部模型。"
-                : "有账号没开全部模型 —— 挂单账号数只能给上限。")
+              `${props.usable.total} 个账号都挂着这个模型的价（含抽干的 —— 它们挂着价但平台不派单）。` +
+              "能接单的是上面那个「在售」。" +
+              (props.usable.allModelsOn ? "" : "有账号没开全部模型 —— 这里只能给上限。")
             }
           />
         )}

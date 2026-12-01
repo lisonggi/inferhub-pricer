@@ -39,6 +39,8 @@
     "aiPctOff",
     "aiNote",
     "learned",
+    "onsaleUnits",
+    "rivalsAtMine",
     "myUnits",
     "salesPer100",
     "strategyLabel",
@@ -256,6 +258,16 @@
       "from": "learned",
       "round": null,
       "note": "这个模型在各个价位上的实测成交（挂了多久、出了几单）"
+    },
+    "onsaleUnits": {
+      "from": "onsale_units",
+      "round": 0,
+      "note": "这个模型此刻**在售**（能接单）的账号数 —— 决策扣自己、算主力价用的就是这个数"
+    },
+    "rivalsAtMine": {
+      "from": "rivals_at_mine",
+      "round": 0,
+      "note": "跟我在同一价位上的对手有几家（= 簿里那一档的家数 − 我在售数）。空 = 簿还没挂上我这次的价格（40~60 秒刷新一次），这个数不可信"
     },
     "myUnits": {
       "from": "my_units",

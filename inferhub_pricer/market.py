@@ -36,6 +36,21 @@
 
 扣的时候要同时覆盖"我的现价"和"我上一次写入的价"：撮合簿 40~60 秒才刷新，补跑时
 簿里还留着我旧价那一档的 k 家，只按现价扣会漏掉，于是又变成"追自己的影子"。
+
+## 怎么确认"平台已经把这次的价格挂上去了"（2026-12-02）
+
+`/publisher/upstreams/{slug}/asks` 是权威：它给出的 `askInputPerMtok` / `pctOff` 就是
+平台已经接受的我的价，`activeProviderCount` 是这本簿的卖家总数。实测 25 个模型
+`sum(pricePointsIn) == activeProviderCount`（差 -1~+1）—— **簿里算的只有"在售"的账号**，
+所以我在簿里那一块的家数就是 `pool.routable`（在售数），不是账号总数（573 vs 527）。
+
+于是"平台更新了没有"可以自然判定，不用猜：
+
+    我在现价那一档的家数 >= 在售账号数  ->  平台已经把我的整块挂上去了，
+    这一档剩下的（家数 - 在售数）才是同价对手。
+
+反过来说，现价那一档**装不下我这一整块**（簿还没刷新，或只挂上去一部分）时，
+那一档里的几家人是跟我同价的对手 —— 一家都不能扣（旧逻辑会把他们当我的号抹掉）。
 """
 from __future__ import annotations
 
@@ -120,6 +135,20 @@ def collapse(prices: Iterable[float], official) -> Tiers:
 # ---------------------------------------------------------------------------
 # 把我自己扣掉（唯一的"剔自己"）
 # ---------------------------------------------------------------------------
+def count_at(tiers: Sequence[Tuple[float, int]], price) -> int:
+    """簿里这个价位有几家卖家（半格以内算同一档；这个价不在簿里 = 0 家）。"""
+    if price is None:
+        return 0
+    try:
+        target = float(price)
+    except (TypeError, ValueError):
+        return 0
+    for p, c in tiers or ():
+        if close_price(p, target):
+            return int(c or 0)
+    return 0
+
+
 def minus_me(tiers: Sequence[Tuple[float, int]],
              my_prices: Iterable[Optional[float]],
              live: Optional[int],
@@ -136,13 +165,18 @@ def minus_me(tiers: Sequence[Tuple[float, int]],
         settle     刚改完价（≤ BOOK_SETTLE_SECONDS）。保留这个入参只是为了兼容调用方：
                    **扣哪一档现在只由"家数"决定**，见下。
 
-    ## 只扣一档，挑"最像我的那一档"
+    ## 只扣一档，而且只在"平台已经把这一块挂上去"时扣
 
     我的账号是一整块，在簿里占一个价位；我的价（现价 / 最近写过的价）可能有好几个，
     但**只有一个价位真的端着我这份挂单**。所以：
 
-        候选 = 我的价位里、家数 >= 我这份挂单（budget）的那些档
-        选**家数最少**的那个（= 我的整块 + 最少的对手）
+        候选 = 我的价位里、家数 >= 我这份挂单（budget = 在售账号数）的那些档
+        选现价那一档（顺序优先），再取家数最少的（= 我的整块 + 最少的对手）
+        一档都装不下我 -> 一家都不扣
+
+    "家数 >= 在售账号数"就是**平台更新了没有**的判据（见模块开头）：簿里只有在售账号，
+    所以我的整块一定 >= 在售数。装不下就说明簿还没刷新 / 只挂上去一部分 —— 这时
+    那一档里的人是跟我同价的对手，扣掉等于帮他们减供。
 
     为什么不是"每档都扣"（旧版的 settle 就是这么干的，线上出了两次事故）：
 
@@ -155,7 +189,8 @@ def minus_me(tiers: Sequence[Tuple[float, int]],
     `settle` 期间仍然要防"同一块挂单被平台暂时挂两份"（旧价 + 现价各一份）：
     这时两个候选档的家数都接近 budget（多出来的只是零星对手），两个都扣是安全的。
     所以第二个候选只在**家数 <= budget × 1.5** 时才补扣 —— 一个真对手的聚集档
-    不会恰好只比我这份挂单多 50% 以内。
+    不会恰好只比我这份挂单多 50% 以内。而且只在**现价那一档装得下我**时才补扣
+    （现价装不下 = 平台还没更新，旧价那一档才是我唯一的一份，本来就只扣一次）。
 
     最少扣 1 家：`live` 读不到、或者平台此刻报 0（额度抽干 / 冷却）都只说明
     "现在能接单的是 0 个"，**不代表我的挂单不在簿里**。真扣 0 家的话，我那一档
@@ -171,7 +206,6 @@ def minus_me(tiers: Sequence[Tuple[float, int]],
     # 认不出来时退回"至少扣 1 家"，方向同样是"宁可多扣"（主力价往上移 = 抬价）。
     budget = my_units(live, my_total)
 
-    current = None
     prices: list = []
     for price in my_prices or ():
         if price is None:
@@ -180,71 +214,52 @@ def minus_me(tiers: Sequence[Tuple[float, int]],
             target = float(price)
         except (TypeError, ValueError):
             continue
-        if current is None:
-            current = target
         if any(close_price(target, seen) for seen in prices):
             continue
         prices.append(target)
     if not prices:
         return tuple(units), 0
 
-    # 每个我的价位在簿里对应哪一档（含家数）
-    candidates: list = []          # [(家数, 优先级, 索引, 价位)]
+    # 我的每个价位在簿里对应哪一档：[(顺序, 家数, 下标, 价位)]，顺序 0 = 现价
+    candidates: list = []
     for order_index, target in enumerate(prices):
         for i, (p, count) in enumerate(units):
             if close_price(p, target):
-                candidates.append((count, order_index, i, p))
+                candidates.append((order_index, count, i, p))
                 break
-
-    take_at = None                 # (索引, 价位, 扣多少) —— 只在"有档装得下我"时用
-    if candidates:
-        # 只有"装得下我这一份"的档才可能是我的；取其中家数最少的
-        holders = [c for c in candidates if c[0] >= budget]
-        if holders:
-            count, _order, index, price = min(holders, key=lambda c: (c[0], c[1]))
-            take_at = (index, price, min(count, budget))
-    else:
+    if not candidates:
         return tuple(units), 0
 
-    if take_at is None:
-        # 哪一档都装不下我：说明我的号被平台拆在几个价位上（部分发布 / 部分摘掉）。
-        # 这时按"总额度共用"跨价位扣，扣满 budget 就停 —— 绝不超扣。
-        removed = 0
-        left = budget
-        for target in prices:
-            if left <= 0:
-                break
-            for i, (p, count) in enumerate(units):
-                if not close_price(p, target):
-                    continue
-                take = min(count, left)
-                removed += take
-                left -= take
-                if count - take > 0:
-                    units[i] = (p, count - take)
-                else:
-                    units.pop(i)
-                break
-        return tuple(units), removed
+    # 只认"家数装得下我这一整块"的那一档：簿里那一档 >= 我的在售账号数，
+    # 说明平台已经把我的整份挂单挂上去了，多出来的才是同价对手。
+    # 现价优先，其次家数最少（我的整块只占一档）。
+    holders = [c for c in candidates if c[1] >= budget]
+    if not holders:
+        # 一档都装不下我：平台还没把这次的价格挂上去（簿 40~60 秒刷新），
+        # 或者只挂上去一小部分。这时**一家都不扣** —— 那几档里的人是跟我同价的
+        # 对手，扣掉等于帮他们减供（2026-12-02 实测：glm-5.3-flash 现价那档只有
+        # 203 家，远小于在售 527；旧逻辑会把 203 个对手当我的号全抹掉）。
+        # 我真正的那一块这时还在更早的价位上：本函数的 `my_prices` 里带着最近写过的
+        # 价，`drop_my_stale` 兜更早的；都没有就等簿刷新，下一拍自然正常。
+        return tuple(units), 0
 
-    removed = 0
-    index, primary_price, take = take_at
-    if take > 0:
-        count = units[index][1]
-        removed += take
-        if count - take > 0:
-            units[index] = (primary_price, count - take)
-        else:
-            units.pop(index)
+    order_index, count, index, primary_price = min(holders, key=lambda c: (c[0], c[1]))
+    take = min(count, budget)
+    removed = take
+    if count - take > 0:
+        units[index] = (primary_price, count - take)
+    else:
+        units.pop(index)
 
-    # 刚改完价：同一块挂单可能被平台暂时挂在旧价和现价两份。只补扣那些
-    # "家数 ≈ 我这一份"的档（多出来的零星对手不影响判断），绝不碰对手的聚集档。
-    if settle and removed:
+    # 刚改完价、而且现价那一档已经装得下我：同一块挂单可能被平台暂时挂在旧价
+    # 和现价两份。只补扣那些"家数 ≈ 我这一份"的档（多出来的零星对手不影响判断），
+    # 绝不碰对手的聚集档。
+    if settle and removed and order_index == 0:
         limit = budget + max(1, budget // 2)          # 1.5 × budget
-        for count, _order, _index, price in sorted(candidates, key=lambda c: c[0]):
-            if close_price(price, primary_price):
-                continue                               # 这一档刚扣过
-            if not (budget <= count <= limit):
+        for order, cnt, _index, price in sorted(candidates, key=lambda c: c[1]):
+            if order == 0:
+                continue                               # 现价那一档刚扣过
+            if not (budget <= cnt <= limit):
                 continue
             for i, (p, current_count) in enumerate(units):
                 if not close_price(p, price):

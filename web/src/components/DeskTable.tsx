@@ -552,15 +552,21 @@ export function DeskTable(props: Props) {
                     </div>
                   </td>
 
-                  {/* 我的折扣 */}
+                  {/* 我的折扣：这一格只放折扣 + 在售账号数（价格挪到 tooltip，用户要的是"多少家"） */}
                   <td className="px-2 py-[6px]">
                     {isOff ? <PauseCell r={r} /> : (
                       <>
                         <Num strong tone={r.written ? "brass" : undefined}>
                           {fmtPct(r.myPctOff)}
                         </Num>
-                        <span className="num block text-right text-[10px] text-muted-foreground">
-                          ${fmtPrice(r.myPrice)}
+                        <span
+                          className="num block text-right text-[10px] text-muted-foreground"
+                          title={
+                            `这个模型此刻在售（能接单）的账号数 —— 决策扣自己、算主力价用的就是这个数。` +
+                            `\n挂单价 $${fmtPrice(r.myPrice)} / 百万 token`
+                          }
+                        >
+                          {r.onsaleUnits ?? "—"} 家
                         </span>
                       </>
                     )}

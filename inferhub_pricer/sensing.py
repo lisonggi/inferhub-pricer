@@ -51,14 +51,11 @@ def i(value) -> Optional[int]:
 
 
 def count_at(book, price) -> int:
-    """撮合簿里某个价位有几家卖家（簿里没有这个价位 = 0 家）。"""
-    from .price import close_price
-    if not price:
-        return 0
-    for p, c in book or ():
-        if close_price(p, price):
-            return int(c or 0)
-    return 0
+    """撮合簿里某个价位有几家卖家（簿里没有这个价位 = 0 家）。
+
+    判据只此一份：`market.count_at`。
+    """
+    return market_mod.count_at(book, price)
 
 
 def _ref_shift_pp(before, after, official) -> float:
@@ -96,7 +93,12 @@ class ModelFacts:
     market_flag: str = ""                   # "" / dump / outlier（恶意竞价判定）
     market_note: str = ""                   # 判定说明（人话）
     removed: int = 0                        # 从簿里扣掉了几家（我自己；只用于日志）
+    my_block: int = 0                       # 我这一整块挂单有几家（= 在售账号数，扣自己用的口径）
     stale: int = 0                          # 剔掉几个"接不了单"的陈旧价位（只用于日志）
+    # 我在簿里那一档的"同价对手"有几家（= 那一档家数 - 我在售数）。
+    # None = 簿里还没挂上我这次的价格（或在售数读不到），这个数不可信。
+    rivals_at_mine: Optional[int] = None
+    book_synced: Optional[bool] = None      # 簿里现价那一档装得下我这一整块
     # 市场侧（平台给的公开数据，不参与定价）
     market_min: Optional[float] = None      # 全市场最低成交价
     max_ask_price: Optional[float] = None   # 平台允许的最贵挂单价
@@ -162,22 +164,26 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
 
     book = parse_price_points(card_model, side="in")
 
-    # 把我自己从簿里扣掉（规则只有一份：market.minus_me）
     # 把我自己从簿里扣掉（规则只有一份：market.minus_me）。
     #
-    # 扣哪一档取决于"我上次改价是多久以前"：
-    #   · 刚改完（≤ BOOK_SETTLE_SECONDS）：簿里还是**旧价**那一档，先扣旧价；
-    #   · 稳定状态（更久）：簿里已经是**现价**那一档，必须先扣现价。
+    # 扣哪一档：簿里"家数装得下我这一整块（在售账号数）"的那一档才是我的。
+    # 现价装得下 -> 平台已经把我这次的价格挂上去了（正常状态）；
+    # 现价装不下、旧价装得下 -> 平台还没刷新，我这一块还在旧价上；
+    # 都装不下 -> 簿里没有我（一家都不扣，见 market.minus_me）。
     #
     # 为什么稳定状态不能旧价优先（实测 2026-11-29，线上）：我 53 个号在 50.2%，
     # 旧价里有 50.0 / 50.1，而簿里 50.0 档有 654 家、50.1 档有 144 家 ——
     # 总额度 k 被那两档（其实是对手）吃掉了，我自己那 53 家一个没扣。
     # 界面于是显示"主力 50.2% / 71 家"，其中 53 家是我自己：主力价就是我自己，
     # 每拍都觉得"还能再让"，反复调价。
+    block = market_mod.my_units(my_live, my_total)
+    at_mine = market_mod.count_at(book, my_ask)     # 现价那一档几家（含我）
+    book_synced = None if not my_ask else (at_mine >= block)
+    rivals_at_mine = (max(0, at_mine - block) if book_synced else None)
+
     prev_prices = tuple(price_of(official, p) for p in also_mine if p is not None)
     settle = mine_age is not None and float(mine_age) <= BOOK_SETTLE_SECONDS
-    mine = (my_ask, *prev_prices)          # 现价在前；settle 时 minus_me 会旧价优先
-    block = market_mod.my_units(my_live, my_total)
+    mine = (my_ask, *prev_prices)          # 现价在前，最近写过的价在后
     rival, removed = market_mod.minus_me(
         book, mine, my_live, my_total=my_total, settle=settle)
     # 我的写入还没生效时（额度抽干 / 冷却），簿里某一档其实是我自己 —— 按
@@ -229,6 +235,8 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
         second=view.second, sellers=view.sellers, depth_below=depth_below,
         market_flag=view.flag, market_note=view.note,
         removed=removed, stale=stale,
+        my_block=block,
+        rivals_at_mine=rivals_at_mine, book_synced=book_synced,
         market_min=f((market_row or {}).get("minAskIn")),
         max_ask_price=f(row.get("maxAskIn")),
         my_sales=my_sales,

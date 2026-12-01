@@ -148,7 +148,9 @@ class TestSettleWindowDoesNotFlip(unittest.TestCase):
                 self.assertAlmostEqual(pct_of(OFFICIAL, f.ref_price), 80.0, places=1,
                                        msg=f"my={my_pct} ref={f.ref_price} note={f.market_note}")
                 self.assertEqual(f.floor_units, 6, "84.1% 档里只剩 6 个对手")
-                self.assertLessEqual(f.removed, 13, "只扣我这一份（13 家），不许扣两份")
+                # 每家只扣自己一次：同价对手数 = 那一档家数 − 我在售数
+                self.assertEqual(f.rivals_at_mine, 80 if my_pct == 80.0 else 6,
+                                 f"my={my_pct} 同价对手数不对")
 
     def test_a_fat_opponent_cluster_is_never_deducted(self):
         """线上 2026-11-30：我在 86.3%（199 个号），旧价 50.0% 那档 364 家**全是对手**。
@@ -359,6 +361,55 @@ class TestStaleBook(unittest.TestCase):
         self.assertEqual(f.ref_units, 18, "主力家数里不能有我")
         self.assertAlmostEqual(pct_of(OFFICIAL, f.ref_price), 85.3, places=1)
         self.assertEqual(f.sellers, K + 18 + 100 - K, "全簿也扣掉我 44 家")
+
+
+class TestBookNotUpdated(unittest.TestCase):
+    """撮合簿还没挂上我这次的价格时，**一家对手都不能扣**（2026-12-02 用户要求）。
+
+    实测（cbcn，在售 527 / 账号 573）：`sum(pricePointsIn)` == `activeProviderCount`
+    —— 簿里算的只有"在售"的账号，所以我在簿里那一块的家数 = 在售数，不是账号总数。
+
+        现价那一档 >= 在售数  ->  平台已经把我这一块挂上去了，多出来的才是同价对手
+        现价那一档 <  在售数  ->  簿还没刷新（或只挂了一部分），那几家人是对手，不能扣
+
+    旧逻辑在第二种情况下会按"额度共用"跨价位扣，把对手当我的号抹掉。
+    """
+
+    def _facts(self, book, my_pct, live=527, total=573, also_mine=(), age=None):
+        row = {"officialInputPerMtok": str(OFFICIAL), "pctOff": str(my_pct),
+               "askInputPerMtok": str(price_of(OFFICIAL, my_pct)), "enabled": True}
+        return sensing.build(row, {"pricePointsIn": [list(x) for x in book]}, {},
+                             "cc/m1", my_live=live, my_total=total,
+                             also_mine=also_mine, mine_age=age, sales={})
+
+    def test_a_tier_smaller_than_my_live_is_never_eaten(self):
+        book = [[price_of(OFFICIAL, 95.0), 203],      # 远小于在售 527：这不是我
+                [price_of(OFFICIAL, 80.0), 539]]
+        f = self._facts(book, 95.0)
+        self.assertEqual(f.removed, 0, "簿里没有我这一块时不许扣")
+        self.assertFalse(f.book_synced)
+        self.assertIsNone(f.rivals_at_mine, "簿没更新时这个数不可信")
+        kept = {round(pct_of(OFFICIAL, p), 1): c for p, c in f.rival_book}
+        self.assertEqual(kept.get(95.0), 203, "同价对手一家都不能少")
+
+    def test_published_gate_uses_live_not_total(self):
+        """539 家 = 在售 527 + 12 个同价对手。账号总数 573 不参与判断。"""
+        book = [[price_of(OFFICIAL, 95.0), 539]]
+        f = self._facts(book, 95.0)
+        self.assertTrue(f.book_synced)
+        self.assertEqual(f.removed, 527, "扣的是在售数，不是账号总数")
+        self.assertEqual(f.rivals_at_mine, 12)
+
+    def test_lag_deducts_the_old_price_tier_only(self):
+        """刚改完价：簿里还在旧价（531 = 我 527 + 4 个对手），现价那档只有 3 个对手。"""
+        book = [[price_of(OFFICIAL, 95.0), 3],
+                [price_of(OFFICIAL, 90.0), 531]]
+        f = self._facts(book, 95.0, also_mine=(90.0,), age=10.0)
+        self.assertEqual(f.removed, 527, "我这一块在旧价那一档")
+        kept = {round(pct_of(OFFICIAL, p), 1): c for p, c in f.rival_book}
+        self.assertEqual(kept.get(90.0), 4)
+        self.assertEqual(kept.get(95.0), 3)
+        self.assertIsNone(f.rivals_at_mine, "我还没挂到 95.0，那一档不是我的对手数")
 
 
 if __name__ == "__main__":
