@@ -34,7 +34,7 @@ ssh srv         # 进不去就看下面的"进不去服务器"兜底
 # 4) 克隆 + 构建 + 自检
 git clone git@github.com:lisonggi/inferhub-pricer.git
 cd inferhub-pricer/web; npm ci; npm run build; cd ..
-python scripts/check.py --web                 # 语法 + 单测（694 条）+ 决策自检 + 前端构建
+python scripts/check.py --web                 # 语法 + 单测（696 条）+ 决策自检 + 前端构建
 ```
 
 **本机还要重建的东西（脚本已经备份在 `deploy/local/`，见那里的 README）**：
@@ -148,6 +148,12 @@ estimate  事实 -> 在线统计量          分桶 EWMA / Page-Hinkley（只解
 control   事实+估计 -> 结论           纯函数，六道门，先护栏后赚钱
 safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己的 bug 的最后一道闸）
 ```
+
+> `safety` 的「价格异常」只拦**算错**：**抬价**不算（不亏钱）、被你自己设的折扣范围
+> 夹到边界的价（`capped`，界面上标「封顶」）也不算 —— 那是人的配置。
+> 2026-12-01 线上：范围设成 90~99、平台价 83.3，引擎把它收进区间到 90，
+> 90 比最低价深 6.7pp，被判成异常，价格永远收不进区间。
+
 
 决策规则是一条**六道门**的链（**顺序不能改**，完整版 + 状态表见 `docs/core-logic.md`）：
 

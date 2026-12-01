@@ -79,6 +79,34 @@ class TestShielding(unittest.TestCase):
         self.assertIsInstance(out.note, str)
         self.assertIn("便宜太多", out.reason_text)
 
+    def test_a_raise_that_is_still_deeper_than_the_floor_is_allowed(self):
+        """我本来就比市场最低价还深（历史遗留），往上抬回 90% 是**抬价**，不是算错。
+
+        90% 仍然比最低价 80% 深 10pp —— 以前不分方向，深价永远抬不回来
+        （「折扣范围」被当成价格异常，2026-12-01 用户报的）。
+        """
+        facts = make_facts(official=10.0, my_pct=95.0, book=((2.0, 300),), my_live=1)
+        d = decide(facts, make_est(facts.model), P(max_pct_off=99.9), ai=(90.0, "抬价"))
+        self.assertEqual(d.action, SET)
+        out, why = screen(d, {}, now=NOW)
+        self.assertEqual((out.action, why), (SET, ""))
+        self.assertAlmostEqual(out.target_pct_off, 90.0, places=6)
+
+    def test_a_price_clamped_into_the_users_range_is_not_absurd(self):
+        """用户把折扣范围设成 90~99、平台上的价是 83.3（太贵）：引擎把它收进区间到 90。
+
+        90% 比市场最低价 83.3% 深 6.7pp —— 但这是**用户自己设的范围**，不是算错。
+        以前这一条会被判成「价格异常」，价格永远收不进区间（2026-12-01 用户报的）。
+        """
+        facts = make_facts(official=10.0, my_pct=83.3, book=((1.667, 400),), my_live=1)
+        d = decide(facts, make_est(facts.model), P(min_pct_off=90.0, max_pct_off=99.0))
+        self.assertEqual(d.action, SET)
+        self.assertTrue(d.capped)                       # 被用户的范围夹过
+        self.assertAlmostEqual(d.target_pct_off, 90.0, places=6)
+        out, why = screen(d, {}, now=NOW)
+        self.assertEqual((out.action, why), (SET, ""))
+        self.assertAlmostEqual(out.target_pct_off, 90.0, places=6)
+
     def test_wrong_price_magnitude_is_rejected(self):
         """价格量级错（不到最低价的一半）也要拦 —— 那是字段/单位混了，不是让价。"""
         d = cut()
