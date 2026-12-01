@@ -139,6 +139,12 @@ export const api = {
       "/api/ai/test",
       { method: "POST", body: "{}" }
     ),
+  /** 立即决策：让大模型现在就对这几个模型（空 = 全部）重新出价 */
+  aiDecide: (models: string[] = []) =>
+    req<{ started: boolean; models: string[]; job: { state: string; total: number } }>(
+      "/api/ai/decide",
+      { method: "POST", body: JSON.stringify({ models }) }
+    ),
 
   // ---- 账号管理 ----
   accounts: (slug = "") =>

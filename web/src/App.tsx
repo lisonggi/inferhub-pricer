@@ -523,6 +523,21 @@ export default function App() {
     [refreshLive]
   )
 
+  const aiDecide = useCallback(
+    async (models: string[]) => {
+      try {
+        const out = await api.aiDecide(models)
+        toast.info(
+          models.length ? `${models.length} 个模型已交给大模型` : `全部 ${out.models.length} 个模型已交给大模型`,
+          { description: "出价后下一拍自动应用；大模型慢了会自动回落档位" }
+        )
+      } catch (e) {
+        toast.error("立即决策失败", { description: (e as Error).message })
+      }
+    },
+    []
+  )
+
   const unlockManual = useCallback(
     async (models: string[]) => {
       try {
@@ -848,6 +863,7 @@ export default function App() {
                 onOpenRange={setRangeModels}
                 onClearHalt={clearHalt}
                 onUnlockManual={unlockManual}
+                onAiDecide={aiDecide}
                 onSetSell={setSell}
                 sellJob={status?.sell}
                 ai={status?.ai}

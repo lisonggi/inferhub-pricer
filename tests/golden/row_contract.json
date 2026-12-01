@@ -38,6 +38,7 @@
     "minPctOffSource",
     "aiPctOff",
     "aiNote",
+    "learned",
     "strategyLabel",
     "anchorPctOff",
     "action",
@@ -248,6 +249,11 @@
       "from": "ai_note",
       "round": null,
       "note": "大模型给的一句话理由"
+    },
+    "learned": {
+      "from": "learned",
+      "round": null,
+      "note": "这个模型在各个价位上的实测成交（挂了多久、出了几单）"
     },
     "strategyLabel": {
       "from": "strategy_label",

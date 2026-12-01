@@ -25,6 +25,8 @@ interface Props {
   onClearCaps: (models: string[]) => Promise<void>
   onOpenRange: (models: string[]) => void
   onUnlockManual: (models: string[]) => Promise<void>
+  /** AI「立即决策」：让大模型现在就给这几个模型重新出价 */
+  onAiDecide: (models: string[]) => Promise<void>
   onClearHalt: (models: string[]) => Promise<void>
   onSetSell: (models: string[], enabled: boolean, minutes?: number) => Promise<void>
   sellJob?: Status["sell"]
@@ -422,18 +424,37 @@ export function DeskTable(props: Props) {
 
         <span className="ml-auto flex items-center gap-2 text-muted-foreground">
           {props.ai?.enabled && (
-            <span
-              className={cn("flex items-center gap-1", props.ai.error ? "text-warning" : "text-up")}
-              title={
-                props.ai.error
-                  ? `AI 决策失败：${props.ai.error}\n已回落到系统档位（价格照常调）`
-                  : `AI 决策：${props.ai.model}（思考 ${THINKING_LABEL[props.ai.thinking ?? "default"] ?? "默认"}）` +
-                    ` · 已有 ${props.ai.count} 个模型的目标价\n目标：${props.ai.prompt}`
-              }
-            >
-              <Sparkles className="h-3 w-3" aria-hidden="true" />
-              AI {props.ai.count < rows.length ? `${props.ai.count}/${rows.length}` : props.ai.count}
-            </span>
+            <>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-6 px-2 text-[11px]"
+                disabled={working || props.ai.job === "running"}
+                onClick={() => void run(() => props.onAiDecide([]))}
+                title="让大模型现在就把全部模型重新算一遍（不等 2 分钟的定时刷新），下一拍价格跟上"
+              >
+                {props.ai.job === "running" ? "决策中…" : "全部立即决策"}
+              </Button>
+              <span
+                className={cn(
+                  "flex items-center gap-1",
+                  props.ai.degraded || props.ai.jobError || props.ai.error ? "text-warning" : "text-up"
+                )}
+                title={
+                  props.ai.jobError || props.ai.error
+                    ? `AI 决策失败：${props.ai.jobError || props.ai.error}\n已回落到系统档位（价格照常调）`
+                    : props.ai.degraded
+                      ? `AI 已经 ${Math.round((props.ai.age ?? 0) / 60)} 分钟没给出新目标：\n` +
+                        `价格还在用最后一次目标（最多 15 分钟），之后由卖法档位接管`
+                      : `AI 决策：${props.ai.model}（思考 ${THINKING_LABEL[props.ai.thinking ?? "default"] ?? "默认"}）` +
+                        ` · 已有 ${props.ai.count} 个模型的目标价\n目标：${props.ai.prompt}`
+                }
+              >
+                <Sparkles className="h-3 w-3" aria-hidden="true" />
+                AI {props.ai.count < rows.length ? `${props.ai.count}/${rows.length}` : props.ai.count}
+                {props.ai.degraded && " · 失效"}
+              </span>
+            </>
           )}
           {snap?.partial && <span className="brass">更新中 {rows.length} 个</span>}
           {sellJob?.state === "running" && (
@@ -618,6 +639,17 @@ export function DeskTable(props: Props) {
                               title="解掉这个模型的手动锁，下一轮立刻按档位重新定价"
                             >
                               解锁
+                            </button>
+                          )}
+                          {props.ai?.enabled && (
+                            <button
+                              type="button"
+                              onClick={() => void run(() => props.onAiDecide([r.model]))}
+                              disabled={locked || props.ai.job === "running"}
+                              className="rounded-sm border border-border px-1.5 py-px text-[10px] text-muted-foreground hover:border-primary/60 hover:text-primary disabled:opacity-50"
+                              title="让大模型现在就给这个模型重新出价（不等定时刷新），下一拍价格跟上"
+                            >
+                              立即决策
                             </button>
                           )}
                           <button

@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from . import control, estimate, pause as pause_mod, rowview, safety, sensing
 from . import ai as ai_mod
+from . import learning as learning_mod
 from . import market as market_mod
 from .api import is_not_served
 from .control import HOLD, SET, Decision, Reason
@@ -82,6 +83,7 @@ class ModelResult:
     min_pct_off_source: str = "global"
     ai_pct_off: Optional[float] = None
     ai_note: str = ""
+    learned: str = ""        # 自我学习：这个模型在各个价位上的实测成交
     sales_rate: Optional[float] = None
     target_pct_off: Optional[float] = None
     target_price: Optional[float] = None
@@ -302,6 +304,7 @@ class Pricing:
         if not on:
             return
         self._ai.restore(Store(self.state).ai_panel())
+        self._ai.observe(self._ai_cards)
         if not self._ai_cards:
             return
         self._ai.refresh(self._ai_cards, ctx.now, wait=ctx.ai_wait)
@@ -310,8 +313,13 @@ class Pricing:
             self._ai_saved_at = float(st["at"])
             Store(self.state).put_ai_panel(self._ai.panel())
 
-    def _ai_card(self, facts, p: dict) -> dict:
-        """喂给大模型的一行（只放它真正需要的数）：折扣口径，越大越便宜。"""
+    def _ai_card(self, facts, p: dict, mine_age: Optional[float] = None,
+                 now: Optional[float] = None, hist: str = "") -> dict:
+        """喂给大模型的一行：市场全貌 + 我自己的位置 + 成交。
+
+        大模型只有看到"对手簿长什么样、我在第几层、我卖了多少、挂了多久"，
+        才分得清是"市场本来就没人买"还是"我太贵 / 我被压住了"。
+        """
         off = float(facts.official or 0.0)
 
         def pc(price):
@@ -319,14 +327,32 @@ class Pricing:
                 return None
             return round(100.0 * (1.0 - float(price) / off), 1)
 
+        tiers = []
+        for price, count in (facts.clean_book or ()):
+            pct = pc(price)
+            if pct is None or not count:
+                continue
+            tiers.append((pct, int(count)))
+        cheapest = sorted(tiers, key=lambda t: -t[0])[:5]      # 最便宜的 5 档
+        my_pct = facts.my_pct
+        below = sum(c for pct, c in tiers
+                    if my_pct is not None and pct > float(my_pct) + 1e-9)
+        at_mine = sum(c for pct, c in tiers
+                      if my_pct is not None and abs(pct - float(my_pct)) <= 1e-9)
         lo, _ = effective_min_pct(self.cfg, facts.model)
         hi, _ = effective_max_pct(self.cfg, facts.model)
-        return {"model": facts.model, "my": facts.my_pct,
+        return {"model": facts.model, "my": my_pct,
+                "myAge": int(mine_age) if mine_age else None,
+                "myUnits": at_mine,                       # 和我同一档的对手家数
                 "ref": pc(facts.ref_price), "refUnits": int(facts.ref_units or 0),
                 "floor": pc(facts.floor), "floorUnits": int(facts.floor_units or 0),
-                "sellers": int(facts.sellers or 0), "lo": lo, "hi": hi,
-                "strategy": control.STRATEGY_LABEL.get(control.strategy_of(p), ""),
-                "sales": int(facts.my_sales or 0), "lastSaleAgo": facts.last_sale_ago}
+                "below": below,                           # 比我便宜的对手家数
+                "sellers": int(facts.sellers or 0),
+                "book": " > ".join(f"{pct:.1f}×{c}" for pct, c in cheapest),
+                "sales": int(facts.my_sales or 0), "lastSaleAgo": facts.last_sale_ago,
+                "hist": hist,                             # 我自己在这个价位的实测成交
+                "lo": lo, "hi": hi,
+                "strategy": control.STRATEGY_LABEL.get(control.strategy_of(p), "")}
 
     # -- 单个模型 ----------------------------------------------------------
     def evaluate(self, row: dict, ctx: Context) -> Optional[ModelResult]:
@@ -371,6 +397,18 @@ class Pricing:
 
         ctx.tick.examined += 1
 
+        hist = ""
+        if ctx.live and facts.my_pct is not None:
+            # 自我学习：把"我在这个价上挂了多久、期间出了几单"记一笔（只记事实，不产生价格）
+            try:
+                counts = (sales or {}).get("count_by_model") or {}
+                panel = ctx.store.learning()
+                learning_mod.observe(panel, model_key, facts.my_pct, now,
+                                     sold_total=counts.get(model_key))
+                hist = learning_mod.describe(panel.get(model_key) or {}, now)
+            except Exception:                # noqa: BLE001
+                pass
+
         est = self._estimate(ctx, facts, model_key)
         ai_t = self._ai.target(model_key, now) if ai_mod.configured(self.cfg)[0] else None
         d = control.decide(facts, est, p,
@@ -379,7 +417,7 @@ class Pricing:
         if d.ai_pct_off is not None and d.ai_note:
             d.reason_text = f"{d.reason_text}（AI：{d.ai_note}）"
         if not facts.not_priced and ai_mod.configured(self.cfg)[0]:
-            self._ai_cards[model_key] = self._ai_card(facts, p)
+            self._ai_cards[model_key] = self._ai_card(facts, p, mine_age, now, hist)
 
         blocked = ""
         if not ctx.live:
@@ -409,6 +447,7 @@ class Pricing:
         result.min_pct_off, result.min_pct_off_source = effective_min_pct(self.cfg, model_key)
         result.ai_pct_off = d.ai_pct_off
         result.ai_note = d.ai_note
+        result.learned = hist
 
         self._log(ctx, d, result, facts, est, blocked)
         if blocked:

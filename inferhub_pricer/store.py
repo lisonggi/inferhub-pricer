@@ -34,6 +34,8 @@ LEDGER_KEYS = ("sales", "sales_count", "sales_recent", "sales_watermark",
 INCOME_STATE_KEY = "income"
 # AI 决策：大模型上一次给出的目标折扣（重启后还能接着用，不用等两分钟）
 AI_STATE_KEY = "ai"
+# 自我学习：每个价位上我的实测成交（曝光小时数 / 成交笔数），见 learning.py
+LEARNING_STATE_KEY = "learning"
 
 
 def _f(value) -> Optional[float]:
@@ -384,6 +386,14 @@ class Store:
     def put_ai_panel(self, panel: dict) -> None:
         self.state[AI_STATE_KEY] = dict(panel or {})
 
+    # -- 自我学习（每个价位的实测成交，见 learning.py）-----------------------
+    def learning(self) -> dict:
+        """**可写**的那一份：学习是每拍增量累加，不走"复制-写回"。"""
+        panel = self.state.get(LEARNING_STATE_KEY)
+        if not isinstance(panel, dict):
+            panel = self.state[LEARNING_STATE_KEY] = {}
+        return panel
+
     def drop_manual_for(self, prefixes) -> int:
         """只解锁这些平台（model key 的 `prefix/`）下的手动价，别的平台不动。
 
@@ -458,4 +468,11 @@ class Store:
                 if name in supply:
                     supply.pop(name, None)
                     removed += 1
+        # 自我学习：很久没见过的模型整条丢掉（state 不会越滚越大）
+        learn = self.state.get(LEARNING_STATE_KEY)
+        if isinstance(learn, dict) and learn:
+            from . import learning as learning_mod
+            dropped = learning_mod.prune(learn, now)
+            if dropped:
+                removed += dropped
         return removed

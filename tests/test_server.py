@@ -167,6 +167,51 @@ class TestBasic(ServerTestBase):
         self.assertIn("Key", out["error"])
         self.put("/api/config", {"ai_enabled": False})
 
+    def test_ai_decide_reports_when_ai_is_off(self):
+        self.put("/api/config", {"ai_enabled": False})
+        out = self.post("/api/ai/decide", {}, expect=400)
+        self.assertIn("没开", out["error"])
+
+    def test_ai_decide_asks_the_model_right_now(self):
+        """「立即决策」= 现在问，不等定时刷新；只问点到的那个模型。"""
+        import time as _t
+        row = {"model": "cc/opus", "slug": "cc", "myPctOff": 60.0, "refPctOff": 60.0,
+               "refUnits": 40, "floorPctOff": 60.0, "floorUnits": 40, "sellers": 44,
+               "minPctOff": 50.0, "maxPctOff": 99.0, "strategyLabel": "稳价",
+               "farmSales": 1, "lastSaleAgo": 30}
+        old_last = self.console.last
+        old_send = self.console.planner._send
+        calls = []
+
+        def send(cfg, messages):
+            hit = [ln.split(" | ")[0] for ln in messages[1]["content"].splitlines()
+                   if " | " in ln and ln.split(" | ")[0] == "cc/opus"]
+            calls.append(hit)
+            return json.dumps({"decisions": [{"model": "cc/opus", "pctOff": 80.0}]})
+
+        self.console.last = {"ts": _t.time(), "rows": [row]}
+        self.console.planner._send = send
+        try:
+            self.put("/api/config", {"ai_enabled": True, "ai_api_key": "sk-test",
+                                     "ai_model": "m", "ai_base_url": "https://x/v1"})
+            out = self.post("/api/ai/decide", {"models": ["cc/opus"]})
+            self.assertTrue(out["started"])
+            deadline = _t.time() + 10
+            while _t.time() < deadline and self.console.ai_job.get("state") == "running":
+                _t.sleep(0.05)
+            self.assertEqual(self.console.ai_job["state"], "done",
+                             self.console.ai_job.get("error"))
+            self.assertEqual(len(calls), 1)                 # 一批就够，没白问
+            self.assertEqual(calls[0], ["cc/opus"])         # 只问了点到的那个
+            self.assertIsNotNone(self.console.planner.target("cc/opus"))
+        finally:
+            self.console.planner._send = old_send
+            self.console.planner._targets = {}
+            self.console.planner._fps = {}
+            self.console.last = old_last
+            self.put("/api/config", {"ai_enabled": False, "ai_api_key": "",
+                                     "ai_model": "", "ai_base_url": ""})
+
     def test_config_masks_key(self):
         self.put("/api/config", {"api_key": "sk-airo-abcdefghijklmnop"})
         cfg = self.get("/api/config")

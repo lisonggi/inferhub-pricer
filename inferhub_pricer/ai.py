@@ -29,7 +29,8 @@ DEFAULT_MODEL = "deepseek-chat"
 DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
 
 REFRESH_SECONDS = 120        # 同一份行情最多这么久问一次大模型
-TTL_SECONDS = 300            # 一条 AI 目标最多用这么久（之后回落到系统档位）
+TTL_SECONDS = 900            # 一条 AI 目标最多采信这么久（之后由档位接管）
+DEGRADE_SECONDS = 600        # 这么久没有新目标 = 认定 AI 失效（状态里标红；价格仍用最后的目标到 TTL）
 BACKOFF_SECONDS = 180        # 问失败之后这么久不再问（避免每拍都打一个挂掉的接口）
 TIMEOUT_SECONDS = 40         # 单次请求超时（思考型模型很慢）
 BATCH_SIZE = 10              # 一次问几个模型：太多会被输出长度截断（思考型模型的思考也算长度）
@@ -77,17 +78,30 @@ SYSTEM_PROMPT = """你是一个自动比价系统的定价决策者。
 平台只有一个价格旋钮：折扣 pctOff（0~100，**越大越便宜**，最小一格 0.1）。
 挂单价 = 官方价 × (1 − pctOff/100)。你的任务：按用户给的目标，给每个模型一个目标折扣。
 
-必须遵守：
-1. 只填数字，不要解释过程；why 用不超过 10 个字说明理由。
-2. 价格必须落在该模型的区间 [lo, hi] 内，否则会被系统夹回来。
-3. 别为了抢单把自己压成全市场最低：市场最低价已经是我的价时，再让价会引发跟价战，
-   系统会直接拒绝（不领跌）。想让价，必须有人已经比我更便宜。
-4. 卖得慢但对手少（或我占多数档位）时可以抬价保利润；成交多而对手多时可以小幅让价。
-5. 不要剧烈跳动：目标价通常和现在的价差在 0~3 个百分点内，除非数据明显变了。
+数据怎么读（每行一个模型）：
+- 我的：我现在的折扣；括号里是我在这个价上已经挂了多久。
+  比我便宜：折扣比我大的对手**家数**。> 0 = 我被压住了（别人在我下面卖）。
+  簿：真实的对手价位，格式 "折扣×家数"，**便宜的在前**，系统已把我自己扣掉。
+  30 分钟成交：我这个模型最近 30 分钟的成交笔数与上一笔距现在多久。
+  "我的实测"：我在**每个价位**上挂了多久、出了几单（"折扣:单数/h"），系统按 24 小时
+  半衰期衰减。这是判断"这个价到底卖不卖得动"最硬的证据 —— 没有数据时是 —。
+  ⚠ "主力" 那一列是系统用启发式估的（会跳过"我占多数的档"），**可能不准**；
+  到底哪一档算主力、自己该贴哪一格，以「簿」这一列的真实价位为准，你自己判断。
+
+判断方向（先看有没有"需求"，再决定要不要动价）：
+1. 我有成交 → 这个价能卖得动，优先保利润（可以往上抬到下一个真实档位，别主动降价）。
+   尤其看「我的实测」：某个价位挂了几小时、单量明显更好，就往那一档靠。
+2. 我没成交，但"比我便宜"的人很多、而且他们那个价位一直有单 → 我是被压住了 / 太贵了，
+   可以往下一个真实档位靠（但别自己当成全场最低：压过全场会引发跟价战，
+   系统会拒绝，这就是「不领跌」）。
+3. 我没成交、"比我便宜"也是 0、簿里各档都没什么动静、实测各价位都是 0 单 → 
+   大概率是**市场本来就没人买**，别降价（降价只丢利润，不会带来单）。
+4. 别剧烈跳动：目标价通常和现在的价差在 0~3 个百分点内，除非数据明显变了。
+5. 价格必须落在该模型的区间 [lo, hi] 内，否则会被系统夹回来。
 
 回答格式：**最终只输出一个 JSON 对象，不要 markdown 代码块，不要任何前后说明**
 （如果你需要在思考里推理，推理完再输出这唯一一个 JSON）：
-{"decisions":[{"model":"<模型>","pctOff":<数字>,"why":"<理由>"}]}
+{"decisions":[{"model":"<模型>","pctOff":<数字>,"why":"<不超过 10 个字的理由>"}]}
 上面数据里的每一个模型都要给一条。"""
 
 
@@ -100,12 +114,16 @@ def _row_line(c: dict) -> str:
     tail = f"{sales}笔" if sales is not None else "—"
     if last is not None:
         tail += f"/{int(last)}秒前"
-    return (f"{c.get('model')} | 我的 {pct(c.get('my'))} | "
-            f"主力 {pct(c.get('ref'))}({c.get('refUnits') or 0}) | "
-            f"最低 {pct(c.get('floor'))}({c.get('floorUnits') or 0}) | "
+    age = c.get("myAge")
+    mine = pct(c.get("my")) + (f"({int(age)}秒)" if age else "")
+    return (f"{c.get('model')} | 我的 {mine} | "
+            f"比我便宜 {c.get('below') if c.get('below') is not None else '—'} 家 | "
             f"对手 {c.get('sellers') if c.get('sellers') is not None else '—'} 家 | "
-            f"区间 {pct(c.get('lo'))}~{pct(c.get('hi'))} | "
-            f"卖法 {c.get('strategy') or '—'} | 近30分钟成交 {tail}")
+            f"簿 {c.get('book') or '—'} | "
+            f"主力(系统估) {pct(c.get('ref'))}({c.get('refUnits') or 0}) | "
+            f"30分钟成交 {tail} | "
+            f"我的实测 {c.get('hist') or '—'} | "
+            f"区间 {pct(c.get('lo'))}~{pct(c.get('hi'))} | 卖法 {c.get('strategy') or '—'}")
 
 
 def build_messages(cfg: dict, cards: Dict[str, dict]) -> List[dict]:
@@ -127,8 +145,15 @@ def build_messages(cfg: dict, cards: Dict[str, dict]) -> List[dict]:
 # 解析
 # ---------------------------------------------------------------------------
 def _fp(card: dict) -> str:
-    """行情指纹：这一行喂给模型的数有没有变。没变就不用重问。"""
-    return json.dumps(card, sort_keys=True, ensure_ascii=False)
+    """行情指纹：**只看市场**有没有变（不含我自己的价）。
+
+    为什么不看自己的价：AI 一拍把 82.4 定下来之后，"我的价"就变了；
+    如果指纹跟着变，就会立刻再问一次 —— AI 追着自己的影子改价，
+    系统又拿档位锚点对一遍，看起来就是"定了又被拉回来"。市场没动就不要再问。
+    """
+    parts = {k: v for k, v in (card or {}).items()
+             if k not in ("my", "lastSaleAgo")}
+    return json.dumps(parts, sort_keys=True, ensure_ascii=False)
 
 
 def _objects(text: str) -> List[str]:
@@ -365,8 +390,23 @@ class Planner:
         self._busy = False
         self._restored = False
         self._fps: Dict[str, str] = {}      # 每个模型上次问过的行情指纹
+        self._known: Dict[str, dict] = {}   # 最近一次看到的行情（「立即决策」直接复用）
 
     # -- 读 ----------------------------------------------------------------
+    def observe(self, cards: Dict[str, dict]) -> None:
+        """记住这一刻的行情。`/.api/ai/decide` 直接拿它去问，不用把感知再算一遍。"""
+        if not cards:
+            return
+        with self._lock:
+            self._known.update(cards)
+
+    def known(self, models=None) -> Dict[str, dict]:
+        with self._lock:
+            if not models:
+                return dict(self._known)
+            keep = set(models)
+            return {m: c for m, c in self._known.items() if m in keep}
+
     def targets(self, now: Optional[float] = None) -> Dict[str, Target]:
         now = time.time() if now is None else now
         with self._lock:
@@ -380,10 +420,15 @@ class Planner:
                 return None
             return t
 
-    def status(self) -> dict:
+    def status(self, now: Optional[float] = None) -> dict:
+        now = time.time() if now is None else now
         with self._lock:
+            age = (now - self._at) if self._at else None
             return {"at": self._at or None, "error": self._err,
-                    "count": len(self._targets), "busy": self._busy}
+                    "count": len(self._targets), "busy": self._busy,
+                    "age": round(age, 1) if age is not None else None,
+                    # 这么久没拿到新目标 = AI 失效（价格仍用最后的目标，直到 TTL 到期）
+                    "degraded": bool(self._at and age is not None and age > DEGRADE_SECONDS)}
 
     def due(self, now: float) -> bool:
         gap = BACKOFF_SECONDS if self._err else REFRESH_SECONDS
@@ -422,8 +467,13 @@ class Planner:
                     "items": {m: {"pct": t.pct_off, "why": t.why, "at": t.at}
                               for m, t in self._targets.items()}}
 
-    def refresh(self, cards: Dict[str, dict], now: float, wait: bool = False) -> bool:
-        """到期就问一次。`wait=False` 时在后台线程里问，绝不卡住定价那一拍。"""
+    def refresh(self, cards: Dict[str, dict], now: float, wait: bool = False,
+                force: bool = False, budget: Optional[float] = None) -> bool:
+        """到期就问一次。`wait=False` 时在后台线程里问，绝不卡住定价那一拍。
+
+        `force=True` = 用户点了「立即决策」：**不管**刷新间隔和行情指纹，现在就问。
+        `budget` = 同步等多久（秒）；不给就用默认（整轮 60s / 后台 180s）。
+        """
         ok, why = configured(self.cfg)
         if not ok:
             with self._lock:
@@ -431,28 +481,29 @@ class Planner:
             return False
         if not cards:
             return False
-        if not self.due(now):
+        if not force and not self.due(now):
             return False
         if wait:
-            return self._ask(cards, now, WAIT_BUDGET_SECONDS)
+            return self._ask(cards, now, budget or WAIT_BUDGET_SECONDS, force)
         with self._lock:
             if self._busy:
                 return False
             self._busy = True
-        threading.Thread(target=self._ask_bg, args=(dict(cards), now),
+        threading.Thread(target=self._ask_bg, args=(dict(cards), now, force),
                          name="pricing-ai", daemon=True).start()
         return True
 
-    def _ask_bg(self, cards, now) -> None:
+    def _ask_bg(self, cards, now, force=False) -> None:
         try:
-            self._ask(cards, now, BG_BUDGET_SECONDS)
+            self._ask(cards, now, BG_BUDGET_SECONDS, force)
         except Exception as e:               # noqa: BLE001
             self.log.warn(f"AI 决策失败（用系统档位继续）: {e}")
         finally:
             with self._lock:
                 self._busy = False
 
-    def _ask(self, cards: Dict[str, dict], now: float, budget: float) -> bool:
+    def _ask(self, cards: Dict[str, dict], now: float, budget: float,
+             force: bool = False) -> bool:
         with self._lock:
             self._busy = True
             self._tried = now
@@ -464,7 +515,7 @@ class Planner:
             todo = []
             for model, c in cards.items():
                 fp = _fp(c)
-                if self._fps.get(model) != fp:
+                if force or self._fps.get(model) != fp:
                     todo.append((model, c))
                 elif model in self._targets:
                     with self._lock:

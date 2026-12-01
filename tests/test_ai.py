@@ -173,8 +173,8 @@ class TestPlanner(unittest.TestCase):
         p.refresh({"cc/m1": card()}, now, wait=True)
         p.refresh({"cc/m1": card()}, now + 5, wait=True)          # 太近，不问
         self.assertEqual(len(calls), 1)
-        # 行情变了才会重问（没变就直接给上次的答案续期，不花钱）
-        p.refresh({"cc/m1": card(my=82.0)}, now + ai.REFRESH_SECONDS + 1, wait=True)
+        # 市场变了才会重问（"我的价"变了不算：那是 AI 自己刚改的）
+        p.refresh({"cc/m1": card(ref=83.0)}, now + ai.REFRESH_SECONDS + 1, wait=True)
         self.assertEqual(len(calls), 2)
 
     def test_unchanged_market_costs_nothing(self):
@@ -206,7 +206,7 @@ class TestPlanner(unittest.TestCase):
         now = 1000.0
         p.refresh(cards, now, wait=True)
         state["fail"] = True
-        cards["cc/m1"] = card(my=82.0)          # 行情变了 -> 会重问 -> 这次失败
+        cards["cc/m1"] = card(ref=83.0)          # 市场变了 -> 会重问 -> 这次失败
         self.assertFalse(p.refresh(cards, now + 200, wait=True))
         # 老目标还在（没到期就能继续用），错误被记下来
         self.assertIsNotNone(p.target("cc/m1", now + 200))
@@ -255,11 +255,27 @@ class TestPlanner(unittest.TestCase):
         p = ai.Planner(dict(CFG), send=send)
         p.refresh(cards, 1000.0, wait=True)
         state["full"] = False
-        # m1 的行情变了 -> 会重问（但它这次只答 m1）；m2 没变 -> 直接续期
-        cards["cc/m1"] = card(my=82.0)
+        # m1 的市场变了 -> 会重问（但它这次只答 m1）；m2 没变 -> 直接续期
+        cards["cc/m1"] = card(ref=83.0)
         p.refresh(cards, 1000.0 + ai.REFRESH_SECONDS + 1, wait=True)
         self.assertEqual(p.target("cc/m1", 1200.0).pct_off, 85.0)
         self.assertEqual(p.target("cc/m2", 1200.0).pct_off, 86.0)
+
+    def test_force_bypasses_interval_and_fingerprint(self):
+        """「立即决策」：行情没变、刚问过，也要现在再问一次。"""
+        calls = []
+
+        def send(cfg, messages):
+            calls.append(1)
+            return '{"cc/m1": 84.5}'
+
+        p = ai.Planner(dict(CFG), send=send)
+        now = 1000.0
+        p.refresh({"cc/m1": card()}, now, wait=True)
+        p.refresh({"cc/m1": card()}, now + 1, wait=True)          # 太近 + 没变 -> 不问
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(p.refresh({"cc/m1": card()}, now + 2, wait=True, force=True))
+        self.assertEqual(len(calls), 2)                            # 强制就再问
 
     def test_panel_roundtrips_through_json(self):
         p = ai.Planner(dict(CFG), send=lambda c, m: '{"cc/m1": 84.5}')
@@ -310,6 +326,51 @@ class TestThinking(unittest.TestCase):
         self.assertIn("cc/m1", out)
         self.assertEqual(len(bodies), 2)
         self.assertNotIn("thinking", bodies[1])
+
+
+class TestNoFighting(unittest.TestCase):
+    """两条价格来源不能对着拉：AI 的目标说了算，直到它真的失效。"""
+
+    def planner(self, calls=None):
+        def send(cfg, messages):
+            if calls is not None:
+                calls.append(messages)
+            return '{"cc/m1": 84.5}'
+        return ai.Planner(dict(CFG), send=send)
+
+    def test_my_own_price_does_not_trigger_a_new_ask(self):
+        """AI 把价定到 84.5 之后，"我的价"变了 —— 市场没变就不该再问一次。"""
+        calls = []
+        p = self.planner(calls)
+        now = 1000.0
+        p.refresh({"cc/m1": card(my=81.4)}, now, wait=True)
+        p.refresh({"cc/m1": card(my=84.5)}, now + ai.REFRESH_SECONDS + 1, wait=True)
+        self.assertEqual(len(calls), 1)
+
+    def test_market_change_still_triggers_a_new_ask(self):
+        calls = []
+        p = self.planner(calls)
+        now = 1000.0
+        p.refresh({"cc/m1": card()}, now, wait=True)
+        p.refresh({"cc/m1": card(ref=83.0, ref_units=120)},
+                  now + ai.REFRESH_SECONDS + 1, wait=True)
+        self.assertEqual(len(calls), 2)
+
+    def test_target_outlives_a_couple_of_failed_rounds(self):
+        """问失败一两次不该让价格立刻跳回档位（那正是"定了又被拉回来"）。"""
+        p = self.planner()
+        now = 1000.0
+        p.refresh({"cc/m1": card()}, now, wait=True)
+        self.assertIsNotNone(p.target("cc/m1", now + 5 * ai.REFRESH_SECONDS))
+
+    def test_degraded_flag_says_the_ai_is_unreachable(self):
+        p = self.planner()
+        now = 1000.0
+        p.refresh({"cc/m1": card()}, now, wait=True)
+        self.assertFalse(p.status(now + ai.DEGRADE_SECONDS - 1)["degraded"])
+        self.assertTrue(p.status(now + ai.DEGRADE_SECONDS + 1)["degraded"])
+        # 但目标本身还在（价格不会立刻回到档位）
+        self.assertIsNotNone(p.target("cc/m1", now + ai.DEGRADE_SECONDS + 1))
 
 
 class TestControlUsesAI(unittest.TestCase):

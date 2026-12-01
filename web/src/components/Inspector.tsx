@@ -287,6 +287,13 @@ export function Inspector(props: Props) {
             title="大模型这一次给这个模型的目标折扣（它只换锚点，折扣范围 / 不领跌 / 熔断 照旧）"
           />
         )}
+        {row.learned ? (
+          <Field
+            label="实测成交"
+            value={row.learned}
+            title="自我学习：这个模型**在每个价位**上挂了多久、出了几单（按 24 小时半衰期衰减）。只看我自己真实的成交，不预测"
+          />
+        ) : null}
         <Field label="最低合法档" value={`${row.floorUnits ?? "—"} 家`} />        <Field label="对手总数" value={`${row.sellers ?? "—"} 家`}
                title="对手簿里的卖家总数（已扣掉我自己、已剔掉恶意竞价）" />
         <Field label="主力档家数" value={`${row.refUnits ?? 0} 家`} />

@@ -91,7 +91,10 @@ Windows 用户可以直接下 [Releases](https://github.com/lisonggi/inferhub-pr
 **也可以让大模型来定锚点**（`ai_enabled`）：它按你写的一句话目标（如
 「尽可能最大化收益的同时保证销量」）给每个模型一个目标折扣 —— 只替换第 6 道门里的
 "锚点"，前 5 道门和所有护栏照旧。它超时 / 报错 / 给不出合法数时**自动回落档位**，
-不会停卖。
+不会停卖。它看到的是一整列真实价位（谁在我下面、几家）、我挂了多久、我卖了多少，
+以及**自己在每个价位上的实测成交**（`learning.py`：挂了几小时、出了几单，24 小时半衰期）；
+"哪一档算主力"由它判断，系统那套只是没开 AI 时的启发式。
+决策台上可以按行「立即决策」或「全部立即决策」，不等定时刷新。
 
 ---
 
@@ -259,7 +262,7 @@ python scripts/check.py          # 语法检查 + 全部单元测试 + 决策自
 python scripts/check.py --web    # 再加上前端构建
 ```
 
-- 649 条测试全部**离线**：`tests/fake_platform.py` 提供 `FakeHub`（静态 / 可注入失败）
+- 666 条测试全部**离线**：`tests/fake_platform.py` 提供 `FakeHub`（静态 / 可注入失败）
   与 `SimPlatform`（会响应改价，用于闭环收敛仿真）。
 - 契约类测试：`test_rowview.py`（字段表 ↔ `types.ts` ↔ golden）、`test_terms.py`
   （一个词一个意思）、`test_reason_kind.py`（原因码必须分类）、`test_secrets.py`

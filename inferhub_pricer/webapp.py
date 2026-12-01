@@ -57,6 +57,7 @@ PROJECT_ROOT = PACKAGE_DIR.parent          # 从源码运行时 = 仓库根目�
 # 配置 / 状态 / 日志放哪：默认当前工作目录，可用环境变量覆盖（Docker / 服务端部署）
 PAUSE_PROBE = 20              # 停售期间多久探一次市场（秒）：1~5 分钟的停售要靠它及时恢复
 ACCOUNTS_TTL = 30.0           # 账号池（/publisher/providers，两页 14KB gzip）多久重读一次
+JOB_AI_BUDGET_SECONDS = 300   # 「立即决策」最多等大模型这么久（全部 51 个模型要分批问）
 
 DATA_DIR = Path(os.environ.get("INFERHUB_DATA_DIR") or Path.cwd())
 
@@ -384,6 +385,7 @@ class Console:
         self.session = None                  # 实时定价（realtime_repricing 打开时才有）
         # AI 决策的记忆：整个控制台共用一份（实时一拍与手动跑一轮看到同一批目标价）
         self.planner = ai_mod.Planner(self.cfg, self.log)
+        self.ai_job: dict = {"state": "idle"}
         threading.Thread(target=self._auto_loop, name="auto-pricer", daemon=True).start()
         threading.Thread(target=self._pause_loop, name="pause-watcher", daemon=True).start()
         threading.Thread(target=self._desk_loop, name="desk-tick", daemon=True).start()
@@ -1742,13 +1744,87 @@ class Console:
         now = time.time()
         fresh = sum(1 for _m, r in items.items()
                     if now - float((r or {}).get("at") or 0.0) <= ai_mod.TTL_SECONDS)
+        job = self.ai_job or {}
         return {"enabled": on, "reason": why,
                 "model": str(cfg.get("ai_model") or ""),
                 "prompt": ai_mod.objective(cfg),
                 "thinking": str(cfg.get("ai_thinking") or "default"),
                 "at": st["at"] or panel.get("at") or None,
+                "age": st["age"],
+                "degraded": bool(st["degraded"]),
                 "error": st["error"] or str(panel.get("err") or ""),
-                "count": st["count"] or fresh, "busy": st["busy"]}
+                "count": st["count"] or fresh, "busy": st["busy"],
+                "job": job.get("state") or "idle",
+                "jobTotal": job.get("total") or 0,
+                "jobError": job.get("error") or ""}
+
+    @staticmethod
+    def _ai_card(row: dict) -> dict:
+        """快照里的一行 -> 喂给大模型的一行（退化版：没有对手簿时用）。"""
+        return {"model": row.get("model"), "my": row.get("myPctOff"),
+                "ref": row.get("refPctOff"), "refUnits": row.get("refUnits") or 0,
+                "floor": row.get("floorPctOff"), "floorUnits": row.get("floorUnits") or 0,
+                "sellers": row.get("sellers") or 0,
+                "lo": row.get("minPctOff"), "hi": row.get("maxPctOff"),
+                "strategy": row.get("strategyLabel") or "",
+                "sales": row.get("farmSales"), "lastSaleAgo": row.get("lastSaleAgo")}
+
+    def ai_decide(self, models=None) -> dict:
+        """「立即决策」：让大模型现在就对这几行重新出价，然后立刻跑一拍把价跟上。
+
+        和定时刷新的区别只有两点：**不管**「2 分钟一次」的间隔，也不看
+        「行情没变就跳过」的指纹 —— 用户点了就是要现在。护栏照旧（AI 只换锚点）。
+        """
+        on, why = ai_mod.configured(self.cfg)
+        if not on:
+            raise RuntimeError(why)
+        if (self.ai_job or {}).get("state") == "running":
+            raise RuntimeError("上一次「立即决策」还没做完")
+        rows = [r for r in ((self.last or {}).get("rows") or [])
+                if r.get("model") and r.get("myPctOff") is not None]
+        want = [str(m).strip() for m in (models or []) if str(m).strip()]
+        if want:
+            keep = set(want)
+            rows = [r for r in rows if r.get("model") in keep]
+        if not rows:
+            raise RuntimeError("没有可决策的模型：先点一次「刷新」把行情读回来")
+        # 优先用引擎算好的完整卡片（含对手簿 / 我挂多久 / 成交），
+        # 只有引擎那边还没见过这一行时才退回快照拼一张。
+        known = {m: c for m, c in self.planner.known(want).items()
+                 if c.get("my") is not None}
+        cards = {r["model"]: known.get(r["model"]) or self._ai_card(r) for r in rows}
+
+        token = time.time()
+        self.ai_job = {"state": "running", "total": len(cards), "startedAt": token,
+                       "finishedAt": None, "error": None, "token": token}
+        self.bump()
+
+        def worker():
+            try:
+                ok = self.planner.refresh(cards, time.time(), wait=True, force=True,
+                                          budget=JOB_AI_BUDGET_SECONDS)
+                if not ok:
+                    raise RuntimeError(self.planner.status().get("error") or "大模型没有给出决策")
+                targets = {m: t.pct_off for m, t in self.planner.targets().items()
+                           if m in cards}
+                self.log.info(f"立即决策：AI 给了 {len(targets)} 个模型的目标价"
+                              f"（{'、'.join(list(targets)[:5])}"
+                              f"{'…' if len(targets) > 5 else ''}）")
+                # 实时模式下一拍（≤3 秒）就会用上新的目标；整轮模式要手动踢一轮。
+                if not self._realtime():
+                    self.start_run(live_requested=True)
+                if self.ai_job.get("token") == token:
+                    self.ai_job.update(state="done", finishedAt=time.time())
+            except Exception as e:            # noqa: BLE001
+                self.log.warn(f"立即决策失败（价格照旧）：{e}")
+                if self.ai_job.get("token") == token:
+                    self.ai_job.update(state="error", finishedAt=time.time(),
+                                       error=str(e)[:200])
+            finally:
+                self.bump()
+
+        threading.Thread(target=worker, name="ai-decide", daemon=True).start()
+        return {"started": True, "job": dict(self.ai_job), "models": list(cards)}
 
     def status(self) -> dict:
         last = self.last or {}
@@ -2005,6 +2081,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(CONSOLE.manual_unlock(body.get("models") or []))
             if path == "/api/ai/test":
                 return self._json(ai_mod.test_connection(CONSOLE.cfg))
+            if path == "/api/ai/decide":
+                return self._json(CONSOLE.ai_decide(body.get("models") or []))
             if path == "/api/sell":
                 return self._json(CONSOLE.start_sell(
                     body.get("models") or [],

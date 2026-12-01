@@ -59,6 +59,14 @@ export interface Status {
     error: string
     count: number
     busy: boolean
+    /** 「立即决策」的任务状态：idle / running / done / error */
+    job?: string
+    jobTotal?: number
+    jobError?: string
+    /** 多久没拿到新目标（秒） */
+    age?: number | null
+    /** AI 失效：太久没有新目标（价格仍在用最后一次目标，直到过期） */
+    degraded?: boolean
   }
   /**
    * 我能挂单的平台（平台切换器用它）：slug / 前缀 / 模型数 / 当前卖法。
@@ -211,6 +219,8 @@ export interface Row {
   aiPctOff: number | null
   /** 大模型给的一句话理由 */
   aiNote: string
+  /** 自我学习：这个模型在各个价位上的实测成交（如 "81.0:2单/1.3h 82.0:0单/0.6h"） */
+  learned: string
   /** 我这个模型的成交速率（笔/分钟） */
   salesRate: number | null
   action: "set" | "hold" | "skip"
