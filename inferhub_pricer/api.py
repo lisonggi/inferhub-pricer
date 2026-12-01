@@ -174,8 +174,13 @@ class Hub:
         return self.request("GET", f"/publisher/providers?page={page}&pageSize={page_size}") or {}
 
     # -- 账号管理：增 / 删 / 查 / 改 ----------------------------------------
-    def providers_all(self, max_pages: int = 6) -> list:
-        """把账号列表翻完（我的账号数一般 100~300 个）。"""
+    def providers_all(self, max_pages: int = 40) -> list:
+        """把账号列表翻完（循环按平台给的 total 停，页数上限只是保险）。
+
+        上限别设太小：账号数是会长到几百上千的（2026-12-02 已有 574 个），
+        设成 6 页（600 个）就会在那之后**悄悄截断** —— 界面上的账号池统计开始
+        只算前 600 个，而且看不出来。
+        """
         out, page = [], 1
         while page <= max_pages:
             data = self.providers(page=page, page_size=100)
@@ -185,6 +190,27 @@ class Hub:
             if not rows or len(out) >= total:
                 break
             page += 1
+        return out
+
+    def usage_windows(self, ids, chunk: int = 100) -> dict:
+        """每个账号的**全部**额度窗口：`{providerId: [{windowKind, usedTokens, limitTokens,
+        resetAt, ...}, ...]}`。
+
+        为什么必须用它而不是账号行：`/publisher/providers` 的每一行只带一个窗口
+        （`observedWindow`）。一个 CodeBuddy 账号实测有 19 个窗口（bonus1..bonus19 +
+        monthly），只算一个 = 剩余积分少算一大半（2026-12-02：47 万 vs 实际 155 万）。
+
+        上面这个接口 `ids` 最多 100 个，所以按 100 一批并发不了（也不同一 URL），
+        但每批只 1 次请求：574 个账号 = 6 次。
+        """
+        wanted = [str(i) for i in (ids or ()) if i]
+        out: Dict[str, Any] = {}
+        for i in range(0, len(wanted), max(1, int(chunk))):
+            part = wanted[i:i + max(1, int(chunk))]
+            data = self.request(
+                "GET", "/publisher/providers/usage-windows?ids=" + ",".join(part)) or {}
+            if isinstance(data, dict):
+                out.update(data)
         return out
 
     def add_providers(self, slug: str, keys: str, label_prefix: str = "") -> dict:

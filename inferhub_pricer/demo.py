@@ -256,6 +256,14 @@ class DemoHub:
         self.calls += 1
         return [dict(self._accounts[i]) for i in range(len(self._accounts))]
 
+    def usage_windows(self, ids, chunk: int = 100) -> dict:
+        """DEMO 每个账号一个窗口（没有读数 = 界面显示「—」，不能当 0）。"""
+        self.calls += 1
+        wanted = {str(i) for i in (ids or ())}
+        return {k: [{"windowKind": "demo", "usedTokens": None, "limitTokens": None,
+                     "resetAt": None, "observedAt": None}]
+                for k in wanted if k}
+
     def add_providers(self, slug: str, keys: str, label_prefix: str = "") -> dict:
         self.calls += 1
         n = len([x for x in (keys or "").splitlines() if x.strip()])

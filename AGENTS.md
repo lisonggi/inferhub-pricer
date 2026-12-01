@@ -34,7 +34,7 @@ ssh srv         # 进不去就看下面的"进不去服务器"兜底
 # 4) 克隆 + 构建 + 自检
 git clone git@github.com:lisonggi/inferhub-pricer.git
 cd inferhub-pricer/web; npm ci; npm run build; cd ..
-python scripts/check.py --web                 # 语法 + 单测（700 条）+ 决策自检 + 前端构建
+python scripts/check.py --web                 # 语法 + 单测（706 条）+ 决策自检 + 前端构建
 ```
 
 **本机还要重建的东西（脚本已经备份在 `deploy/local/`，见那里的 README）**：
@@ -368,9 +368,14 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
   把轮询节奏调粗（`transport._ungzip` + 请求头 `Accept-Encoding: gzip`）
 - **我自己的数据 6 秒一刷**（`desk-tick` 每 2 拍：`/publisher/pool` + 我的 `/asks`），余额 / 收益 /
   我的报价都直接反映到状态条与行上；收入速率由同一份余额读数推进
-- **账号池 30 秒一刷**（`/publisher/providers`，一页只给 100 个账号 -> 115 个要两页 ≈ 14KB gzip），
+- **账号池 30 秒一刷**（`/publisher/providers` 逐页，一页 100 个；再按 100 个一批读
+  `/publisher/providers/usage-windows`），
   聚合口径只在 `pool.py`：计数用平台 `pool` 摘要（`valid`/`routable`/`drained`），
-  剩余积分从账号行算（`observedLimitTokens - observedUsedTokens`，没读数显示 `—`，**不能当 0**）。
+  **剩余积分按每个账号的全部额度窗口加起来**（`usage-windows`），没读数显示 `—`，**不能当 0**。
+  ⚠ 别用账号行的 `observedLimitTokens - observedUsedTokens`：那一行只带**一个**窗口
+  （`observedWindow`），一个 CodeBuddy 账号实测有 19 个窗口 —— 只算一个 = 少算一大半
+  （2026-12-02 线上：47 万 vs 实际 155 万，用户报的就是这个）。`/publisher/pool` 的
+  `limitTokens`/`usedTokens` 是同一个偏小口径，只能当兜底。
   它**只是展示**（`/api/status.accounts`），绝不参与定价；**多平台必须分开显示**
   （`accounts.upstreams[]`：额度不是同一种单位，加在一起既没意义又会误导；
   决策一直按 upstream 各算各的 `routable`，`feed.upstreams` 就是这么发的）
@@ -427,7 +432,7 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 | `inferhub_pricer/transport.py` | keep-alive 会话池（`_via_session`，每线程一条）+ urllib/curl 回退 + `RateLimiter` | `wait(n)` 自己阻塞等额度；**不许**用 `remaining()` 去砍本轮改价数量；被 TLS 拦截时自动退回一次性请求 |
 | `inferhub_pricer/ladder.py` | 撮合簿解析 `[(价位, 卖家数)]`（`build_ladder` 只是 `market.minus_me` 的包装） | **不能去重**：最低价那档的家数才是"货多不多" |
 | `inferhub_pricer/price.py` | pctOff ↔ 价格、0.1 格取整、`finalize_pct`（夹进区间 + 吸附） | 所有价格必须落回 0.1 网格 |
-| `inferhub_pricer/pool.py` | **账号池唯一口径**：`aggregate(rows, summary)` -> 账号数 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分 | 纯函数无 IO；计数用平台摘要，剩余积分从账号行算；只做展示 |
+| `inferhub_pricer/pool.py` | **账号池唯一口径**：`aggregate(rows, summary, now, windows)` -> 账号数 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分 | 纯函数无 IO；计数用平台摘要，剩余积分按**每个账号的全部额度窗口**算（`usage-windows`；账号行只有其中一个窗口）；只做展示 |
 | `inferhub_pricer/pause.py` | 停售：`PauseRecord`/`PauseStore`/`should_resume`/`status_text`/`row_fields` | **「回升一格就恢复」只此一份**；引擎与控制台都只调它 |
 | `inferhub_pricer/store.py` | **跨轮记忆的记录**：`ModelRecord`/`ManualRecord`/`RecheckRecord`/`Ledger` + `Store(state)` + `prune()`（顺手清老版本残留）+ 档位版本号 | 记录形状与过期规则只在这里；引擎里不许再 `setdefault(...)` 摸 state |
 | `inferhub_pricer/strategy.py` | **卖法按平台落地**：`adopt()` 对齐每个平台该用的档位，变了就只解锁那个平台的手动价 | 整轮/实时都调它；规则不许写第二份（实时以前漏了这一步） |

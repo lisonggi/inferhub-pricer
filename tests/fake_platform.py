@@ -56,6 +56,7 @@ class FakeHub:
         self.ledger_rows = ledger or []                # 成交流水行（{"model", "created_at"}）
         self.accounts_data = accounts or []            # 兼容旧测试
         self.provider_asks_data = provider_asks or {}   # 兼容旧测试
+        self.windows_data: Dict[str, list] = {}         # 额度窗口（providerId -> 窗口列表）
         self.fail_market: Optional[Exception] = None
         self.fail_catalog: Optional[Exception] = None
         self.fail_pool: Optional[Exception] = None
@@ -137,6 +138,12 @@ class FakeHub:
     def providers_all(self):
         self.calls += 1
         return copy.deepcopy(self.accounts_data)
+
+    def usage_windows(self, ids, chunk=100):
+        """额度窗口（providerId -> 窗口列表）。默认空 = 退回账号行的单窗口读数。"""
+        self.calls += 1
+        wanted = {str(i) for i in (ids or ())}
+        return {k: copy.deepcopy(v) for k, v in self.windows_data.items() if k in wanted}
 
     def add_providers(self, slug, keys, label_prefix=""):
         self.calls += 1

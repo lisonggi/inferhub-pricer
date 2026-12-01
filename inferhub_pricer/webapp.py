@@ -1465,14 +1465,25 @@ class Console:
         if not self.cfg.get("api_key") and self.hub is None:
             return cached
         summary = summary if summary is not None else (self.mine.get("pool") or {})
+        hub = self.get_hub()
         try:
-            rows = self.get_hub().providers_all()
+            rows = hub.providers_all()
         except Exception as e:  # noqa: BLE001  账号池读不到不该影响调价 / 界面其它部分
             self._acct["error"] = f"{type(e).__name__}: {e}"
             if not cached.get("total"):
                 self.log.warn(f"账号池读取失败（{type(e).__name__}: {e}），继续用上一次的数")
             return cached
-        agg = pool_mod.aggregate(rows, summary or None, now)
+        # 剩余积分必须按**全部额度窗口**算：账号行只有其中一个窗口的读数
+        # （2026-12-02 线上：574 个账号只算一个 = 47 万，实际 155 万）
+        windows = None
+        ids = [r.get("id") for r in rows if isinstance(r, dict) and r.get("id")]
+        if ids:
+            try:
+                windows = hub.usage_windows(ids)
+            except Exception as e:  # noqa: BLE001
+                self.log.warn(f"读额度窗口失败（这一轮剩余积分只按单窗口算，会偏小）: "
+                              f"{type(e).__name__}: {e}")
+        agg = pool_mod.aggregate(rows, summary or None, now, windows=windows)
         old = self._acct.get("agg") or {}
         changed = any(old.get(k) != agg.get(k)
                       for k in ("total", "onsale", "valid", "invalid", "drained", "remaining"))

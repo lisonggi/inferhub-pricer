@@ -147,5 +147,66 @@ class TestAggregate(unittest.TestCase):
         self.assertIsNone(out["remaining"]["onsale"])
 
 
+class TestUsageWindows(unittest.TestCase):
+    """剩余积分必须按**全部额度窗口**算（账号行只带其中一个）。
+
+    线上事故（2026-12-02）：574 个账号、每个有 19 个窗口（bonus1..19 + monthly），
+    只按账号行的 `observedWindow` 算 = 47 万，平台号码池页面的剩余是 69 万 / 总量 158 万。
+    """
+
+    def _row(self, pid, limit=100, used=100):
+        row = acc(limit=limit, used=used)
+        row["id"] = pid
+        return row
+
+    def test_every_window_counts(self):
+        row = self._row("p1")                       # 行里那个窗口已经用完
+        windows = {"p1": [
+            {"windowKind": "bonus2", "usedTokens": 100, "limitTokens": 100,
+             "resetAt": "2026-12-31T00:00:00Z"},
+            {"windowKind": "bonus4", "usedTokens": 10, "limitTokens": 1000,
+             "resetAt": "2026-12-31T00:00:00Z"},
+            {"windowKind": "monthly", "usedTokens": 0, "limitTokens": 500,
+             "resetAt": "2026-12-31T00:00:00Z"},
+        ]}
+        out = pool.aggregate([row], None, now=1.0, windows=windows)
+        self.assertEqual(out["limit"]["onsale"], 1600)
+        self.assertEqual(out["remaining"]["onsale"], 1490)
+
+    def test_expired_window_is_ignored(self):
+        row = self._row("p2", limit=100, used=0)
+        windows = {"p2": [
+            {"usedTokens": 50, "limitTokens": 100, "resetAt": "2020-01-01T00:00:00Z"},
+            {"usedTokens": 10, "limitTokens": 200, "resetAt": "2026-12-31T00:00:00Z"},
+        ]}
+        out = pool.aggregate([row], None, now=1.7e9, windows=windows)   # 2023-11
+        self.assertEqual(out["limit"]["onsale"], 200)
+        self.assertEqual(out["remaining"]["onsale"], 190)
+
+    def test_account_without_windows_falls_back_to_the_row(self):
+        row = self._row("p3", limit=100, used=40)
+        out = pool.aggregate([row], None, now=1.0, windows={})
+        self.assertEqual(out["remaining"]["onsale"], 60)
+
+    def test_windows_without_readings_fall_back_to_the_row(self):
+        row = self._row("p4", limit=100, used=40)
+        windows = {"p4": [{"windowKind": "demo", "limitTokens": None,
+                           "usedTokens": None, "resetAt": None}]}
+        out = pool.aggregate([row], None, now=1.0, windows=windows)
+        self.assertEqual(out["remaining"]["onsale"], 60)
+
+    def test_all_total_prefers_windows_over_the_summary(self):
+        """摘要的 used/limit 也是"每个账号一个窗口"，一样偏小 —— 有窗口就按窗口算。"""
+        rows = [self._row("p5", limit=100, used=0)]
+        summary = {"totals": {"total": 1, "valid": 1, "routable": 1, "drained": 0,
+                              "invalid": 0, "unchecked": 0, "coolingDown": 0,
+                              "usedTokens": 0.0, "limitTokens": 100.0}}
+        windows = {"p5": [{"usedTokens": 0, "limitTokens": 300,
+                           "resetAt": "2026-12-31T00:00:00Z"}]}
+        out = pool.aggregate(rows, summary, now=1.0, windows=windows)
+        self.assertEqual(out["limit"]["all"], 300)
+        self.assertEqual(out["remaining"]["all"], 300)
+
+
 if __name__ == "__main__":
     unittest.main()

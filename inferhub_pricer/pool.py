@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, Optional
 
 # 界面上按这个顺序显示（也是 `remaining` / `pct` 的键）
@@ -44,7 +45,14 @@ def classify(row: Dict[str, Any]) -> Dict[str, bool]:
 
 
 def _reading(row: Dict[str, Any]) -> Optional[Dict[str, float]]:
-    """这个账号的额度读数。没有读数（从没探测到）返回 None —— 不能当 0 算。"""
+    """这个账号的额度读数。没有读数（从没探测到）返回 None —— 不能当 0 算。
+
+    ⚠ 这是**降级**路径：`/publisher/providers` 的每一行只带**一个**窗口的读数
+    （`observedWindow`，比如 `bonus2`）。一个账号其实有好几个额度窗口
+    （bonus1..bonus19 + monthly），只算一个会让"剩余积分"严重偏小
+    （2026-12-02 线上：574 个账号只算一个窗口 = 47 万，实际 155 万）。
+    有 `usage-windows` 数据时走 `_windows_reading`。
+    """
     try:
         limit = float(row.get("observedLimitTokens"))
         used = float(row.get("observedUsedTokens"))
@@ -53,7 +61,57 @@ def _reading(row: Dict[str, Any]) -> Optional[Dict[str, float]]:
     if limit <= 0:
         return None
     used = min(max(used, 0.0), limit)
-    return {"limit": limit, "used": used, "remaining": max(0.0, limit - used)}
+    return {"limit": limit, "used": used, "remaining": max(0.0, limit - used),
+            "windows": 1}
+
+
+def _stamp(value) -> Optional[float]:
+    """ISO 时间 -> epoch 秒（认 `2026-12-08T06:33:17Z` 和 `2026-12-08 06:33:17+00`）。"""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00").replace(" ", "T"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def _windows_reading(windows, now: Optional[float]) -> Optional[Dict[str, float]]:
+    """一个账号的**全部**额度窗口加起来（唯一正确的"剩余积分"口径）。
+
+    `/publisher/providers/usage-windows` 每个账号给一组窗口：
+        windowKind=bonus1/bonus2/…/monthly, usedTokens, limitTokens, resetAt
+    已经过期的窗口（resetAt <= now）不算 —— 那份配额早就作废了，平台会另给一个新的。
+    一个能用的窗口都没有 -> None（界面显示「—」，不能当 0）。
+    """
+    limit = used = 0.0
+    count = 0
+    for item in windows or ():
+        if not isinstance(item, dict):
+            continue
+        try:
+            lim = float(item.get("limitTokens"))
+        except (TypeError, ValueError):
+            continue
+        if lim <= 0:
+            continue
+        reset = _stamp(item.get("resetAt"))
+        if reset is not None and now is not None and reset <= float(now):
+            continue
+        try:
+            spent = float(item.get("usedTokens"))
+        except (TypeError, ValueError):
+            spent = 0.0
+        limit += lim
+        used += min(max(spent, 0.0), lim)
+        count += 1
+    if not count:
+        return None
+    return {"limit": limit, "used": used, "remaining": max(0.0, limit - used),
+            "windows": count}
 
 
 def _blank() -> Dict[str, float]:
@@ -105,11 +163,17 @@ def _merge_summary(upstreams: Iterable[Dict[str, Any]]) -> Dict[str, int]:
 
 
 def aggregate(rows: Iterable[Dict[str, Any]], summary: Optional[Dict[str, Any]] = None,
-              now: Optional[float] = None) -> Dict[str, Any]:
+              now: Optional[float] = None,
+              windows: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """账号池的一行字：计数 + 各类别剩余积分。
 
     `summary` 是 `/publisher/pool` 的 `totals`（或 `upstreams` 列表），有就用它做计数，
-    没有就退回按账号行数。剩余积分永远按行算。
+    没有就退回按账号行数。
+
+    `windows` 是 `/publisher/providers/usage-windows` 的返回（providerId -> 窗口列表）。
+    **给了就用它算剩余积分**：一个账号有好几个额度窗口，账号行只带其中一个，
+    拿它算会严重偏小（2026-12-02 线上：47 万 vs 实际 155 万）。
+    没给（老调用方 / 接口读失败）就退回账号行里的单窗口读数。
     """
     rows = [r for r in (rows or ()) if isinstance(r, dict)]
     if isinstance(summary, dict) and "totals" in summary:
@@ -131,7 +195,11 @@ def aggregate(rows: Iterable[Dict[str, Any]], summary: Optional[Dict[str, Any]] 
         for key in ("valid", "invalid", "drained", "cooling", "unchecked", "onsale"):
             if flags.get(key):
                 counts[key] += 1
-        read = _reading(row)
+        read = None
+        if windows is not None:
+            read = _windows_reading(windows.get(str(row.get("id") or "")), now)
+        if read is None:
+            read = _reading(row)
         _add(buckets["all"], read)
         if flags["onsale"]:
             _add(buckets["onsale"], read)
@@ -177,8 +245,10 @@ def aggregate(rows: Iterable[Dict[str, Any]], summary: Optional[Dict[str, Any]] 
         info = _finish(buckets[kind])
         for field in ("remaining", "limit", "pct", "readings"):
             out[field][kind] = info[field]
-    # 全池总量：摘要给了就直接用（它包含那些没读到 limit 的账号）
-    if summary:
+    # 全池总量：**有窗口数据时按窗口算**（账号行的单窗口读数是偏小的）。
+    # 没有窗口数据时才退回摘要 —— 摘要的 usedTokens/limitTokens 也是"每个账号只算
+    # 最新那个窗口"，口径和账号行一样偏小，所以它只能当兜底。
+    if summary and windows is None:
         try:
             total_limit = float(summary.get("limitTokens") or 0)
             total_used = float(summary.get("usedTokens") or 0)

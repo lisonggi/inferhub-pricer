@@ -1,8 +1,9 @@
 /**
  * 账号池：账号数量 / 在售 / 有效 / 失效（各带剩余积分）+ 耗尽 +「清除失效」。
  *
- * 数据来自 `/api/status` 的 `accounts`（后端 30 秒一刷，`/publisher/providers` 两页）。
- * 计数用平台口径（`pool.routable` / `valid` / `invalid` / `drained`），剩余积分从账号行算；
+ * 数据来自 `/api/status` 的 `accounts`（后端 30 秒一刷，`/publisher/providers` 逐页 +
+ * `usage-windows` 按账号取**全部**额度窗口）。计数用平台口径（`pool.routable` /
+ * `valid` / `invalid` / `drained`），剩余积分按每个账号的全部窗口加起来；
  * `—` = 没读数，不是 0。
  *
  * **多平台**：我在 codebuddy-cn 有 156 个号、opencode-go 只有 1 个。两边的"剩余积分"

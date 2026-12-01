@@ -98,8 +98,9 @@ export type PoolCat = "onsale" | "valid" | "invalid" | "drained" | "all"
 /**
  * 账号池：账号数量 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分。
  *
- * 计数是平台自己的口径（`/publisher/pool` 的 totals）；剩余积分只能从账号行算
- * （`observedLimitTokens - observedUsedTokens`），`remaining.*` 为 null = 没读数。
+ * 计数是平台自己的口径（`/publisher/pool` 的 totals）；剩余积分按**每个账号的全部
+ * 额度窗口**加起来（`/publisher/providers/usage-windows` —— 账号行只带其中一个窗口，
+ * 拿它算会少一大半）。`remaining.*` 为 null = 没读数（别当 0）。
  */
 export interface PoolSummary {
   ts: number | null
