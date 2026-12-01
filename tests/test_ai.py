@@ -92,6 +92,12 @@ class TestPrompt(unittest.TestCase):
         self.assertIn("被压住", p)
         self.assertNotIn("我有成交 → 这个价卖得动", p)
 
+    def test_step_is_still_capped(self):
+        """单次别挪太远（一次 7pp 会来回跳）；只有跟对手最便宜的档时放开。"""
+        p = ai.SYSTEM_PROMPT
+        self.assertIn("一次最多挪 3 个百分点", p)
+        self.assertIn("不受这条限制", p)
+
     def test_the_users_objective_comes_first(self):
         """用户那句话是最高优先级：必须在系统提示词的开头，而且两处都有。"""
         msgs = ai.build_messages({**CFG, "ai_prompt": "保住利润，别降价"}, {"cc/m1": card()})
