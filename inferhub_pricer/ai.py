@@ -36,6 +36,7 @@ TIMEOUT_SECONDS = 60         # 单次请求超时（思考型模型很慢；只�
 BATCH_SIZE = 8               # 一次问几个模型：太多会被输出长度/超时截断（思考也算长度）
 WAIT_BUDGET_SECONDS = 60     # 整轮模式（同步等）最多耗这么久，剩下的模型下次再说
 BG_BUDGET_SECONDS = 180      # 实时模式（后台线程）可以问久一点，但也要收手
+STUCK_SECONDS = 300          # 后台那一轮卡了这么久 = 当作死了，重开一轮（否则永远不再问）
 MAX_TOKENS = 4096            # 单次输出预算（思考型模型的思考也算在里面）
 MAX_WHY = 40                 # 理由只留一句话，表格里放得下
 
@@ -337,13 +338,13 @@ def _text_of(message: dict) -> str:
     return "\n".join(parts)
 
 
-def _post(cfg: dict, payload: dict) -> Tuple[int, str]:
+def _post(cfg: dict, payload: dict, timeout: Optional[float] = None) -> Tuple[int, str]:
     status, body, _hdrs, err = http_request(
         "POST", endpoint(cfg),
         headers={"Content-Type": "application/json",
                  "Authorization": f"Bearer {str(cfg.get('ai_api_key') or '').strip()}"},
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        timeout=TIMEOUT_SECONDS,
+        timeout=float(timeout or TIMEOUT_SECONDS),
         transport=cfg.get("transport", "auto"),
         insecure_tls=bool(cfg.get("insecure_tls", False)))
     if status == 0:
@@ -351,7 +352,8 @@ def _post(cfg: dict, payload: dict) -> Tuple[int, str]:
     return status, body.decode("utf-8", "replace") if body else ""
 
 
-def _chat(cfg: dict, messages: List[dict], extra: dict) -> Tuple[str, str]:
+def _chat(cfg: dict, messages: List[dict], extra: dict,
+          timeout: Optional[float] = None) -> Tuple[str, str]:
     """发一次请求，返回 (正文, finish_reason)。正文按 `_text_of` 取（含思考兜底）。"""
     payload = {
         "model": str(cfg.get("ai_model") or DEFAULT_MODEL),
@@ -361,12 +363,12 @@ def _chat(cfg: dict, messages: List[dict], extra: dict) -> Tuple[str, str]:
     }
     if extra:
         payload.update(extra)
-    status, text = _post(cfg, payload)
+    status, text = _post(cfg, payload, timeout)
     if status == 400 and extra:
         # 有的接口不认 thinking / reasoning_effort，会直接 400。
         # 去掉这两类字段再试一次（参数是"锦上添花"，不能因为它让定价失去 AI）。
         payload = {k: v for k, v in payload.items() if k not in extra}
-        status, text = _post(cfg, payload)
+        status, text = _post(cfg, payload, timeout)
     if status >= 400:
         raise RuntimeError(f"AI 接口回 {status}：{text[:200]}")
     try:
@@ -387,7 +389,7 @@ def _unusable(text: str, finish: str) -> bool:
     return finish == "length" and "}" not in text
 
 
-def call(cfg: dict, messages: List[dict]) -> str:
+def call(cfg: dict, messages: List[dict], timeout: Optional[float] = None) -> str:
     """一次 OpenAI 兼容的 chat/completions 调用，返回文本内容。
 
     思考型模型（`reasoning_content`、`content` 为空、`finish_reason=length`）也认：
@@ -398,11 +400,11 @@ def call(cfg: dict, messages: List[dict]) -> str:
     就关掉思考把同一批再问一次 —— 这一问又便宜又快，几乎一定给出 JSON。
     """
     extra = thinking_fields(cfg)
-    text, finish = _chat(cfg, messages, extra)
+    text, finish = _chat(cfg, messages, extra, timeout)
     already_off = extra == {"thinking": {"type": "disabled"}}
     if extra and not already_off and _unusable(text, finish):
         try:
-            text2, finish2 = _chat(cfg, messages, {"thinking": {"type": "disabled"}})
+            text2, finish2 = _chat(cfg, messages, {"thinking": {"type": "disabled"}}, timeout)
         except Exception as e:               # noqa: BLE001
             if text.strip():
                 return text                  # 退而求其次：用思考内容让 parse 试试
@@ -447,6 +449,7 @@ class Planner:
         self._tried = 0.0         # 最近一次尝试（成功后也更新）
         self._err = ""
         self._busy = False
+        self._busy_since = 0.0    # 这一轮从什么时候开始（卡死时的判据）
         self._restored = False
         self._fps: Dict[str, str] = {}      # 每个模型上次问过的行情指纹
         self._known: Dict[str, dict] = {}   # 最近一次看到的行情（「立即决策」直接复用）
@@ -485,6 +488,8 @@ class Planner:
             age = (now - self._at) if self._at else None
             return {"at": self._at or None, "error": self._err,
                     "count": len(self._targets), "busy": self._busy,
+                    "busyFor": (round(now - self._busy_since, 1)
+                                if self._busy and self._busy_since else None),
                     "age": round(age, 1) if age is not None else None,
                     # 这么久没拿到新目标 = AI 失效（价格仍用最后的目标，直到 TTL 到期）
                     "degraded": bool(self._at and age is not None and age > DEGRADE_SECONDS)}
@@ -540,16 +545,32 @@ class Planner:
             return False
         if not cards:
             return False
+        now = float(now)
+        # 后台那一轮如果卡死了（线上实测：一直 busy=true，四小时再没问过），
+        # 这里把它当死掉、重开一轮 —— 否则 AI 永远不会恢复，界面只会一直「AI 失效」。
+        with self._lock:
+            stuck_for = (now - self._busy_since) if self._busy else 0.0
+            if self._busy and stuck_for <= STUCK_SECONDS:
+                return False
+            self._busy = False
+        if stuck_for > STUCK_SECONDS:
+            self.log.warn(f"AI 决策上一轮卡了 {int(stuck_for)} 秒还没回来：重开一轮")
         if not force and not self.due(now):
             return False
         if wait:
             return self._ask(cards, now, budget or WAIT_BUDGET_SECONDS, force)
         with self._lock:
             if self._busy:
-                return False
+                return False             # 两个调用方同时进来：只让一个去问
             self._busy = True
-        threading.Thread(target=self._ask_bg, args=(dict(cards), now, force),
-                         name="pricing-ai", daemon=True).start()
+            self._busy_since = now
+        try:
+            threading.Thread(target=self._ask_bg, args=(dict(cards), now, force),
+                             name="pricing-ai", daemon=True).start()
+        except Exception:
+            with self._lock:             # 线程都起不来：别把 busy 永远留在 true
+                self._busy = False
+            raise
         return True
 
     def _ask_bg(self, cards, now, force=False) -> None:
@@ -560,11 +581,13 @@ class Planner:
         finally:
             with self._lock:
                 self._busy = False
+                self._busy_since = 0.0
 
     def _ask(self, cards: Dict[str, dict], now: float, budget: float,
              force: bool = False) -> bool:
         with self._lock:
             self._busy = True
+            self._busy_since = float(now)
             self._tried = now
         got: Dict[str, Tuple[float, str]] = {}
         snippet = ""
@@ -596,7 +619,14 @@ class Planner:
                     enough = False
                     break                    # 预算到了：先用手上这批，下次再问剩下的
                 try:
-                    text = self._send(self.cfg, build_messages(self.cfg, batch))
+                    msgs = build_messages(self.cfg, batch)
+                    left = max(5.0, deadline - time.time())
+                    if self._send is call:
+                        # 单次请求最多吃掉剩余预算：别让某一批拖到预算之外
+                        text = self._send(self.cfg, msgs,
+                                          timeout=min(TIMEOUT_SECONDS, left))
+                    else:
+                        text = self._send(self.cfg, msgs)
                 except Exception as e:       # noqa: BLE001
                     # 某一批超时/报错不该把前面几批已经拿到的目标一起丢掉
                     errs.append(str(e)[:160])
@@ -627,6 +657,7 @@ class Planner:
         finally:
             with self._lock:
                 self._busy = False
+                self._busy_since = 0.0
         with self._lock:
             # 部分批次失败时保留那句错误（界面上能看到"没拿全"），但目标照常更新
             self._err = errs[-1] if errs else ""

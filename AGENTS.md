@@ -34,7 +34,7 @@ ssh srv         # 进不去就看下面的"进不去服务器"兜底
 # 4) 克隆 + 构建 + 自检
 git clone git@github.com:lisonggi/inferhub-pricer.git
 cd inferhub-pricer/web; npm ci; npm run build; cd ..
-python scripts/check.py --web                 # 语法 + 单测（684 条）+ 决策自检 + 前端构建
+python scripts/check.py --web                 # 语法 + 单测（685 条）+ 决策自检 + 前端构建
 ```
 
 **本机还要重建的东西（脚本已经备份在 `deploy/local/`，见那里的 README）**：
@@ -254,6 +254,9 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
   按档位跑。模型挂了绝不能让店停卖（测试 `tests/test_ai.py::TestEngineUsesAI`）。
 - **不许卡定价**：实时一拍 3 秒，所以只在后台线程问；同一份行情 120 秒最多问一次，
   失败退避 180 秒，目标 900 秒过期（600 秒没新目标就标"AI 失效"）。整轮模式才同步等。
+  所以**单次请求的超时按"剩余预算"封顶**；后台那一轮卡住超过 `STUCK_SECONDS`（300 秒）
+  就当作死了、重开一轮 —— 线上实测过 `busy` 一直 true、四个小时没再问过一次，
+  全站悄悄回落成档位（界面上每行都写「AI 没有这一行的目标 · 按卖法」）。
 - **别在提示词里加"让价授权"**：AI 想让价也得穿过不领跌 —— 这是花过钱的规则。
 
 **AI 与系统"不打架"的四条**（v6.6，线上踩过）：

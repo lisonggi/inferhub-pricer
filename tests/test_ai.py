@@ -270,6 +270,25 @@ class TestPlanner(unittest.TestCase):
                   now + 2 * (ai.REFRESH_SECONDS + 1), wait=True)
         self.assertEqual(len(calls), 2)
 
+    def test_a_stuck_background_round_restarts_itself(self):
+        """线上实测：后台那一轮卡死后 `busy` 一直是 true，四个小时再没问过一次。
+
+        结果是所有行都回落到卖法档位（「AI 没有这一行的目标 · 按卖法」）。
+        卡太久就要当成死了、重开一轮 —— 否则 AI 永远不会恢复。
+        """
+        calls = []
+
+        def send(cfg, messages):
+            calls.append(1)
+            return '{"cc/m1": 84.5}'
+
+        p = ai.Planner(dict(CFG), send=send)
+        p._busy = True
+        p._busy_since = 1000.0
+        self.assertFalse(p.refresh({"cc/m1": card()}, 1000.0 + 60))       # 还没到点
+        self.assertTrue(p.refresh({"cc/m1": card()},
+                                  1000.0 + ai.STUCK_SECONDS + 1))         # 卡死了：重开
+
     def test_unchanged_market_costs_nothing(self):
         calls = []
 

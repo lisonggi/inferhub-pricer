@@ -1755,6 +1755,7 @@ class Console:
                 "degraded": bool(st["degraded"]),
                 "error": st["error"] or str(panel.get("err") or ""),
                 "count": st["count"] or fresh, "busy": st["busy"],
+                "busyFor": st.get("busyFor"),
                 "job": job.get("state") or "idle",
                 "jobTotal": job.get("total") or 0,
                 "jobError": job.get("error") or ""}
