@@ -819,6 +819,15 @@ export default function App() {
     },
     [platform, refreshStatus, refreshLive, schema]
   )
+  /** 每个平台此刻能接单的账号数（同一个平台的所有模型共用：平台没有按模型的接口） */
+  const usableBySlug = useMemo(() => {
+    const out: Record<string, { onsale: number; allModelsOn: boolean }> = {}
+    for (const u of status?.accounts?.upstreams ?? []) {
+      out[u.slug] = { onsale: u.onsale, allModelsOn: u.allModelsOn !== false }
+    }
+    return out
+  }, [status])
+
   return (
     <div className="flex min-h-dvh flex-col xl:h-dvh xl:min-h-0 xl:overflow-hidden">
       <a
@@ -977,6 +986,7 @@ export default function App() {
               onClearCap={clearCaps}
               lateAfter={Math.max(120, (status?.intervalSeconds ?? 300) * 1.5)}
               aiOn={!!status?.ai?.enabled}
+              usable={selectedRow ? usableBySlug[selectedRow.slug] : undefined}
             />
           </div>
         )}

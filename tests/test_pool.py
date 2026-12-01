@@ -208,5 +208,17 @@ class TestUsageWindows(unittest.TestCase):
         self.assertEqual(out["remaining"]["all"], 300)
 
 
+    def test_all_models_on_flag(self):
+        """所有账号都开着全部模型 -> 某模型可用账号数 = 在售账号数；否则只能给上限。"""
+        on = pool.aggregate([dict(acc(slug="a"), modelCount=25, enabledModelCount=25)],
+                            None, now=1.0)
+        self.assertTrue(on["upstreams"][0]["allModelsOn"])
+        off = pool.aggregate([
+            dict(acc(slug="a"), modelCount=25, enabledModelCount=25),
+            dict(acc(slug="a"), modelCount=25, enabledModelCount=20),
+        ], None, now=1.0)
+        self.assertFalse(off["upstreams"][0]["allModelsOn"])
+
+
 if __name__ == "__main__":
     unittest.main()

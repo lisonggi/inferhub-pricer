@@ -1114,6 +1114,28 @@ class TestMine(ServerTestBase):
         self.assertEqual(acc["remaining"]["onsale"], 900)
         self.assertEqual(acc["pct"]["onsale"], 90.0)
 
+    def test_account_rows_show_all_window_remaining(self):
+        """账号列表的「剩余 / 已用」也按全部窗口算（和账号池统计同一个口径）。"""
+        c = self.console
+        accounts = [{"id": "w9", "upstreamSlug": "cc", "displayName": "A", "enabled": True,
+                     "apiKeyCheckStatus": "ok",
+                     "observedLimitTokens": 100, "observedUsedTokens": 100,
+                     "observedUsedPct": 100}]
+        hub = FakeHub(market={}, cards=[], pool={"upstreams": []}, accounts=accounts)
+        hub.windows_data = {"w9": [
+            {"windowKind": "bonus2", "usedTokens": 100, "limitTokens": 100,
+             "resetAt": "2099-12-31T00:00:00Z"},
+            {"windowKind": "monthly", "usedTokens": 25, "limitTokens": 900,
+             "resetAt": "2099-12-31T00:00:00Z"},
+        ]}
+        with mock.patch.object(c, "get_hub", return_value=hub):
+            out = c.accounts()
+        row = out["accounts"][0]
+        self.assertEqual(row["limit"], 1000)
+        self.assertEqual(row["remaining"], 875)
+        self.assertEqual(row["windows"], 2)
+        self.assertEqual(row["usedPct"], 12.5)
+
     def test_accounts_are_cached_between_ticks(self):
         """30 秒内不重复读账号行（两页 14KB）：界面要准，但别把额度烧光。"""
         c = self.console

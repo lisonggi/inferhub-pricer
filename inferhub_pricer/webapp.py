@@ -738,19 +738,42 @@ class Console:
 
     # ---------- 账号管理：增 / 删 / 查 / 改 ----------
     def accounts(self, slug: str = "") -> dict:
-        """我的 provider 账号列表（含派生状态，便于界面一眼看出"哪个号没货"）。"""
-        rows = self.get_hub().providers_all()
+        """我的 provider 账号列表（含派生状态，便于界面一眼看出"哪个号没货"）。
+
+        每个号的「剩余」= **全部额度窗口**加起来（和账号池统计同一个口径，
+        `pool.account_reading`）：账号行只带一个窗口，拿它显示会少一大半。
+        """
+        hub = self.get_hub()
+        rows = hub.providers_all()
         if slug:
             rows = [r for r in rows if (r.get("upstreamSlug") or "") == slug]
+        now = time.time()
+        windows = None
+        ids = [r.get("id") for r in rows if isinstance(r, dict) and r.get("id")]
+        if ids:
+            try:
+                windows = hub.usage_windows(ids)
+            except Exception as e:  # noqa: BLE001  读不到窗口就退回单窗口读数
+                self.log.warn(f"读额度窗口失败（账号列表的剩余积分只按单窗口算）: "
+                              f"{type(e).__name__}: {e}")
         out = []
         for r in rows:
+            read = pool_mod.account_reading(r, windows, now)
+            used_pct = None
+            if read and read["limit"] > 0:
+                used_pct = round(100.0 * (1.0 - read["remaining"] / read["limit"]), 1)
+            elif r.get("observedUsedPct") is not None:
+                used_pct = r.get("observedUsedPct")
             out.append({
                 "id": r.get("id"),
                 "name": r.get("displayName") or r.get("label") or "",
                 "upstreamSlug": r.get("upstreamSlug"),
                 "enabled": bool(r.get("enabled")),
                 "status": r.get("apiKeyCheckStatus"),
-                "usedPct": r.get("observedUsedPct"),
+                "usedPct": used_pct,
+                "limit": None if not read else int(round(read["limit"])),
+                "remaining": None if not read else int(round(read["remaining"])),
+                "windows": 0 if not read else int(read.get("windows") or 0),
                 "window": r.get("observedWindow"),
                 "drainedUntil": r.get("drainedUntil"),
                 "cooldownUntil": r.get("cooldownUntil"),

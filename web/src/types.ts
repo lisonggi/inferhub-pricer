@@ -128,6 +128,8 @@ export interface PoolSummary {
     limit: number | null
     pct: number | null
     readings: number
+    /** 这个平台的账号是不是"全部模型都开着"（是 -> 某模型可用账号数 = 在售账号数） */
+    allModelsOn?: boolean
     /** 这个平台、每一类各自的剩余积分（`null` = 那一类没有读数，别当 0） */
     byCat?: Record<PoolCat, { remaining: number | null; limit: number | null; pct: number | null; readings: number }>
   }>

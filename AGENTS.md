@@ -34,7 +34,7 @@ ssh srv         # 进不去就看下面的"进不去服务器"兜底
 # 4) 克隆 + 构建 + 自检
 git clone git@github.com:lisonggi/inferhub-pricer.git
 cd inferhub-pricer/web; npm ci; npm run build; cd ..
-python scripts/check.py --web                 # 语法 + 单测（706 条）+ 决策自检 + 前端构建
+python scripts/check.py --web                 # 语法 + 单测（708 条）+ 决策自检 + 前端构建
 ```
 
 **本机还要重建的东西（脚本已经备份在 `deploy/local/`，见那里的 README）**：
@@ -376,6 +376,12 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
   （`observedWindow`），一个 CodeBuddy 账号实测有 19 个窗口 —— 只算一个 = 少算一大半
   （2026-12-02 线上：47 万 vs 实际 155 万，用户报的就是这个）。`/publisher/pool` 的
   `limitTokens`/`usedTokens` 是同一个偏小口径，只能当兜底。
+- **额度只有"账号 × 窗口"这一个口径**（`/publisher/providers/usage-windows`）：平台
+  **没有**"每个账号 × 每个模型还剩多少"（额度与模型无关，per-model 只有累计已用量
+  `totalPromptTokens`），也**没有**"某个模型有几个账号可用"的批量接口（`enabled` 是
+  per(账号,模型)，批量接口只给账号级的 `modelCount`/`enabledModelCount`）。按模型统计
+  只能逐账号调 `/publisher/providers/{id}/asks`（574 个账号 ≈ 6.5 分钟），不做实时数字 ——
+  现在用「在售账号数 + `allModelsOn`」代替（实测所有账号都开着全部模型）。
   它**只是展示**（`/api/status.accounts`），绝不参与定价；**多平台必须分开显示**
   （`accounts.upstreams[]`：额度不是同一种单位，加在一起既没意义又会误导；
   决策一直按 upstream 各算各的 `routable`，`feed.upstreams` 就是这么发的）

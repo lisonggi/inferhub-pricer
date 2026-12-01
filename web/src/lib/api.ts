@@ -187,7 +187,14 @@ export interface ProviderAccount {
   upstreamSlug: string
   enabled: boolean
   status: string | null
+  /** 已用 %（按**全部额度窗口**算；没有读数时退回平台报的单窗口值） */
   usedPct: number | null
+  /** 这个账号所有额度窗口的总额度（null = 没读数） */
+  limit: number | null
+  /** 所有额度窗口加起来还剩多少（同一个口径，和账号池统计一致） */
+  remaining: number | null
+  /** 参与合计的窗口个数（CodeBuddy 账号通常 19 个） */
+  windows: number
   window: string | null
   drainedUntil: string | null
   cooldownUntil: string | null

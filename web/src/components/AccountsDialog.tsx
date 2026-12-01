@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react"
 import { toast } from "sonner"
 import { api, type ProviderAccount } from "@/lib/api"
+import { fmtTokens } from "@/lib/utils"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -181,6 +182,7 @@ export function AccountsDialog({
                 <TableHead>账号</TableHead>
                 {!slug && <TableHead>平台</TableHead>}
                 <TableHead>状态</TableHead>
+                <TableHead>剩余</TableHead>
                 <TableHead>已用</TableHead>
                 <TableHead>启用</TableHead>
               </TableRow>
@@ -209,8 +211,21 @@ export function AccountsDialog({
                       <Badge variant="warning">{a.status ?? "未知"}</Badge>
                     )}
                   </TableCell>
-                  <TableCell className="text-xs tabular-nums">
-                    {a.usedPct == null ? "—" : `${a.usedPct}%`}
+                  <TableCell
+                    className="text-xs tabular-nums"
+                    title={
+                      a.remaining == null
+                        ? "这个账号还没有额度读数（平台没探测到 limit/used）"
+                        : `${a.windows} 个额度窗口加起来：剩 ${fmtTokens(a.remaining)} / 共 ${fmtTokens(a.limit ?? 0)}`
+                    }
+                  >
+                    {a.remaining == null ? "—" : fmtTokens(a.remaining)}
+                  </TableCell>
+                  <TableCell
+                    className="text-xs tabular-nums"
+                    title="按全部额度窗口算（账号行只有一个窗口，拿它算会偏大）"
+                  >
+                    {a.usedPct == null ? "—" : `${Number(a.usedPct).toFixed(1)}%`}
                   </TableCell>
                   <TableCell>
                     <Switch checked={a.enabled} onCheckedChange={(v) => void toggle(a, v)} />
@@ -219,7 +234,7 @@ export function AccountsDialog({
               ))}
               {rows.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={slug ? 5 : 6} className="py-6 text-center text-xs text-muted-foreground">
+                  <TableCell colSpan={slug ? 6 : 7} className="py-6 text-center text-xs text-muted-foreground">
                     没有账号
                   </TableCell>
                 </TableRow>

@@ -2,6 +2,45 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [6.7.17] - 2026-12-02
+
+### 账号列表也按"全部窗口"算；模型详情能看到在售账号数
+
+用户问「能看到每个账号的每个模型剩余额度，或者某个模型还有多少账号可用吗」。
+先按平台 API（`/openapi.json`，80 个端点）核对了能力边界：
+
+- **每个账号 × 每个模型的「剩余额度」：平台没有这个数**。额度是"账号 × 窗口"的
+  （`bonus1..19` + `monthly`），跟模型无关；`/publisher/providers/{id}/asks` 只给这个账号
+  在**每个模型上的累计已用量**（`totalPromptTokens` / `totalTokenRequests`），没有"还剩多少"。
+- **某个模型有多少账号可用**：`enabled` 是 per(账号, 模型) 的，而批量接口
+  （`/publisher/providers`、`/publisher/pool`、`/publisher/upstreams/{slug}/asks`）
+  都**只给账号级的数**（`modelCount` / `enabledModelCount`）。按模型统计只能逐账号调
+  `/publisher/providers/{id}/asks`：574 个账号 = 574 次请求（90/分钟 ≈ 6.5 分钟），
+  会占掉定价的请求额度，不适合做实时数字。
+
+所以这一版做了两件"不花额外请求"的事：
+
+**1. 账号管理页每个号的「剩余 / 已用」改成全窗口口径**
+以前显示的是账号行那**一个**窗口的 `observedUsedPct`（经常是 100%），和账号池统计
+（全窗口）对不上 —— 同一个账号两个数。现在两边都走 `pool.account_reading()`：
+
+```
+剩余 = 这个账号所有未过期窗口的 limit - used
+已用% = 1 - 剩余/总额度
+```
+
+账号列表多一列「剩余」（tooltip 写清"N 个额度窗口加起来"）。
+
+**2. 模型详情多一行「在售账号」**
+= 这个平台此刻能接单的账号数（`pool.routable`，直接从账号池拿，0 额外请求）。
+实测：574 个账号全部 `enabledModelCount == modelCount`（25/25，opencode-go 28/28），
+所以它**就是**这个模型的可售账号数。有账号关掉过某些模型时，`pool.aggregate()`
+会给这个平台打 `allModelsOn=false`，界面显示的变成「上限」——不假装精确。
+
+**影响**：`/api/accounts` 每行多 `limit` / `remaining` / `windows`；账号池
+`upstreams[]` 多 `allModelsOn`；打开账号管理页时多读一次 `usage-windows`
+（574 个账号 = 6 次请求，只在打开时）。测试 706 → 708；版本 6.7.16 -> 6.7.17。
+
 ## [6.7.16] - 2026-12-02
 
 ### 剩余积分少算了一大半：一个账号有 19 个额度窗口，我们只算了其中一个

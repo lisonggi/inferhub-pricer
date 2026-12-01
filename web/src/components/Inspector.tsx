@@ -26,6 +26,8 @@ interface Props {
   lateAfter?: number
   /** AI 是否在接管定价（开着时「档位」只是备用方案） */
   aiOn?: boolean
+  /** 这个平台此刻能接单的账号数 + 这些账号是不是都开着全部模型 */
+  usable?: { onsale: number; allModelsOn: boolean }
 }
 
 function Field({ label, value, tone, title }: { label: string; value: React.ReactNode; tone?: string; title?: string }) {
@@ -302,6 +304,19 @@ export function Inspector(props: Props) {
           value={`${row.myUnits ?? 0} 个号`}
           title="我在这一档挂了多少个号（平台把每个在架账号算一个卖家，扣自己时扣的就是这些）"
         />
+        {props.usable && (
+          <Field
+            label="在售账号"
+            value={`${props.usable.onsale} 个${props.usable.allModelsOn ? "" : "（上限）"}`}
+            title={
+              props.usable.allModelsOn
+                ? "这个平台此刻在售的账号数（启用 + key 有效 + 没耗尽 + 不在冷却）。" +
+                  "这些账号都开着全部模型，所以它就是这个模型的在售账号数"
+                : "这个平台此刻在售的账号数。有账号没开全部模型 —— " +
+                  "平台没有按模型统计的批量接口，这里只能给上限"
+            }
+          />
+        )}
         <Field
           label="成交 / 100 号"
           value={

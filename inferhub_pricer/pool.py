@@ -114,6 +114,22 @@ def _windows_reading(windows, now: Optional[float]) -> Optional[Dict[str, float]
             "windows": count}
 
 
+def account_reading(row: Dict[str, Any], windows: Optional[Dict[str, Any]] = None,
+                    now: Optional[float] = None) -> Optional[Dict[str, float]]:
+    """一个账号当前的额度读数：优先"全部窗口合计"，没有窗口数据就退回账号行。
+
+    账号管理页（每个号的「剩余」）和账号池统计（每类的「余 X」）都走这一个入口，
+    否则两边又会给出两个不同的数。
+    """
+    if not isinstance(row, dict):
+        return None
+    if windows is not None:
+        read = _windows_reading(windows.get(str(row.get("id") or "")), now)
+        if read is not None:
+            return read
+    return _reading(row)
+
+
 def _blank() -> Dict[str, float]:
     return {"readings": 0, "remaining": 0.0, "limit": 0.0, "used": 0.0}
 
@@ -195,11 +211,8 @@ def aggregate(rows: Iterable[Dict[str, Any]], summary: Optional[Dict[str, Any]] 
         for key in ("valid", "invalid", "drained", "cooling", "unchecked", "onsale"):
             if flags.get(key):
                 counts[key] += 1
-        read = None
-        if windows is not None:
-            read = _windows_reading(windows.get(str(row.get("id") or "")), now)
-        if read is None:
-            read = _reading(row)
+        # 口径唯一：和账号管理页共用 `account_reading`（同一个"全部窗口"算法）
+        read = account_reading(row, windows, now)
         _add(buckets["all"], read)
         if flags["onsale"]:
             _add(buckets["onsale"], read)
@@ -215,7 +228,17 @@ def aggregate(rows: Iterable[Dict[str, Any]], summary: Optional[Dict[str, Any]] 
                                                                  "valid": 0, "invalid": 0,
                                                                  "drained": 0},
                                          "bucket": _blank(),
+                                         "allModelsOn": True,
                                          "buckets": {kind: _blank() for kind in CATS}})
+            # 「所有账号都开着全部模型」时，某个模型的可售账号数 = 在售账号数
+            # （平台没有"每个模型有几个账号"的批量接口，只能退而求其次）
+            try:
+                total_models = int(row.get("modelCount") or 0)
+                on_models = int(row.get("enabledModelCount") or 0)
+            except (TypeError, ValueError):
+                total_models = on_models = 0
+            if total_models > 0 and on_models < total_models:
+                up["allModelsOn"] = False
             up["counts"]["total"] += 1
             for key in ("onsale", "valid", "invalid", "drained"):
                 if flags.get(key):
@@ -261,6 +284,8 @@ def aggregate(rows: Iterable[Dict[str, Any]], summary: Optional[Dict[str, Any]] 
 
     out["upstreams"] = [
         {"slug": up["slug"], **up["counts"], **_finish(up["bucket"]),
+         # 这个平台的账号是不是"全部模型都开着"（界面据此说"在售账号数 = 这个模型的可售账号数"）
+         "allModelsOn": bool(up.get("allModelsOn", True)),
          # 每个平台、每一类各自的剩余积分（`—` = 那一类没有额度读数，不能当 0）
          "byCat": {kind: _finish(up["buckets"][kind]) for kind in CATS}}
         for up in by_up.values()
