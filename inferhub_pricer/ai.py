@@ -33,7 +33,8 @@ TTL_SECONDS = 300            # 一条 AI 目标最多用这么久（之后回落
 BACKOFF_SECONDS = 180        # 问失败之后这么久不再问（避免每拍都打一个挂掉的接口）
 TIMEOUT_SECONDS = 40         # 单次请求超时（思考型模型很慢）
 BATCH_SIZE = 10              # 一次问几个模型：太多会被输出长度截断（思考型模型的思考也算长度）
-WAIT_BUDGET_SECONDS = 60     # 同步等待（整轮模式）最多耗这么久，剩下的模型下次再说
+WAIT_BUDGET_SECONDS = 60     # 整轮模式（同步等）最多耗这么久，剩下的模型下次再说
+BG_BUDGET_SECONDS = 180      # 实时模式（后台线程）可以问久一点，但也要收手
 MAX_TOKENS = 4096            # 单次输出预算（思考型模型的思考也算在里面）
 MAX_WHY = 40                 # 理由只留一句话，表格里放得下
 
@@ -433,7 +434,7 @@ class Planner:
         if not self.due(now):
             return False
         if wait:
-            return self._ask(cards, now)
+            return self._ask(cards, now, WAIT_BUDGET_SECONDS)
         with self._lock:
             if self._busy:
                 return False
@@ -444,14 +445,14 @@ class Planner:
 
     def _ask_bg(self, cards, now) -> None:
         try:
-            self._ask(cards, now)
+            self._ask(cards, now, BG_BUDGET_SECONDS)
         except Exception as e:               # noqa: BLE001
             self.log.warn(f"AI 决策失败（用系统档位继续）: {e}")
         finally:
             with self._lock:
                 self._busy = False
 
-    def _ask(self, cards: Dict[str, dict], now: float) -> bool:
+    def _ask(self, cards: Dict[str, dict], now: float, budget: float) -> bool:
         with self._lock:
             self._busy = True
             self._tried = now
@@ -476,11 +477,13 @@ class Planner:
                 return True
             # 一次问太多会被输出长度截断（51 个模型 ≈ 3000+ token，实时实测
             # finish_reason=length、content 为空），所以分批。
-            deadline = time.time() + WAIT_BUDGET_SECONDS
+            deadline = time.time() + budget
+            enough = True
             for i in range(0, len(todo), BATCH_SIZE):
                 batch = dict(todo[i:i + BATCH_SIZE])
                 if i and time.time() > deadline:
-                    break                    # 整轮模式预算到了：先用手上这批，下次再问剩下的
+                    enough = False
+                    break                    # 预算到了：先用手上这批，下次再问剩下的
                 text = self._send(self.cfg, build_messages(self.cfg, batch))
                 if not snippet:
                     snippet = (text or "").strip().replace("\n", " ")[:160]
@@ -492,6 +495,9 @@ class Planner:
             if not got:
                 raise RuntimeError("返回里没有可用的决策（不是 JSON / 没认得模型）"
                                    + (f"：{snippet}" if snippet else "：返回是空的"))
+            if not enough:
+                self.log.info(f"AI 决策：这一轮只问了 {len(got)}/{len(todo)} 个模型"
+                              f"（耗时到上限，剩下的下一轮接着问）")
         except Exception as e:               # noqa: BLE001
             with self._lock:
                 self._err = str(e)[:300]

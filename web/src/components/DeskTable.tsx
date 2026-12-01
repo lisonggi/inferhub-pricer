@@ -432,7 +432,7 @@ export function DeskTable(props: Props) {
               }
             >
               <Sparkles className="h-3 w-3" aria-hidden="true" />
-              AI {props.ai.count}
+              AI {props.ai.count < rows.length ? `${props.ai.count}/${rows.length}` : props.ai.count}
             </span>
           )}
           {snap?.partial && <span className="brass">更新中 {rows.length} 个</span>}
