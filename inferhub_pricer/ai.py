@@ -205,7 +205,10 @@ def _fp(card: dict) -> str:
     """
     parts = {}
     for key, value in (card or {}).items():
-        if key in ("my", "lastSaleAgo", "sales", "per100", "perHour", "hist", "mine"):
+        # `myAge` 是我自己挂了多久 —— 每秒都在涨，跟行情无关。把它算进指纹，
+        # 等于"每拍都是新行情"，缓存命中率恒为 0（2026-12-01 实测：每轮都问满 51 个）。
+        if key in ("my", "myAge", "lastSaleAgo", "sales", "per100", "perHour",
+                   "hist", "mine"):
             continue
         if key == "book":
             parts[key] = _book_fp(value)

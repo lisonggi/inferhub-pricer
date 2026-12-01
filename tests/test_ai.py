@@ -164,6 +164,11 @@ class TestFingerprint(unittest.TestCase):
         self.assertNotEqual(ai._fp({**card(), "below": 9}),
                             ai._fp({**card(), "below": 11}))
 
+    def test_my_age_does_not_change_the_fingerprint(self):
+        """`myAge`（我挂了多久）每秒都在涨，跟行情无关 —— 进指纹等于永远"有变化"。"""
+        self.assertEqual(ai._fp({**card(), "myAge": 42}),
+                         ai._fp({**card(), "myAge": 43}))
+
     def test_bucket_boundaries(self):
         self.assertEqual(ai._bucket(0), 0)
         self.assertEqual(ai._bucket(1), 1)
