@@ -523,6 +523,18 @@ export default function App() {
     [refreshLive]
   )
 
+  const toggleAi = useCallback(async (v: boolean) => {
+    try {
+      await api.saveConfig({ ai_enabled: v })
+      setStatus(await api.status())
+      toast[v ? "success" : "info"](
+        v ? "AI 已接管定价（卖法退成备用）" : "已关掉 AI：按卖法档位定价"
+      )
+    } catch (e) {
+      toast.error("切换失败", { description: (e as Error).message })
+    }
+  }, [])
+
   const aiDecide = useCallback(
     async (models: string[]) => {
       try {
@@ -800,6 +812,8 @@ export default function App() {
           })) ?? []
         }
         onStrategy={(v) => void setStrategy(v)}
+        ai={status?.ai}
+        onToggleAi={(v) => void toggleAi(v)}
         platforms={platforms}
         platform={platform}
         onPlatform={setPlatform}

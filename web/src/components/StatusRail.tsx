@@ -38,6 +38,9 @@ interface Props {
   /** 档位选项（来自 /api/schema，别在前端再抄一份词） */
   strategies?: { value: string; label: string }[]
   onStrategy?: (v: string) => void
+  /** AI 决策状态（开关就长在卖法旁边：AI 接管时卖法只是备用） */
+  ai?: Status["ai"]
+  onToggleAi?: (v: boolean) => void
   /** 我能挂单的平台（多平台时才有切换器） */
   platforms?: PlatformInfo[]
   /** 当前只看哪个平台；"" = 全部 */
@@ -305,6 +308,7 @@ function IncomeMeter({ perSecond, usd, span, onRefresh, busy }: {
 
 export function StatusRail(props: Props) {
   const { status, snap, busy, theme, view, onView } = props
+  const ai = props.ai
   const live = !!status && status.dryRun === false
   const running = busy || !!status?.running || status?.job === "running"
   const sum = snap?.summary ?? status?.lastSummary ?? null
@@ -394,40 +398,77 @@ export function StatusRail(props: Props) {
           </div>
         )}
 
-        {/* 卖法（档位）：决定挂价落在市场主力价的哪一格。选了平台 = 只改这个平台 */}
-        {props.strategies && props.strategies.length > 0 && (
-          <div
-            className="flex items-center gap-0.5 rounded-sm border border-border p-0.5"
-            role="radiogroup"
-            aria-label="卖法（档位）"
-            title={
-              props.platform
-                ? `只改 ${props.platform} 的卖法：另一个平台的价一动不动`
-                : "改全局默认卖法（没单独设过的平台跟着它）"
-            }
-          >
-            {props.strategies.map((s) => {
-              const name = s.label.split(" —— ")[0]
-              const on = (props.strategy ?? "steady") === s.value
-              return (
-                <button
-                  key={s.value}
-                  type="button"
-                  role="radio"
-                  aria-checked={on}
-                  onClick={() => props.onStrategy?.(s.value)}
-                  title={s.label}
-                  className={cn(
-                    "px-1.5 py-[2px] text-[11px] transition-colors",
-                    on ? "bg-primary/15 text-primary brass" : "text-muted-foreground hover:text-foreground"
-                  )}
-                >
-                  {name}
-                </button>
-              )
-            })}
-          </div>
-        )}
+        {/* AI 开关 + 卖法（档位）：AI 接管时，卖法退成"备用方案" */}
+        <div className="flex items-center gap-1">
+          {ai && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={!!ai.enabled}
+              disabled={!ai.usable}
+              onClick={() => props.onToggleAi?.(!ai.enabled)}
+              title={
+                !ai.usable
+                  ? `AI 还不能用：${ai.reason || "去参数页填 key / 模型 / 接口"}`
+                  : ai.enabled
+                    ? `AI 正在接管定价（${ai.model}）：点一下关掉，回到卖法档位`
+                    : "打开 = 交给大模型定价，卖法只作备用（AI 失效时自动用它）"
+              }
+              className={cn(
+                "rounded-sm border px-1.5 py-[2px] text-[11px] transition-colors",
+                ai.enabled
+                  ? "border-primary/60 bg-primary/15 text-primary brass"
+                  : ai.usable
+                    ? "border-border text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                    : "cursor-not-allowed border-border/50 text-muted-foreground/40"
+              )}
+            >
+              AI
+            </button>
+          )}
+          {props.strategies && props.strategies.length > 0 && (
+            <div
+              className={cn(
+                "flex items-center gap-0.5 rounded-sm border border-border p-0.5 transition-opacity",
+                ai?.enabled && "opacity-60"        // 备用方案：能改，但不是现在说了算的那个
+              )}
+              role="radiogroup"
+              aria-label="卖法（档位）"
+              title={
+                ai?.enabled
+                  ? "AI 接管中：卖法只是**备用**（AI 失效 / 没给出目标时才用它）"
+                  : props.platform
+                    ? `只改 ${props.platform} 的卖法：另一个平台的价一动不动`
+                    : "改全局默认卖法（没单独设过的平台跟着它）"
+              }
+            >
+              {props.strategies.map((s) => {
+                const name = s.label.split(" —— ")[0]
+                const on = (props.strategy ?? "steady") === s.value
+                return (
+                  <button
+                    key={s.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={on}
+                    onClick={() => props.onStrategy?.(s.value)}
+                    title={s.label}
+                    className={cn(
+                      "px-1.5 py-[2px] text-[11px] transition-colors",
+                      on
+                        ? ai?.enabled
+                          ? "bg-muted text-foreground"          // 备用档位：选中但不高亮
+                          : "bg-primary/15 text-primary brass"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    {name}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </div>
 
         {/* 自动 + 倒计时 / 实时 */}
         {status?.realtime ? (

@@ -50,6 +50,8 @@ export interface Status {
   /** AI 决策：开没开 / 上次问到没 / 多少个模型有 AI 目标 */
   ai?: {
     enabled: boolean
+    /** 配置齐不齐（不看开关）：齐了才能点亮开关 */
+    usable?: boolean
     reason: string
     model: string
     prompt: string

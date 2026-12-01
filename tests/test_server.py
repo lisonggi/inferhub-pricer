@@ -155,10 +155,11 @@ class TestBasic(ServerTestBase):
         st = self.get("/api/status")
         self.assertIn("ai", st)
         self.assertFalse(st["ai"]["enabled"])           # 默认关闭
+        self.assertFalse(st["ai"]["usable"])            # 也没有 key -> 开关点不亮
         self.assertEqual(st["ai"]["count"], 0)
         out = self.post("/api/ai/test", {})
         self.assertFalse(out["ok"])
-        self.assertIn("没开", out["error"])
+        self.assertIn("Key", out["error"])
 
         self.put("/api/config", {"ai_enabled": True})
         self.assertTrue(self.get("/api/status")["ai"]["enabled"] is False)  # 还缺 key
@@ -171,7 +172,6 @@ class TestBasic(ServerTestBase):
         self.put("/api/config", {"ai_enabled": False})
         out = self.post("/api/ai/decide", {}, expect=400)
         self.assertIn("没开", out["error"])
-
     def test_ai_decide_asks_the_model_right_now(self):
         """「立即决策」= 现在问，不等定时刷新；只问点到的那个模型。"""
         import time as _t

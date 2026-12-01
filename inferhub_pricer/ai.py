@@ -43,11 +43,9 @@ MAX_WHY = 40                 # 理由只留一句话，表格里放得下
 # ---------------------------------------------------------------------------
 # 配置
 # ---------------------------------------------------------------------------
-def configured(cfg: dict) -> Tuple[bool, str]:
-    """能不能用 AI 决策：(能不能, 为什么不能)。"""
+def ready(cfg: dict) -> Tuple[bool, str]:
+    """配置齐不齐（不看开关）：(齐不齐, 缺什么)。"""
     cfg = cfg or {}
-    if not cfg.get("ai_enabled"):
-        return False, "AI 决策没开"
     if not str(cfg.get("ai_api_key") or "").strip():
         return False, "还没填 AI 的 API Key"
     if not str(cfg.get("ai_model") or "").strip():
@@ -55,6 +53,13 @@ def configured(cfg: dict) -> Tuple[bool, str]:
     if not str(cfg.get("ai_base_url") or "").strip():
         return False, "还没填 AI 接口地址"
     return True, ""
+
+
+def configured(cfg: dict) -> Tuple[bool, str]:
+    """能不能用 AI 决策：(能不能, 为什么不能)。先看开关，再看配置齐不齐。"""
+    if not (cfg or {}).get("ai_enabled"):
+        return False, "AI 决策没开"
+    return ready(cfg)
 
 
 def objective(cfg: dict) -> str:
@@ -582,8 +587,11 @@ class Planner:
 
 
 def test_connection(cfg: dict) -> dict:
-    """界面上「测一下」：问一句最小的请求，确认 key / 地址 / 模型名对得上。"""
-    ok, why = configured(cfg)
+    """界面上「测一下」：问一句最小的请求，确认 key / 地址 / 模型名对得上。
+
+    故意**不看开关**：还没开 AI 的时候也该能先测通，再决定要不要打开。
+    """
+    ok, why = ready(cfg)
     if not ok:
         return {"ok": False, "error": why}
     t0 = time.time()

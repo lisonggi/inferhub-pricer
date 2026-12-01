@@ -1737,7 +1737,8 @@ class Console:
         读数一律来自 state 里的 `ai` 面板（引擎写完就落盘），不依赖某个 Engine 实例。
         """
         cfg = self.cfg
-        on, why = ai_mod.configured(cfg)
+        usable, why = ai_mod.ready(cfg)
+        on, _ = ai_mod.configured(cfg)
         st = self.planner.status()
         panel = Store(self.state).ai_panel()
         items = panel.get("items") or {}
@@ -1745,7 +1746,7 @@ class Console:
         fresh = sum(1 for _m, r in items.items()
                     if now - float((r or {}).get("at") or 0.0) <= ai_mod.TTL_SECONDS)
         job = self.ai_job or {}
-        return {"enabled": on, "reason": why,
+        return {"enabled": on, "usable": usable, "reason": "" if usable else why,
                 "model": str(cfg.get("ai_model") or ""),
                 "prompt": ai_mod.objective(cfg),
                 "thinking": str(cfg.get("ai_thinking") or "default"),
