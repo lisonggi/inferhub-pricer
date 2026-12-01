@@ -132,28 +132,42 @@ def card_index(cards: List[dict]) -> Tuple[Dict[str, dict], Dict[str, dict]]:
     return by_uuid, by_upid
 
 
-def market_snapshot(card: Optional[dict], official: float,
-                    my_pct: Optional[float] = None, my_live: Optional[int] = None,
-                    my_total: Optional[int] = None):
-    """目录卡 -> (主力价折扣%, 主力档家数, 最低价折扣%)。停售行 / 停售探测用这几个数。
+def paused_market(card: Optional[dict], official: float,
+                  my_pct: Optional[float] = None, my_live: Optional[int] = None,
+                  my_total: Optional[int] = None):
+    """停售行看的市场视图（**扣掉我自己之后**的那一本簿）。
 
     **必须把我自己从簿里扣掉**：平台把我们的每一个在架账号都算一个卖家，
     不扣的话"主力家数"里有我一半（实测 2026-11-29：53 家是我 + 18 家对手 = 71）。
     停售恢复的判据就是"主力价回升了没"，拿含我自己的数去比没有任何意义。
+
+    返回 `market.MarketView`（None = 这张卡没有可用的簿）。停售行的每一个数
+    （主力价/家数、最低价/家数、零星、对手总数、次低）都从这一份视图取 ——
+    否则就会出现"主力 95.9% / 131 家，最低也是 95.9% / 0 家"这种自相矛盾
+    （2026-12-02 用户指出的）。
     """
     if not card or not official:
-        return None, 0, None
+        return None
     try:
         units = parse_price_points(card, side="in")
     except Exception:                       # noqa: BLE001
-        return None, 0, None
+        return None
     if not units:
-        return None, 0, None
+        return None
     my_ask = (official * (1 - float(my_pct) / 100.0)) if my_pct else None
     if my_ask:
         units, _removed = market_mod.minus_me(units, (my_ask,), my_live,
                                               my_total=my_total)
-    view = market_mod.view(units, official)
+    return market_mod.view(units, official)
+
+
+def market_snapshot(card: Optional[dict], official: float,
+                    my_pct: Optional[float] = None, my_live: Optional[int] = None,
+                    my_total: Optional[int] = None):
+    """目录卡 -> (主力价折扣%, 主力档家数, 最低价折扣%)。停售恢复判定用这三个数。"""
+    view = paused_market(card, official, my_pct, my_live, my_total)
+    if view is None:
+        return None, 0, None
     return (pct_of(official, view.ref_price) if view.ref_price else None,
             int(view.ref_units or 0),
             pct_of(official, view.floor) if view.floor else None)
@@ -581,8 +595,11 @@ class Pricing:
         pct = _f(row.get("pctOff"))
         store = pause_mod.PauseStore(self.state)
         rec = store.get(model_key)
-        ref_pct, ref_units, floor_pct = market_snapshot(
-            card, official, my_pct=pct, my_live=ctx.my_live, my_total=ctx.my_total)
+        # 停售行的每一个数都从**同一份**市场视图取（主力/最低/零星/对手总数/次低），
+        # 否则会出现"主力 95.9% / 131 家、最低也是 95.9% / 0 家"这种自相矛盾。
+        view = paused_market(card, official, pct, ctx.my_live, ctx.my_total)
+        ref_pct = (pct_of(official, view.ref_price)
+                   if view is not None and view.ref_price else None)
         resume, why = self.resume(rec, model_key, slug, uuid, ref_pct, now, ctx.live)
         if resume:
             row = dict(row)
@@ -600,9 +617,13 @@ class Pricing:
             reason_text=note, model_enabled=False,
             income_total=(ctx.sales.get("amount_by_model") or {}).get(model_key),
             onsale_units=None if ctx.my_live is None else int(ctx.my_live),
-            ref_price=(official * (1 - ref_pct / 100.0) if ref_pct else None),
-            ref_units=int(ref_units or 0),
-            floor=(official * (1 - floor_pct / 100.0) if floor_pct else None),
+            ref_price=None if view is None else view.ref_price,
+            ref_units=0 if view is None else int(view.ref_units or 0),
+            thin_units=0 if view is None else int(view.thin_units or 0),
+            floor=None if view is None else view.floor,
+            floor_units=0 if view is None else int(view.floor_units or 0),
+            second=None if view is None else view.second,
+            sellers=0 if view is None else int(view.sellers or 0),
             pause_until=fields.get("pauseUntil"),
             pause_ref_pct=fields.get("pauseRefPct"),
             pause_gained_pp=fields.get("pauseGainedPp"),

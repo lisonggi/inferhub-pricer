@@ -60,6 +60,23 @@ class TestShouldResume(unittest.TestCase):
         ok, _why = should_resume(rec(ref_pct=95.0, minutes=0), 95.0, NOW + 86400)
         self.assertFalse(ok)
 
+    def test_manual_pause_ignores_market_recovery(self):
+        """「一直停」也不认"市场回升"那条 —— 2026-12-02 线上就是这么自己解开的。
+
+        实测日志：19:51:38 停售（一直停）-> 19:52:03 "自动恢复竞价 —— 市场主力价从
+        95.3% 回到 95%（对手抬回去了 0.3pp）"，25 秒就解开；用户再设一次又解开。
+        """
+        ok, why = should_resume(rec(ref_pct=95.3, minutes=0), 95.0, NOW + 10)
+        self.assertFalse(ok, "一直停不许被市场回升解开")
+        self.assertIn("手动恢复", why)
+
+    def test_manual_pause_status_never_says_resuming(self):
+        r = rec(ref_pct=95.3, minutes=0)
+        text = status_text(r, 95.0, NOW + 10)
+        self.assertIn("一直停", text)
+        self.assertNotIn("正在恢复", text)
+        self.assertFalse(row_fields(r, 95.0)["pauseReady"], "一直停永远不算 ready")
+
     def test_market_price_unknown_keeps_waiting(self):
         self.assertFalse(should_resume(rec(ref_pct=None), None, NOW)[0])
 

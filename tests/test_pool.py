@@ -98,6 +98,24 @@ class TestAggregate(unittest.TestCase):
         self.assertEqual(out["remaining"]["onsale"], 0)
         self.assertEqual(out["pct"]["onsale"], 0.0)
 
+    def test_upstream_counts_come_from_the_platform_summary(self):
+        """每个平台的「在售」用平台摘要（= 引擎决策用的 my_live 那个字段）。
+
+        2026-12-02 线上：账号行自己数 523、平台 `upstreams[].routable` 527、
+        摘要总数 528 —— 界面上三个"在售"互相打架，用户直接问"到底哪个错了"。
+        """
+        rows = [acc(slug="a"), acc(slug="a"), acc(slug="a")]
+        summary = {"totals": {"total": 3, "valid": 3, "invalid": 0, "routable": 3,
+                              "drained": 0, "coolingDown": 0, "unchecked": 0},
+                   "upstreams": [{"upstreamSlug": "a", "total": 3, "valid": 3,
+                                  "invalid": 0, "routable": 2, "drained": 1,
+                                  "coolingDown": 0}]}
+        out = pool.aggregate(rows, summary, now=9.0)
+        up = out["upstreams"][0]
+        self.assertEqual(up["onsale"], 2, "平台上说 2 个在售，就显示 2 个")
+        self.assertEqual(up["drained"], 1)
+        self.assertEqual(out["onsale"], 3, "总数还是摘要的 3")
+
     def test_group_by_upstream(self):
         rows = [acc(slug="a", limit=100, used=20), acc(slug="a", drained="x", limit=50, used=50),
                 acc(slug="b", limit=10, used=0)]

@@ -170,7 +170,11 @@ export function Inspector(props: Props) {
           </div>
           <div className="flex items-center justify-between">
             <span className="text-muted-foreground">还差</span>
-            <span className="num">{row.pauseReady ? "够了，正在恢复" : `${(row.pauseNeedPp ?? 0).toFixed(1)}pp`}</span>
+            <span className="num">
+              {row.pauseUntil === null
+                ? "等你手动恢复"
+                : row.pauseReady ? "够了，正在恢复" : `${(row.pauseNeedPp ?? 0).toFixed(1)}pp`}
+            </span>
           </div>
           <div className="flex items-center justify-between">
             <span className="text-muted-foreground">剩余</span>

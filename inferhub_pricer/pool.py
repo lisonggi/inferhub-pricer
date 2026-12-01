@@ -192,13 +192,17 @@ def aggregate(rows: Iterable[Dict[str, Any]], summary: Optional[Dict[str, Any]] 
     没给（老调用方 / 接口读失败）就退回账号行里的单窗口读数。
     """
     rows = [r for r in (rows or ()) if isinstance(r, dict)]
+    by_up_summary = []
     if isinstance(summary, dict) and "totals" in summary:
-        # `/publisher/pool` 原样传进来：`totals` 就是全池摘要
+        # `/publisher/pool` 原样传进来：`totals` 是全池摘要，`upstreams` 是每个平台的摘要
+        by_up_summary = [u for u in (summary.get("upstreams") or []) if isinstance(u, dict)]
         summary = summary.get("totals") or None
     elif isinstance(summary, dict) and "upstreams" in summary:
-        summary = _merge_summary(summary.get("upstreams") or [])
+        by_up_summary = [u for u in (summary.get("upstreams") or []) if isinstance(u, dict)]
+        summary = _merge_summary(by_up_summary)
     elif isinstance(summary, (list, tuple)):
-        summary = _merge_summary(summary)
+        by_up_summary = [u for u in summary if isinstance(u, dict)]
+        summary = _merge_summary(by_up_summary)
 
     # ---- 计数 ----
     counts = {"total": 0, "onsale": 0, "valid": 0, "invalid": 0, "drained": 0,
@@ -261,6 +265,24 @@ def aggregate(rows: Iterable[Dict[str, Any]], summary: Optional[Dict[str, Any]] 
                 value = None
             if value is not None:
                 counts[key] = int(value)
+
+    # 每个平台同样以平台摘要为准 —— `/publisher/pool` 的 `upstreams[].routable`
+    # 就是引擎决策用的 `my_live`。用账号行自己数会差几个号（冷却/抽干的判定时点
+    # 不同），界面上就会出现三个"在售"互相打架（2026-12-02：行数 523 / 平台 527 /
+    # 摘要总数 528）。
+    for u in by_up_summary:
+        up = by_up.get(str(u.get("upstreamSlug") or ""))
+        if up is None:
+            continue
+        for key, src in (("total", "total"), ("onsale", "routable"), ("valid", "valid"),
+                         ("invalid", "invalid"), ("drained", "drained")):
+            value = u.get(src)
+            if value is None:
+                continue
+            try:
+                up["counts"][key] = int(value)
+            except (TypeError, ValueError):
+                pass
 
     out: Dict[str, Any] = {"ts": now, **counts,
                            "remaining": {}, "limit": {}, "pct": {}, "readings": {}}

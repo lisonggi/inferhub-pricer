@@ -211,13 +211,18 @@ class TestCycle(unittest.TestCase):
     def test_disabled_model_shows_up_as_paused(self):
         """enabled=false（停售）-> 不参与比价、不改价，但**要留一行**让用户能点"恢复"。"""
         rows = [row(pct=80.0, enabled=False, enabledProviderCount=0)]
-        hub = FakeHub(market={}, cards=[card([[2.0, 3]])], pool=pool(), asks=asks(rows=rows))
+        hub = FakeHub(market={}, cards=[card([[1.5, 8]])], pool=pool(), asks=asks(rows=rows))
         report = ih.Engine(hub, cfg(), {}, LOG).run(live=False)
         self.assertEqual(len(report.rows), 1)
         r = report.rows[0]
         self.assertEqual(r.reason, "hold_paused")
         self.assertFalse(r.model_enabled)
         self.assertEqual(hub.writes, [])                       # 停售期间绝不写价
+        # 主力 / 最低 / 同价对手都从**同一份**视图来：同一个价位不能两个数
+        # （2026-12-02 用户报的「主力 95.9% / 131 家，最低 95.9% / 0 家」）
+        self.assertEqual(r.floor_units, 8, "最低价那一档的家数不能是空的")
+        self.assertEqual(r.ref_units, 8)
+        self.assertEqual(r.sellers, 8, "对手总数也要有")
 
     def test_every_decision_is_written_in_the_same_round(self):
         """没有「单轮改价上限」这回事：算出来几个就下发几个，一个都不许顺延。"""
