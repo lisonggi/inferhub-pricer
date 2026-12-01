@@ -238,8 +238,27 @@ class TestPlanner(unittest.TestCase):
 
         p = ai.Planner(dict(CFG), send=send)
         self.assertTrue(p.refresh(cards, 1000.0, wait=True))
-        self.assertEqual(len(calls), 2)                  # 20 / 16 = 2 批
+        want = -(-len(cards) // ai.BATCH_SIZE)              # 分批数
+        self.assertEqual(len(calls), want)
         self.assertEqual(len(p.targets(1000.0)), 20)
+
+    def test_one_failed_batch_does_not_discard_the_others(self):
+        """某一批超时，不该把前面几批已经拿到的目标一起丢掉。"""
+        cards = {f"cc/m{i}": card(model=f"cc/m{i}") for i in range(20)}
+        state = {"n": 0}
+
+        def send(cfg, messages):
+            state["n"] += 1
+            if state["n"] == 1:
+                raise RuntimeError("The read operation timed out")
+            text = messages[1]["content"]
+            hit = [k for k in cards if k in text]
+            return json.dumps({"decisions": [{"model": k, "pctOff": 80.0} for k in hit]})
+
+        p = ai.Planner(dict(CFG), send=send)
+        self.assertTrue(p.refresh(cards, 1000.0, wait=True))
+        self.assertEqual(len(p.targets(1000.0)), 20 - ai.BATCH_SIZE)
+        self.assertIn("timed out", p.status()["error"])
 
     def test_missing_models_keep_their_previous_target(self):
         """模型这次漏答了几个：那些行保留上一次的目标，别在 AI 价 / 档位价之间来回跳。"""

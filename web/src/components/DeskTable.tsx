@@ -438,16 +438,21 @@ export function DeskTable(props: Props) {
               <span
                 className={cn(
                   "flex items-center gap-1",
-                  props.ai.degraded || props.ai.jobError || props.ai.error ? "text-warning" : "text-up"
+                  props.ai.degraded || props.ai.jobError || (props.ai.error && props.ai.count === 0)
+                    ? "text-warning"
+                    : "text-up"
                 )}
                 title={
-                  props.ai.jobError || props.ai.error
-                    ? `AI 决策失败：${props.ai.jobError || props.ai.error}\n已回落到系统档位（价格照常调）`
+                  props.ai.jobError
+                    ? `立即决策失败：${props.ai.jobError}\n价格照旧（不会因为 AI 失败而停卖）`
                     : props.ai.degraded
                       ? `AI 已经 ${Math.round((props.ai.age ?? 0) / 60)} 分钟没给出新目标：\n` +
                         `价格还在用最后一次目标（最多 15 分钟），之后由卖法档位接管`
-                      : `AI 决策：${props.ai.model}（思考 ${THINKING_LABEL[props.ai.thinking ?? "default"] ?? "默认"}）` +
-                        ` · 已有 ${props.ai.count} 个模型的目标价\n目标：${props.ai.prompt}`
+                      : props.ai.error
+                        ? `AI 最近一次没拿全结果：${props.ai.error}\n` +
+                          `仍在用已经拿到的 ${props.ai.count} 个目标（价格不会因此停）`
+                        : `AI 决策：${props.ai.model}（思考 ${THINKING_LABEL[props.ai.thinking ?? "default"] ?? "默认"}）` +
+                          ` · 已有 ${props.ai.count} 个模型的目标价\n目标：${props.ai.prompt}`
                 }
               >
                 <Sparkles className="h-3 w-3" aria-hidden="true" />

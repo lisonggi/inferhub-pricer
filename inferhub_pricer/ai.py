@@ -32,8 +32,8 @@ REFRESH_SECONDS = 120        # 同一份行情最多这么久问一次大模型
 TTL_SECONDS = 900            # 一条 AI 目标最多采信这么久（之后由档位接管）
 DEGRADE_SECONDS = 600        # 这么久没有新目标 = 认定 AI 失效（状态里标红；价格仍用最后的目标到 TTL）
 BACKOFF_SECONDS = 180        # 问失败之后这么久不再问（避免每拍都打一个挂掉的接口）
-TIMEOUT_SECONDS = 40         # 单次请求超时（思考型模型很慢）
-BATCH_SIZE = 10              # 一次问几个模型：太多会被输出长度截断（思考型模型的思考也算长度）
+TIMEOUT_SECONDS = 60         # 单次请求超时（思考型模型很慢；只跑在后台线程里，不占定价）
+BATCH_SIZE = 8               # 一次问几个模型：太多会被输出长度/超时截断（思考也算长度）
 WAIT_BUDGET_SECONDS = 60     # 整轮模式（同步等）最多耗这么久，剩下的模型下次再说
 BG_BUDGET_SECONDS = 180      # 实时模式（后台线程）可以问久一点，但也要收手
 MAX_TOKENS = 4096            # 单次输出预算（思考型模型的思考也算在里面）
@@ -530,12 +530,19 @@ class Planner:
             # finish_reason=length、content 为空），所以分批。
             deadline = time.time() + budget
             enough = True
+            errs = []
             for i in range(0, len(todo), BATCH_SIZE):
                 batch = dict(todo[i:i + BATCH_SIZE])
                 if i and time.time() > deadline:
                     enough = False
                     break                    # 预算到了：先用手上这批，下次再问剩下的
-                text = self._send(self.cfg, build_messages(self.cfg, batch))
+                try:
+                    text = self._send(self.cfg, build_messages(self.cfg, batch))
+                except Exception as e:       # noqa: BLE001
+                    # 某一批超时/报错不该把前面几批已经拿到的目标一起丢掉
+                    errs.append(str(e)[:160])
+                    self.log.warn(f"AI 决策：这一批（{len(batch)} 个模型）失败，继续下一批: {e}")
+                    continue
                 if not snippet:
                     snippet = (text or "").strip().replace("\n", " ")[:160]
                 done = parse(text, batch)
@@ -544,8 +551,12 @@ class Planner:
                     for model in done:
                         self._fps[model] = _fp(batch[model])
             if not got:
-                raise RuntimeError("返回里没有可用的决策（不是 JSON / 没认得模型）"
+                raise RuntimeError(errs[-1] if errs else
+                                   "返回里没有可用的决策（不是 JSON / 没认得模型）"
                                    + (f"：{snippet}" if snippet else "：返回是空的"))
+            if errs:
+                with self._lock:
+                    self._err = errs[-1]
             if not enough:
                 self.log.info(f"AI 决策：这一轮只问了 {len(got)}/{len(todo)} 个模型"
                               f"（耗时到上限，剩下的下一轮接着问）")
@@ -558,7 +569,8 @@ class Planner:
             with self._lock:
                 self._busy = False
         with self._lock:
-            self._err = ""
+            # 部分批次失败时保留那句错误（界面上能看到"没拿全"），但目标照常更新
+            self._err = errs[-1] if errs else ""
             self._at = now
             # 保留没被这次回答覆盖的旧目标（它们各自到期就自然失效）——
             # 否则"模型这次漏答了几个"会让那些行在 AI 价 / 档位价之间来回跳。
