@@ -264,7 +264,7 @@ python scripts/check.py          # 语法检查 + 全部单元测试 + 决策自
 python scripts/check.py --web    # 再加上前端构建
 ```
 
-- 674 条测试全部**离线**：`tests/fake_platform.py` 提供 `FakeHub`（静态 / 可注入失败）
+- 675 条测试全部**离线**：`tests/fake_platform.py` 提供 `FakeHub`（静态 / 可注入失败）
   与 `SimPlatform`（会响应改价，用于闭环收敛仿真）。
 - 契约类测试：`test_rowview.py`（字段表 ↔ `types.ts` ↔ golden）、`test_terms.py`
   （一个词一个意思）、`test_reason_kind.py`（原因码必须分类）、`test_secrets.py`

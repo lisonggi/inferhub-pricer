@@ -526,6 +526,15 @@ class TestControlUsesAI(unittest.TestCase):
         self.assertIn("AI 想降到", d.reason_text)
         self.assertIn("不领跌", d.reason_text)
 
+    def test_action_reason_names_the_ai_target_too(self):
+        """真正改价那一行也必须说是 AI 定的，不能又变回「按档位抬价」。"""
+        facts = make_facts(official=10.0, my_pct=85.0, book=((2.0, 30),), my_live=1)
+        d = decide(facts, make_est(facts.model), resolve({"strategy": "steady"}, "cc/m1"),
+                   ai=(80.0, "抬回主力"))
+        self.assertEqual(d.action, SET)
+        self.assertIn("AI 目标 80%", d.reason_text)
+        self.assertNotIn("档", d.reason_text)
+
 
 class TestEngineUsesAI(unittest.TestCase):
     """整轮里：第一拍喂数据、第二拍起用 AI 目标；AI 挂了就按档位跑。"""

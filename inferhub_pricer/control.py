@@ -470,9 +470,8 @@ def decide(facts, est, p: dict, ai: Optional[Tuple[float, str]] = None) -> Decis
     lock_left = 0.0 if not facts.manual_until else float(facts.manual_until) - time.time()
     if lock_left > 0:
         mins = max(1, int(math.ceil(lock_left / 60.0)))
-        return _hold(base, Reason.HOLD_MANUAL, note_head,
-                     f"这个价是你手动定的（{fmt(my_pct, 1)}%）：{mins} 分钟内引擎不覆盖它；"
-                     f"{who}，解锁后才会往它对齐（换档位会立刻解锁）",
+        return _hold(base, Reason.HOLD_MANUAL,
+                     _join(note_head, f"{who}，解锁后才会往它对齐（换档位会立刻解锁）"),
                      text=f"手动价 {fmt(my_pct, 1)}%，锁定 {mins} 分钟内不覆盖")
 
     # ---- 6) 档位锚点：把挂价对齐到"这一档该在的那一格" --------------------
@@ -484,9 +483,9 @@ def decide(facts, est, p: dict, ai: Optional[Tuple[float, str]] = None) -> Decis
 
     if my_pct is None:
         # 平台给了挂单价却没给 pctOff（极少数行）：直接挂到锚点，不猜方向
-        return _emit(base, anchor, bounds, Reason.MATCH,
-                     _join(note_head, f"{who}：直接挂到 {fmt(anchor, 1)}%"),
-                     up=(mode != "shy"))
+        return _emit(base, anchor, bounds, Reason.MATCH, note_head,
+                     up=(mode != "shy"),
+                     text=f"{who}：直接挂到 {fmt(anchor, 1)}%")
 
     drift = round(float(anchor) - my_pct, 1)
     if abs(drift) < 0.05:
@@ -499,13 +498,12 @@ def decide(facts, est, p: dict, ai: Optional[Tuple[float, str]] = None) -> Decis
         if abs(fixed - my_pct) > 1e-9:
             cut = fixed > my_pct
             why = ("超出最高折扣" if raising else "超出平台允许的最贵价")
+            line = (f"{who} 就是 {fmt(my_pct, 1)}%，"
+                    f"但它是违规价（{why}：允许 {fmt(bounds.lo, 1)}% ~ "
+                    f"{fmt(bounds.hi, 1)}%）：先收进区间 -> {fmt(fixed, 1)}%")
             return _emit(base, fixed, bounds,
                          Reason.UNDERCUT if cut else Reason.RAISE_MARKET,
-                         _join(note_head,
-                               f"{who} 就是 {fmt(my_pct, 1)}%，"
-                               f"但它是违规价（{why}：允许 {fmt(bounds.lo, 1)}% ~ "
-                               f"{fmt(bounds.hi, 1)}%）：先收进区间 -> {fmt(fixed, 1)}%"),
-                         up=cut, capped=True)
+                         note_head, up=cut, capped=True, text=line)
         if ai_pct is not None:
             text = (f"{who} 已经挂上了：停在 {fmt(my_pct, 1)}%，不动"
                     f"（主力价（系统估）{fmt(ref_pct, 1)}%）")
@@ -531,8 +529,8 @@ def decide(facts, est, p: dict, ai: Optional[Tuple[float, str]] = None) -> Decis
                     else f"「{label}」档的锚点是 {fmt(anchor, 1)}%")
             tail = (f"但市场最低价 {fmt(rival_floor, 1)}% 就在我这个价上"
                     if rival_floor is not None else "但簿里没有比我更便宜的对手")
-            text = f"{head}，{tail}：不领跌，先不动"
-            return _hold(base, Reason.HOLD_LEADING, note_head, text, text=text)
+            return _hold(base, Reason.HOLD_LEADING, _join(note_head, f"{head}，{tail}"),
+                         text=f"{head}：不领跌，先不动")
 
     if actual_cut:
         # 稳价档的让价就是"跟到主力价本身"；抢单/压价/清仓才是真的比主力便宜
@@ -542,14 +540,19 @@ def decide(facts, est, p: dict, ai: Optional[Tuple[float, str]] = None) -> Decis
         reason = Reason.RAISE_MARKET
     verb = "让" if actual_cut else "抬"
     clamped = abs(want - anchor) > 1e-9
-    tail = (f"（锚点 {fmt(anchor, 1)}%，被护栏夹到 {fmt(want, 1)}%）" if clamped
-            else f"（锚点 {fmt(anchor, 1)}%）")
-    head = (f"AI 目标 {fmt(anchor, 1)}%" if ai_pct is not None
-            else f"「{label}」档：主力价 {fmt(ref_pct, 1)}%")
-    return _emit(base, want, bounds, reason,
-                 _join(note_head,
-                       f"{head}，从 {fmt(my_pct, 1)}% {verb}到 {fmt(want, 1)}%{tail}"),
-                 up=actual_cut, capped=clamped)
+    if ai_pct is not None:
+        # AI 接管时：文案的主角是 AI 的目标，主力价只作为参考数字出现。
+        head = f"AI 目标 {fmt(anchor, 1)}%"
+        tail = f"（被护栏夹到 {fmt(want, 1)}%）" if clamped else ""
+        note = _join(note_head, f"{head}（主力价（系统估）{fmt(ref_pct, 1)}%）")
+    else:
+        head = f"「{label}」档：主力价 {fmt(ref_pct, 1)}%"
+        tail = (f"（锚点 {fmt(anchor, 1)}%，被护栏夹到 {fmt(want, 1)}%）" if clamped
+                else f"（锚点 {fmt(anchor, 1)}%）")
+        note = _join(note_head, f"「{label}」档（锚点 {fmt(anchor, 1)}%）")
+    return _emit(base, want, bounds, reason, note,
+                 up=actual_cut, capped=clamped,
+                 text=f"{head}，从 {fmt(my_pct, 1)}% {verb}到 {fmt(want, 1)}%{tail}")
 
 
 # ---------------------------------------------------------------------------
