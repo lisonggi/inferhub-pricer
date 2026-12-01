@@ -84,6 +84,8 @@ class ModelResult:
     ai_pct_off: Optional[float] = None
     ai_note: str = ""
     learned: str = ""        # 自我学习：这个模型在各个价位上的实测成交
+    my_units: int = 0        # 我在这一档挂了多少个号（= 扣自己时从簿里扣掉的）
+    sales_per100: Optional[float] = None   # 每 100 个号 30 分钟成交几笔
     sales_rate: Optional[float] = None
     target_pct_off: Optional[float] = None
     target_price: Optional[float] = None
@@ -341,15 +343,22 @@ class Pricing:
                       if my_pct is not None and abs(pct - float(my_pct)) <= 1e-9)
         lo, _ = effective_min_pct(self.cfg, facts.model)
         hi, _ = effective_max_pct(self.cfg, facts.model)
+        # 我的挂单量：从簿里扣掉的那几家就是"我在这一档挂了多少个号"。
+        # 没有它，"30 分钟成交 3 笔"看起来像"卖得动"—— 但 3 笔 / 241 个号其实是没量。
+        mine = int(facts.removed or 0)
+        sales = int(facts.my_sales or 0)
+        per100 = round(100.0 * sales / mine, 1) if mine > 0 else None
         return {"model": facts.model, "my": my_pct,
                 "myAge": int(mine_age) if mine_age else None,
                 "myUnits": at_mine,                       # 和我同一档的对手家数
+                "mine": mine,                             # 我在这一档挂了多少个号
+                "per100": per100,                         # 每 100 个号 30 分钟成交几笔
                 "ref": pc(facts.ref_price), "refUnits": int(facts.ref_units or 0),
                 "floor": pc(facts.floor), "floorUnits": int(facts.floor_units or 0),
                 "below": below,                           # 比我便宜的对手家数
                 "sellers": int(facts.sellers or 0),
                 "book": " > ".join(f"{pct:.1f}×{c}" for pct, c in cheapest),
-                "sales": int(facts.my_sales or 0), "lastSaleAgo": facts.last_sale_ago,
+                "sales": sales, "lastSaleAgo": facts.last_sale_ago,
                 "hist": hist,                             # 我自己在这个价位的实测成交
                 "lo": lo, "hi": hi,
                 "strategy": control.STRATEGY_LABEL.get(control.strategy_of(p), "")}
@@ -454,6 +463,9 @@ class Pricing:
         result.ai_pct_off = d.ai_pct_off
         result.ai_note = d.ai_note
         result.learned = hist
+        result.my_units = int(facts.removed or 0)
+        if result.my_units > 0:
+            result.sales_per100 = round(100.0 * result.farm_sales / result.my_units, 1)
 
         self._log(ctx, d, result, facts, est, blocked)
         if blocked:

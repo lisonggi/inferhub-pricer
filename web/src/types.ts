@@ -223,6 +223,10 @@ export interface Row {
   aiNote: string
   /** 自我学习：这个模型在各个价位上的实测成交（如 "81.0:2单/1.3h 82.0:0单/0.6h"） */
   learned: string
+  /** 我在这一档挂了多少个号（扣自己时从簿里扣掉的） */
+  myUnits: number
+  /** 每 100 个号 30 分钟成交几笔（判断"卖得动"的尺度；没有挂单量时为 null） */
+  salesPer100: number | null
   /** 我这个模型的成交速率（笔/分钟） */
   salesRate: number | null
   action: "set" | "hold" | "skip"

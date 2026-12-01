@@ -39,6 +39,8 @@
     "aiPctOff",
     "aiNote",
     "learned",
+    "myUnits",
+    "salesPer100",
     "strategyLabel",
     "anchorPctOff",
     "action",
@@ -254,6 +256,16 @@
       "from": "learned",
       "round": null,
       "note": "这个模型在各个价位上的实测成交（挂了多久、出了几单）"
+    },
+    "myUnits": {
+      "from": "my_units",
+      "round": 0,
+      "note": "我在这一档挂了多少个号（扣自己时从簿里扣掉的）"
+    },
+    "salesPer100": {
+      "from": "sales_per100",
+      "round": 1,
+      "note": "每 100 个号 30 分钟成交几笔（判断'卖得动'的尺度）"
     },
     "strategyLabel": {
       "from": "strategy_label",

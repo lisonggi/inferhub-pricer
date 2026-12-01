@@ -293,6 +293,20 @@ export function Inspector(props: Props) {
             title="大模型这一次给这个模型的目标折扣（它只换锚点，折扣范围 / 不领跌 / 熔断 照旧）"
           />
         )}
+        <Field
+          label="我的挂单量"
+          value={`${row.myUnits ?? 0} 个号`}
+          title="我在这一档挂了多少个号（平台把每个在架账号算一个卖家，扣自己时扣的就是这些）"
+        />
+        <Field
+          label="成交 / 100 号"
+          value={
+            row.salesPer100 === null || row.salesPer100 === undefined
+              ? "—"
+              : `${row.salesPer100.toFixed(1)} 笔 / 30 分钟`
+          }
+          title="每 100 个号 30 分钟成交几笔：AI 判断'卖得动'用的是这个比例，不是成交笔数。≥3 笔算卖得动，<1 笔算没量"
+        />
         {row.learned ? (
           <Field
             label="实测成交"

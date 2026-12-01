@@ -30,10 +30,12 @@ CFG = {"ai_enabled": True, "ai_api_key": "sk-test", "ai_model": "m",
 
 
 def card(model="cc/m1", my=81.4, ref=81.4, floor=81.4, lo=50.0, hi=99.0,
-         ref_units=199, floor_units=199, sellers=254, sales=3, last=120):
+         ref_units=199, floor_units=199, sellers=254, sales=3, last=120,
+         mine=199, per100=1.5):
     return {"model": model, "my": my, "ref": ref, "refUnits": ref_units,
             "floor": floor, "floorUnits": floor_units, "sellers": sellers,
-            "lo": lo, "hi": hi, "strategy": "稳价", "sales": sales, "lastSaleAgo": last}
+            "lo": lo, "hi": hi, "strategy": "稳价", "sales": sales, "lastSaleAgo": last,
+            "mine": mine, "per100": per100}
 
 
 class TestConfig(unittest.TestCase):
@@ -72,6 +74,23 @@ class TestPrompt(unittest.TestCase):
         self.assertIn("199", text)          # 主力档家数
         self.assertIn("不领跌", text)        # 护栏必须写在提示词里
         self.assertEqual(msgs[0]["role"], "system")
+
+    def test_sales_are_scaled_by_my_units(self):
+        """3 笔成交 / 241 个号 = 没量。这个比例必须给到模型，否则它会以为卖得动。"""
+        cards = {"cc/m1": {**card(), "mine": 241, "per100": 1.2}}
+        line = ai.build_messages(CFG, cards)[1]["content"]
+        self.assertIn("241个号", line)
+        self.assertIn("每100个号1.2笔", line)
+
+    def test_prompt_does_not_treat_any_sale_as_demand(self):
+        """线上（2026-12-01）：241 个号只出几单，AI 却写"有成交稳价"不动。
+
+        提示词不能把"有成交"等同于"卖得动"，必须按每 100 个号的成交率判断。
+        """
+        p = ai.SYSTEM_PROMPT
+        self.assertIn("每 100 个号", p)
+        self.assertIn("被压住", p)
+        self.assertNotIn("我有成交 → 这个价卖得动", p)
 
     def test_the_users_objective_comes_first(self):
         """用户那句话是最高优先级：必须在系统提示词的开头，而且两处都有。"""
@@ -568,6 +587,9 @@ class TestEngineUsesAI(unittest.TestCase):
 
         second = eng.run(live=False)
         self.assertTrue(seen, "第二拍该把上一拍的行情喂给大模型")
+        prompt = json.dumps(seen[0], ensure_ascii=False)
+        self.assertIn("个号", prompt)                 # 我这一档挂了多少个号
+        self.assertIn("每100个号", prompt)            # 成交按挂单量折算
         row2 = second.rows[0]
         self.assertEqual(row2.ai_pct_off, 77.0)
         self.assertEqual(row2.ai_note, "对手多")
