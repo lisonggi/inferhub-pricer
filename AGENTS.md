@@ -34,7 +34,7 @@ ssh srv         # 进不去就看下面的"进不去服务器"兜底
 # 4) 克隆 + 构建 + 自检
 git clone git@github.com:lisonggi/inferhub-pricer.git
 cd inferhub-pricer/web; npm ci; npm run build; cd ..
-python scripts/check.py --web                 # 语法 + 单测（696 条）+ 决策自检 + 前端构建
+python scripts/check.py --web                 # 语法 + 单测（700 条）+ 决策自检 + 前端构建
 ```
 
 **本机还要重建的东西（脚本已经备份在 `deploy/local/`，见那里的 README）**：
@@ -150,9 +150,13 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 ```
 
 > `safety` 的「价格异常」只拦**算错**：**抬价**不算（不亏钱）、被你自己设的折扣范围
-> 夹到边界的价（`capped`，界面上标「封顶」）也不算 —— 那是人的配置。
+> 夹到边界的价（`capped` / `range_clamped`）也不算 —— 那是人的配置。
 > 2026-12-01 线上：范围设成 90~99、平台价 83.3，引擎把它收进区间到 90，
 > 90 比最低价深 6.7pp，被判成异常，价格永远收不进区间。
+>
+> 两个标记别混：`capped`（「封顶」）**只表示顶到最高折扣 / 绝对底价那一端**；
+> 顶到最低折扣（最贵那一端）是 `range_clamped`，界面文案写「已经是你允许的最贵价」，
+> 不能写"已经到最高折扣"（不然用户去放宽最高折扣，怎么点都没用）。
 
 
 决策规则是一条**六道门**的链（**顺序不能改**，完整版 + 状态表见 `docs/core-logic.md`）：
@@ -432,7 +436,7 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 | `inferhub_pricer/market.py` | **市场唯一算法**：`collapse`/`minus_me`（扣自己）/`legit`（剔恶意竞价）/`view`（最低价/主力价） | 撮合簿与公开挂单两条管线都走它；**不许**再各写一份 |
 | `inferhub_pricer/webapp.py` | 控制台后端（`Console`、SSE、`/api/*`） | `--demo` 必须 `persist=False`，绝不碰真实 config/state |
 | `inferhub_pricer/log.py` | 结构化日志 + 轮转 + SSE sink | 接收器抛异常不能影响调价 |
-| `web/src/**` | 前端「出价台」（Vite + React + 少量 shadcn 原语） | 折扣为主、价格为辅；**颜色/字号/间距只用 `index.css` 里的 token**；数字用 `AnimatedNumber` 平滑滚动（钱包 / 收入）；**涨跌色 = 涨红跌绿**（`.text-rise`/`.text-fall`，只给收入；`.text-up`/`.text-down` 是「好/坏」语义，别混用；收益不染涨跌色）；`types.ts` 的 `Row` 由 `tests/test_rowview.py` 与字段表逐键对账；不许出现原因码字面量（`tests/test_reason_kind.py` 会扫） |
+| `web/src/**` | 前端「出价台」（Vite + React + 少量 shadcn 原语） | 折扣为主、价格为辅；**颜色/字号/间距只用 `index.css` 里的 token**；数字用 `AnimatedNumber` 平滑滚动（钱包 / 收入）；**涨跌色 = 涨红跌绿**（`.text-rise`/`.text-fall`，只给收入；`.text-up`/`.text-down` 是「好/坏」语义，别混用；收益不染涨跌色）；`types.ts` 的 `Row` 由 `tests/test_rowview.py` 与字段表逐键对账；不许出现原因码字面量（`tests/test_reason_kind.py` 会扫）；**参数页保存只发改过的键**（`App.tsx` 的 `changedCfg`）—— 整份回写会把 AI 开关 / 折扣范围 / 平台卖法这些「别处改过的设置」悄悄覆盖掉 |
 | `deploy/**` | **服务器上那套部署文件的备份**（`Dockerfile.deploy` / `_deploy.sh` / `docker-compose.yml` / 网关 nginx conf），以及本机 `cmdwrap.ps1`（`deploy/local/`） | 只读备份，线上/本机那份才是权威；见 §10.5 |
 | `tests/**` | 单元 + 契约测试（`FakeHub` / `SimPlatform`） | 新增行为必须带测试；`test_layout.py` 会校验 sdist 清单 / release `cp` 行 / 示例配置 / 文档链接 |
 
@@ -486,9 +490,10 @@ git push origin main; git push origin v4.6.1
 3. 删参数：从 `SPECS` 删掉即可，老 `config.json` 里的键由 `prune()` 自动丢弃并记日志
 4. 老配置缺新键由 `fill_defaults()` 补默认值（CLI 与 Console 都会走）
 5. 参数是用户的钱包：**默认值必须保守**（默认 `dry_run=true`）
-6. 核心参数只该跟"钱"有关，`tests/test_params.py` 钉着上限（现在 8 个：dry_run /
+6. 核心参数只该跟"钱"有关，`tests/test_params.py` 钉着上限（现在 10 个：dry_run /
    auto_run / interval_seconds / strategy / max_pct_off / min_pct_off /
-   min_price_pct_of_official / suspicious_price_pct_of_official）
+   min_price_pct_of_official / suspicious_price_pct_of_official /
+   ai_enabled / ai_prompt）
 7. 想在参数面板里藏掉某个键（只留内部默认值）：`Spec(..., hidden=True)` ——
    折扣范围就是这么处理的（`max_pct_off` / `min_pct_off` / 两张单模型表都 hidden，
    用户在「挂单决策」页按模型设，见 §12）

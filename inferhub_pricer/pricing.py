@@ -351,12 +351,11 @@ class Pricing:
         win = float(facts.my_window or 1800.0)
         per_hour = round(sales * 3600.0 / win, 1) if win > 0 else None
         # 比我便宜的那批"有没有分量"：一两家零星的根本吃不下需求，跟着他们让价只是白送利润
-        # （AGENTS §2.2 的不对称亏损）。至少到我号数的 1/10、且不少于 3 家，才算被压住。
-        need = max(3, int(round(mine / 10.0))) if mine else 3
-        pressed = "压住" if below >= need else ("零星" if below else "")
+        # （AGENTS §2.2 的不对称亏损）。规则只有一份：`ai.press_label()`。
+        pressed = ai_mod.press_label(below, mine)
         return {"model": facts.model, "my": my_pct,
                 "myAge": int(mine_age) if mine_age else None,
-                "myUnits": at_mine,                       # 和我同一档的对手家数
+                "rivalsAtMine": at_mine,                  # 和我同一档的**对手**家数
                 "mine": mine,                             # 我在这一档挂了多少个号
                 "per100": per100,                         # 每 100 个号 30 分钟成交几笔
                 "perHour": per_hour,                      # 折成"单/小时"（和我的实测同一把尺）

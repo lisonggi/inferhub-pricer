@@ -138,8 +138,10 @@ REASON_TEXT = {
     Reason.HOLD_COOLDOWN: "刚改过价，冷却完再下发",
     # 安全层熔断
     Reason.HOLD_HALTED: "系统自己熔断了：连续多轮往同一个方向改价，休息一下",
-    Reason.HOLD_BUDGET: "系统自己熔断了：今天的让价额度用完，明天恢复",
-    Reason.HOLD_ABSURD: "系统自己熔断了：算出来的价格不合理，已拒绝",
+    # 下面两条**不是熔断**（没有需要"解除"的东西，下一轮/明天自己重判）：
+    # 界面上的「解除熔断」只对 HOLD_HALTED 有效，文案不能把它们叫成熔断。
+    Reason.HOLD_BUDGET: "今天的让价额度用完了：这一轮不再往便宜里走，明天自动恢复",
+    Reason.HOLD_ABSURD: "算出来的价格不合理（像是算错了），这一轮已拒绝，下一轮重算",
     # 数据新鲜度
     Reason.HOLD_STALE_DATA: "这一轮读到的数据已经旧了（算得太慢），先不改价：下一轮重新读一遍再决定",
 }
@@ -363,6 +365,10 @@ class Decision:
     strategy: str = ""                       # 这一行用的是哪个档位
     delta_pp: Optional[float] = None
     capped: bool = False
+    # 这个目标是被**你设的折扣范围**改过的（夹到边界 / 从区间外收进来）。
+    # `capped` 只表示"被最高折扣挡住"，这个标记更宽：它告诉安全层"落点是人的配置，
+    # 不是代码算错"，所以「价格异常」不该拦它（见 safety.screen）。
+    range_clamped: bool = False
     model_enabled: bool = True
     reason_text: str = ""     # 决策原因的中文整句（Web 只显示这个）
     note: str = ""
@@ -434,7 +440,7 @@ def decide(facts, est, p: dict, ai: Optional[Tuple[float, str]] = None) -> Decis
     ref_pct = _pct_of_price(official, ref) or _pct_of_price(official, floor)
     floor_pct = _pct_of_price(official, floor)
 
-    # ---- 4) 恶意砸价 / 僵尸挂单 -----------------------------------------
+    # ---- 4) 恶意砸价 / 僵尸挂单（只解释，不另开门）-------------------------
     # 判据在 market.legit()（唯一实现）：整本簿都低于绝对砸价线 -> 不跟（上面第 3 道）；
     # 只有最便宜那档是僵尸 -> 已经剔掉、改用下一档，这里只补一句说明。
     note_head = _join(note_head, facts.market_note)
@@ -444,6 +450,7 @@ def decide(facts, est, p: dict, ai: Optional[Tuple[float, str]] = None) -> Decis
     anchor = anchor_pct(mode, ref_pct, floor_pct, _ladder(facts, bounds))
     ai_note = ""
     ai_pct: Optional[float] = None
+    ai_clamped = False
     if ai is not None:
         # 大模型给的价只当"锚点"用：先按 0.1 格吸附、收进折扣范围，
         # 剩下的（不领跌 / 熔断 / 冷却 / 绝对底价）全走原来的门。
@@ -454,10 +461,14 @@ def decide(facts, est, p: dict, ai: Optional[Tuple[float, str]] = None) -> Decis
         if want is not None and math.isfinite(want):
             ai_pct = finalize_pct(want, bounds.lo, bounds.hi,
                                   up=(my_pct is None or want > float(my_pct)))
+            # 大模型想出的价在你设的折扣范围之外 -> 真正的落点是你自己的配置，
+            # 不是"算错了"。安全层靠这个标记把「价格异常」让开（2026-12-01 用户报：
+            # 范围设成 90~99、市场在 83.3，AI 要 92，落点 92，比最低价深 9pp）。
+            ai_clamped = (want < bounds.lo - 1e-9 or want > bounds.hi + 1e-9)
             ai_note = str(ai[1] or "")[:40] if len(ai) > 1 else ""
             anchor = ai_pct
-    base = replace(base, anchor_pct_off=anchor,
-                   ai_pct_off=ai_pct, ai_note=ai_note)
+    base = replace(base, anchor_pct_off=anchor, ai_pct_off=ai_pct, ai_note=ai_note,
+                   range_clamped=ai_clamped)
 
     # 这一行的锚点是谁给的：AI 给了目标就是 AI，否则才是卖法档位。
     # 原因文案必须跟着它走 —— 否则界面上会出现「「稳价」档已对齐（AI：有成交）」
@@ -612,20 +623,37 @@ def _emit(base: Decision, target_pct: float, bounds: Bounds,
     my_pct = base.my_pct_off
     if capped is None:
         capped = abs(want - round(float(target_pct), 1)) > 1e-9
+    # 夹住的是哪一端：hi（最高折扣 / 绝对底价）才叫「封顶」；
+    # lo（最低折扣 / 平台允许的最贵价）是**另一端**，文案不能说成"最高折扣"
+    # （2026-12-01 用户把范围设成 90~99、市场在 83.3：价格被 lo 钉在 90，
+    #   旧文案却说"已经到最高折扣 99%，再让就得先放宽它" —— 完全指错了旋钮）。
+    at_lo = (abs(want - float(bounds.lo)) < 1e-9
+             and abs(float(bounds.lo) - float(bounds.hi)) > 1e-9)
     if my_pct is not None and abs(want - float(my_pct)) < 1e-9:
         # 想去的落点就是现在这个价：这是"已经到了"，不是"价格合适"那句糊话。
         # 被最高折扣/底价夹成这样 -> 那是"封顶"（用户该去放宽上限），不是"已对齐"。
-        return replace(_hold(base, Reason.HOLD_AT_THRESHOLD if capped else Reason.HOLD_AT_TARGET, note,
-                             f"（已经在 {fmt(my_pct, 1)}%，这一档没有可动的空间"
-                             f"：最高折扣 {fmt(bounds.hi, 1)}%）" if capped else "",
-                             text=(f"已经到最高折扣 {fmt(bounds.hi, 1)}%，再让就得先放宽它" if capped
-                                   else f"已经在这个价上了（{fmt(my_pct, 1)}%），不用动")),
-                       capped=capped)
+        if at_lo and not capped:
+            text_, why_ = (f"已经是你允许的最贵价（最低折扣 {fmt(bounds.lo, 1)}%）："
+                           f"想更贵就得先把它调低",
+                           f"（已经在 {fmt(my_pct, 1)}%，这一档没有可动的空间"
+                           f"：最低折扣 {fmt(bounds.lo, 1)}%）")
+        elif capped:
+            text_, why_ = (f"已经到最高折扣 {fmt(bounds.hi, 1)}%，再让就得先放宽它",
+                           f"（已经在 {fmt(my_pct, 1)}%，这一档没有可动的空间"
+                           f"：最高折扣 {fmt(bounds.hi, 1)}%）")
+        else:
+            text_, why_ = (f"已经在这个价上了（{fmt(my_pct, 1)}%），不用动", "")
+        return replace(_hold(base, Reason.HOLD_AT_THRESHOLD if capped else Reason.HOLD_AT_TARGET,
+                             note, why_, text=text_),
+                       capped=capped, range_clamped=capped or at_lo or base.range_clamped)
     price = price_of(official, want)
     # delta = 我的折扣 − 目标折扣：抬价（折扣变小）是正数，让价是负数。界面按这个上色。
     delta = None if my_pct is None else round(my_pct - want, 2)
+    # 顶到 lo 那一端不是「封顶」（那是最低折扣 / 平台允许的最贵价）。
+    capped = bool(capped) and not at_lo
     return replace(base, action=SET, reason=reason, target_pct_off=want,
                    target_price=price, delta_pp=delta, capped=capped,
+                   range_clamped=capped or at_lo or base.range_clamped,
                    reason_text=text or text_for(reason), note=note)
 
 

@@ -57,10 +57,13 @@ def screen(decision, state: dict, now: Optional[float] = None):
     going_deeper = (my_now is None
                     or float(decision.target_pct_off) > float(my_now) + 1e-9)
     # 用户自己设的折扣范围（min/max）夹出来的价是"人的配置"，不是算错：
-    # control 把锚点夹到边界时已经标了 `capped`。那种一律放行 —— 线上实测：
-    # 用户把范围设成 90~99，而平台上的价是 83.3（太贵），引擎把它收进区间到 90，
-    # 90 比最低价 83.3 深 6.7pp，于是被判成"价格异常"，永远收不进区间。
-    if floor and target_price and going_deeper and not decision.capped:
+    # control 把锚点夹到边界时已经标了 `capped` / `range_clamped`（AI 的目标落在
+    # 区间外也算）。那种一律放行 —— 线上实测：用户把范围设成 90~99，而平台上的价是
+    # 83.3（太贵），引擎把它收进区间到 90，90 比最低价 83.3 深 6.7pp，
+    # 于是被判成"价格异常"，永远收不进区间。
+    from_config = bool(getattr(decision, "capped", False)
+                       or getattr(decision, "range_clamped", False))
+    if floor and target_price and going_deeper and not from_config:
         floor_pct = pct_of(decision.official, float(floor)) if decision.official else None
         target_pct = decision.target_pct_off
         too_deep = (floor_pct is not None and target_pct is not None

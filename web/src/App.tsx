@@ -30,6 +30,24 @@ import type {
   AccountInfo, Config, LogLine, MarketSnapshot, Row, Schema, Snapshot, Status,
 } from "@/types"
 
+/**
+ * 只挑出**真的改过**的键。
+ *
+ * 为什么不能把整份配置发回去：AI 开关、折扣范围、每个平台的卖法都由**别的入口**
+ * 直接写配置，浏览器里的这份不一定是最新的；整份回写会把它们悄悄覆盖掉。
+ * 线上真事（2026-12-01）：AI 开着，去参数页点了一次「保存」—— 浏览器里那份
+ * `ai_enabled` 还是旧的 false，于是保存把 AI 关掉了，界面上也不会有任何提示。
+ */
+function changedCfg(before: Partial<Config> | null, after: Partial<Config> | null): Partial<Config> {
+  const out: Partial<Config> = {}
+  if (!after) return out
+  if (!before) return { ...after }
+  for (const key of Object.keys(after) as (keyof Config)[]) {
+    if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) out[key] = after[key]
+  }
+  return out
+}
+
 export default function App() {
   const [status, setStatus] = useState<Status | null>(null)
   const [cfg, setCfg] = useState<Config | null>(null)
@@ -462,9 +480,16 @@ export default function App() {
   const saveCfg = useCallback(
     async (p?: Partial<Config>) => {
       if (!cfg) return
+      // 整份保存只发改过的键（见 changedCfg 的说明）
+      const body = p ?? changedCfg(orig, cfg)
+      if (!p && Object.keys(body).length === 0) {
+        setDirty(false)
+        toast.info("参数没有改动")
+        return
+      }
       setSaving(true)
       try {
-        const res = await api.saveConfig(p ?? cfg)
+        const res = await api.saveConfig(body)
         setCfg(res.config)
         setOrig(res.config)
         setDirty(false)
@@ -488,7 +513,7 @@ export default function App() {
         setSaving(false)
       }
     },
-    [cfg, refreshStatus]
+    [cfg, orig, refreshStatus]
   )
 
   const toggleMode = useCallback(
@@ -527,6 +552,16 @@ export default function App() {
     try {
       await api.saveConfig({ ai_enabled: v })
       setStatus(await api.status())
+      // 浏览器里的那份配置也要跟上：否则它一直带着旧的 ai_enabled，
+      // 之后在参数页点一次「保存」就会把 AI 悄悄关掉（2026-12-01 线上）。
+      // 用户正在编辑参数时不动它的草稿。
+      if (!dirtyRef.current) {
+        const cf = await api.config().catch(() => null)
+        if (cf) {
+          setCfg(cf)
+          setOrig(cf)
+        }
+      }
       toast[v ? "success" : "info"](
         v ? "AI 已接管定价（卖法退成备用）" : "已关掉 AI：按卖法档位定价"
       )

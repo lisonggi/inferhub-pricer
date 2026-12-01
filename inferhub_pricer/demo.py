@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import time
 from typing import Dict, List, Optional
 
 # comps_in 的元素可以是 float（1 个卖家）或 (价位, 卖家数)
@@ -63,6 +64,7 @@ class DemoHub:
         self.calls = 0
         self.demo = True
         self.writes: List[tuple] = []
+        self._t0 = time.time()       # 演示用收益从此开始缓慢增长（收入速率仪表要有读数）
         self._pct: Dict[str, Optional[float]] = {m["upid"]: m["my_pct"] for m in DEMO_MODELS}
         # 假账号列表（账号管理演示用；绝不对真实账号做任何事）
         self._accounts = [
@@ -122,7 +124,12 @@ class DemoHub:
     def pool(self) -> dict:
         self.calls += 1
         slugs = {m["slug"]: m["providers"] for m in DEMO_MODELS}
-        return {"upstreams": [
+        # 演示也要有余额：界面上的「钱包 / 收入」靠 `balances.publisherEarningsUsdc`。
+        # 收益按秒缓慢增长（0.002/秒），这样「收入 $x/时」在 DEMO 里也是活的。
+        earned = 12.0 + 0.002 * max(0.0, time.time() - self._t0)
+        return {"balances": {"publisherEarningsUsdc": f"{earned:.6f}",
+                             "publisher_earnings": f"{earned:.6f}"},
+                "upstreams": [
             {"upstreamSlug": slug, "upstreamPrefix": slug, "upstreamLabel": slug.upper(),
              "total": n, "enabled": n, "valid": n, "routable": n, "avgRemainingPct": 70.0}
             for slug, n in slugs.items()

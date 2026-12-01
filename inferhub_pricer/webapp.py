@@ -1762,14 +1762,25 @@ class Console:
 
     @staticmethod
     def _ai_card(row: dict) -> dict:
-        """快照里的一行 -> 喂给大模型的一行（退化版：没有对手簿时用）。"""
-        return {"model": row.get("model"), "my": row.get("myPctOff"),
+        """快照里的一行 -> 喂给大模型的一行（退化版：引擎那边还没见过这一行时才用）。"""
+        depth = int(row.get("depth") or 0)
+        # 快照里没有"比我便宜几家"：知道有几档更便宜时，拿最低档的家数当合理下界。
+        below = 0 if depth <= 0 else int(row.get("floorUnits") or 1)
+        mine = int(row.get("myUnits") or 0)
+        sales = row.get("farmSales")
+        return {"model": row.get("model"), "my": row.get("myPctOff"), "myAge": None,
                 "ref": row.get("refPctOff"), "refUnits": row.get("refUnits") or 0,
                 "floor": row.get("floorPctOff"), "floorUnits": row.get("floorUnits") or 0,
+                "below": below, "pressed": ai_mod.press_label(below, mine), "mine": mine,
+                "per100": row.get("salesPer100"),
+                "perHour": (round(float(sales) * 2.0, 1)
+                            if isinstance(sales, (int, float)) else None),
+                "win": 1800,
                 "sellers": row.get("sellers") or 0,
+                "sales": sales, "lastSaleAgo": row.get("lastSaleAgo"),
+                "hist": row.get("learned") or "",
                 "lo": row.get("minPctOff"), "hi": row.get("maxPctOff"),
-                "strategy": row.get("strategyLabel") or "",
-                "sales": row.get("farmSales"), "lastSaleAgo": row.get("lastSaleAgo")}
+                "strategy": row.get("strategyLabel") or ""}
 
     def ai_decide(self, models=None) -> dict:
         """「立即决策」：让大模型现在就对这几行重新出价，然后立刻跑一拍把价跟上。

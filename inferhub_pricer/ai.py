@@ -163,6 +163,24 @@ def build_messages(cfg: dict, cards: Dict[str, dict]) -> List[dict]:
 # ---------------------------------------------------------------------------
 # 解析
 # ---------------------------------------------------------------------------
+def press_label(below, mine) -> str:
+    """比我便宜的那批"有没有分量"：`压住` / `零星` / `""`（没人比我便宜）。
+
+    一两家零星的根本吃不下需求，跟着他们让价只是白送利润（AGENTS §2.2 的不对称亏损）。
+    至少到我号数的 1/10、且不少于 3 家，才算被压住。
+    唯一的实现 —— 定时刷新（`pricing._ai_card`）和「立即决策」（`webapp._ai_card`）都用它。
+    """
+    try:
+        n = int(below or 0)
+        units = int(mine or 0)
+    except (TypeError, ValueError):
+        return ""
+    if n <= 0:
+        return ""
+    need = max(3, int(round(units / 10.0))) if units else 3
+    return "压住" if n >= need else "零星"
+
+
 def _bucket(n) -> int:
     """家数（或成交）只按**量级**进指纹：61 家和 62 家、241 和 249 都算同一档市场。
 
@@ -212,7 +230,7 @@ def _fp(card: dict) -> str:
             continue
         if key == "book":
             parts[key] = _book_fp(value)
-        elif key in ("below", "myUnits", "thinUnits", "refUnits", "floorUnits", "sellers"):
+        elif key in ("below", "rivalsAtMine", "thinUnits", "refUnits", "floorUnits", "sellers"):
             parts[key] = _bucket(value)
         else:
             parts[key] = value
@@ -505,6 +523,7 @@ class Planner:
         self._err = ""
         self._busy = False
         self._busy_since = 0.0    # 这一轮从什么时候开始（卡死时的判据）
+        self._gen = 0             # 轮次编号：看门狗重开之后，旧线程的结果一律丢弃
         self._restored = False
         self._fps: Dict[str, str] = {}      # 每个模型上次问过的行情指纹
         self._known: Dict[str, dict] = {}   # 最近一次看到的行情（「立即决策」直接复用）
@@ -591,7 +610,7 @@ class Planner:
         """到期就问一次。`wait=False` 时在后台线程里问，绝不卡住定价那一拍。
 
         `force=True` = 用户点了「立即决策」：**不管**刷新间隔和行情指纹，现在就问。
-        `budget` = 同步等多久（秒）；不给就用默认（整轮 60s / 后台 180s）。
+        `budget` = 同步等多久（秒）；不给就用默认（整轮 150s / 后台 300s）。
         """
         ok, why = configured(self.cfg)
         if not ok:
@@ -633,15 +652,16 @@ class Planner:
             self._ask(cards, now, BG_BUDGET_SECONDS, force)
         except Exception as e:               # noqa: BLE001
             self.log.warn(f"AI 决策失败（用系统档位继续）: {e}")
-        finally:
-            with self._lock:
-                self._busy = False
-                self._busy_since = 0.0
 
     def _ask(self, cards: Dict[str, dict], now: float, budget: float,
              force: bool = False) -> bool:
         started = time.time()
         with self._lock:
+            # 每一轮都有自己的编号：看门狗判死之后重开的那一轮会把编号 +1，
+            # 旧线程回来时 `_gen` 已经对不上 —— 它既不能清掉新一轮的 busy，
+            # 也不能拿更旧的行情去覆盖新的目标。
+            self._gen += 1
+            gen = self._gen
             self._busy = True
             self._busy_since = float(now)
             self._tried = float(now)
@@ -717,10 +737,15 @@ class Planner:
             return False
         finally:
             with self._lock:
-                self._busy = False
-                self._busy_since = 0.0
+                if self._gen == gen:
+                    self._busy = False
+                    self._busy_since = 0.0
         done = float(now) + max(0.0, time.time() - started)
         with self._lock:
+            if self._gen != gen:
+                # 这一轮已经被看门狗判死、新的一轮在跑：旧行情的结果直接丢掉，
+                # 否则会把它更早的时间戳写回去（看起来像"刚回来"其实不是）。
+                return False
             # 部分批次失败时保留那句错误（界面上能看到"没拿全"），但目标照常更新
             self._err = errs[-1] if errs else ""
             # `_at` 用**这一轮回来的时刻**（不是开始时刻）：一轮要问好几分钟，

@@ -101,11 +101,36 @@ class TestShielding(unittest.TestCase):
         facts = make_facts(official=10.0, my_pct=83.3, book=((1.667, 400),), my_live=1)
         d = decide(facts, make_est(facts.model), P(min_pct_off=90.0, max_pct_off=99.0))
         self.assertEqual(d.action, SET)
-        self.assertTrue(d.capped)                       # 被用户的范围夹过
+        self.assertTrue(d.range_clamped)                # 被用户的范围夹过
+        self.assertFalse(d.capped)                      # 顶的是最低折扣，不算「封顶」
         self.assertAlmostEqual(d.target_pct_off, 90.0, places=6)
         out, why = screen(d, {}, now=NOW)
         self.assertEqual((out.action, why), (SET, ""))
         self.assertAlmostEqual(out.target_pct_off, 90.0, places=6)
+
+    def test_ai_target_clamped_by_the_users_range_is_not_absurd(self):
+        """AI 想出 100%、你设的最高折扣是 99% -> 落点 99% 是**你的配置**，不是算错。
+
+        市场最低价 85%，99% 比它深 14pp —— 以前会被判「价格异常」，
+        于是 AI 在你放宽的区间里也永远只能停在区间边缘之外。
+        """
+        facts = make_facts(official=10.0, my_pct=80.0, book=((1.5, 300),), my_live=1)
+        d = decide(facts, make_est(facts.model), P(max_pct_off=99.0), ai=(100.0, "清仓"))
+        self.assertEqual(d.action, SET)
+        self.assertAlmostEqual(d.target_pct_off, 99.0, places=6)
+        self.assertTrue(d.range_clamped, "AI 的目标被折扣范围夹过，必须标出来")
+        out, why = screen(d, {}, now=NOW)
+        self.assertEqual((out.action, why), (SET, ""))
+        self.assertAlmostEqual(out.target_pct_off, 99.0, places=6)
+
+    def test_ai_dive_far_below_the_market_is_still_rejected(self):
+        """AI 自己就要比市场最低价深 10pp（没被范围夹）—— 那是 AI 冲了，照样拦。"""
+        facts = make_facts(official=10.0, my_pct=80.0, book=((1.5, 300),), my_live=1)
+        d = decide(facts, make_est(facts.model), P(max_pct_off=99.9), ai=(95.0, "冲量"))
+        self.assertEqual(d.action, SET)
+        self.assertFalse(d.range_clamped)
+        out, why = screen(d, {}, now=NOW)
+        self.assertEqual((out.action, why), (HOLD, "below_floor"))
 
     def test_wrong_price_magnitude_is_rejected(self):
         """价格量级错（不到最低价的一半）也要拦 —— 那是字段/单位混了，不是让价。"""

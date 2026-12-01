@@ -57,6 +57,9 @@ export function Inspector(props: Props) {
   }
 
   const off = row.modelEnabled === false
+  // AI 给这一行的目标（没有就是 null）。锚点来自 AI 时两者是同一个数 ——
+  // 只显示一次，别把同一个价列两遍（用户报过"重复显示同一数据"）。
+  const aiTarget = row.aiPctOff ?? null
   // 这一行的决策有多新：决策永远用当轮现读的数据，但"当轮"也可能是几分钟前的那一轮。
   // 超过 90 秒（公开撮合簿大约 40~60 秒才刷一次）就提醒先刷新，别拿旧数看决策。
   const dataAge = row.dataAt === null || row.dataAt === undefined ? null : now / 1000 - row.dataAt
@@ -268,8 +271,16 @@ export function Inspector(props: Props) {
           }
         />
         <Field
-          label={row.aiPctOff !== null && row.aiPctOff !== undefined ? "AI 目标（锚点）" : "锚点"}
-          value={fmtPct(row.anchorPctOff)}
+          label={aiTarget != null ? "AI 目标（锚点）" : "锚点"}
+          value={
+            aiTarget == null
+              ? fmtPct(row.anchorPctOff)
+              : fmtPct(row.anchorPctOff) +
+                (row.aiNote ? ` · ${row.aiNote}` : "") +
+                (Math.abs((row.anchorPctOff ?? aiTarget) - aiTarget) > 0.05
+                  ? `（AI 想 ${fmtPct(aiTarget)}，被护栏夹住）`
+                  : "")
+          }
           title="这一行该落在哪一格（折扣 %）：AI 接管时是 AI 给的目标，否则是卖法档位算出来的；最高折扣 / 绝对底价 / 不领跌 / 熔断 才是护栏"
         />
         <Field label="官方价" value={`$${fmtPrice(row.official, 4)}`} />
@@ -286,13 +297,6 @@ export function Inspector(props: Props) {
           value={`${fmtPct(row.minPctOff)} ~ ${fmtPct(row.maxPctOff)}` +
             (row.maxPctOffSource === "model" || row.minPctOffSource === "model" ? " · 单模型" : " · 默认")}
         />
-        {row.aiPctOff !== null && row.aiPctOff !== undefined && (
-          <Field
-            label="AI 目标"
-            value={`${fmtPct(row.aiPctOff)}${row.aiNote ? ` · ${row.aiNote}` : ""}`}
-            title="大模型这一次给这个模型的目标折扣（它只换锚点，折扣范围 / 不领跌 / 熔断 照旧）"
-          />
-        )}
         <Field
           label="我的挂单量"
           value={`${row.myUnits ?? 0} 个号`}

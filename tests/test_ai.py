@@ -141,6 +141,15 @@ class TestCard(unittest.TestCase):
     def test_one_or_two_cheaper_sellers_are_sporadic(self):
         self.assertEqual(self.card(2)["pressed"], "零星")
 
+    def test_press_label_threshold(self):
+        """压住 = 比我便宜的家数到我号数的 1/10 且不少于 3 家；否则只是零星。"""
+        self.assertEqual(ai.press_label(0, 240), "")
+        self.assertEqual(ai.press_label(2, 240), "零星")
+        self.assertEqual(ai.press_label(23, 240), "零星")
+        self.assertEqual(ai.press_label(24, 240), "压住")
+        self.assertEqual(ai.press_label(1, 0), "零星")      # 号数未知：按 3 家
+        self.assertEqual(ai.press_label(3, 0), "压住")
+
     def test_nobody_cheaper_has_no_mark(self):
         self.assertEqual(self.card(0)["pressed"], "")
 
@@ -324,6 +333,18 @@ class TestPlanner(unittest.TestCase):
         self.assertFalse(p.refresh({"cc/m1": card()}, 1000.0 + 60))       # 还没到点
         self.assertTrue(p.refresh({"cc/m1": card()},
                                   1000.0 + ai.STUCK_SECONDS + 1))         # 卡死了：重开
+
+    def test_a_stale_round_is_discarded_after_the_watchdog_reopens(self):
+        """看门狗重开新一轮之后，旧线程带回来的旧行情不能覆盖新目标。"""
+        p = ai.Planner(dict(CFG))
+
+        def send(cfg, messages):
+            p._gen += 1                    # 模拟：这一轮期间看门狗把轮次号 +1
+            return '{"cc/m1": 84.5}'
+
+        p._send = send
+        self.assertFalse(p.refresh({"cc/m1": card()}, 1000.0, wait=True))
+        self.assertEqual(p.targets(1000.0), {})
 
     def test_unchanged_market_costs_nothing(self):
         calls = []
