@@ -412,5 +412,61 @@ class TestBookNotUpdated(unittest.TestCase):
         self.assertIsNone(f.rivals_at_mine, "我还没挂到 95.0，那一档不是我的对手数")
 
 
+class TestBookLagOneStep(unittest.TestCase):
+    """簿永远慢一拍：刚写完新价，簿里我的整块还在**旧价**那一档。
+
+    2026-12-02 线上（cbcn/hy4-preview，真实簿）：
+
+        81.4% × 3   80.0% × 11   68.0% × 14
+        67.8% × 301   ← 全是同价对手（我还在 50.1% 时它就已经是 301）
+        50.1% × 444   ← 我 299 + 对手 145
+        50.0% × 682
+
+    我把价从 50.1% 写到 67.8% 之后，簿还没刷新：67.8% 那一档"装得下我"（301 ≥ 299），
+    于是那 301 个对手被当成我的号扣掉 299 家 -> 剩下的 2 家让主力价跳到 50.1%
+    -> 下一拍又抬回 50.1% -> 再下一拍再让回 67.8%：16 秒一个来回。
+
+    判据不是"装得下"，而是**写之前那一档有几家**（`prev_tier`）：一点没涨 = 还没挂上去。
+    """
+
+    OFFICIAL = 0.834
+    BOOK = None
+
+    def _book(self, current=444, target=301):
+        from inferhub_pricer.price import price_of
+        return [[price_of(self.OFFICIAL, 81.4), 3],
+                [price_of(self.OFFICIAL, 80.0), 11],
+                [price_of(self.OFFICIAL, 68.0), 14],
+                [price_of(self.OFFICIAL, 67.8), target],
+                [price_of(self.OFFICIAL, 50.1), current],
+                [price_of(self.OFFICIAL, 50.0), 682]]
+
+    def _facts(self, book, prev_tier=301):
+        from inferhub_pricer.price import price_of
+        row = {"officialInputPerMtok": str(self.OFFICIAL), "pctOff": "67.8",
+               "askInputPerMtok": str(price_of(self.OFFICIAL, 67.8)), "enabled": True}
+        return sensing.build(row, {"pricePointsIn": book}, {}, "cbcn/hy4-preview",
+                             my_live=299, also_mine=(50.1,), mine_age=5.0, sales={},
+                             prev_tier=prev_tier, prev_tier_pct=67.8)
+
+    def test_the_book_still_has_my_block_at_the_old_price(self):
+        f = self._facts(self._book())
+        kept = {round(pct_of(self.OFFICIAL, p), 1): c for p, c in f.rival_book}
+        self.assertEqual(f.removed, 299, "扣的是旧价那一档的我")
+        self.assertEqual(kept.get(67.8), 301, "现价那 301 家是对手，一家都不能少")
+        self.assertEqual(kept.get(50.1), 145)
+        self.assertAlmostEqual(pct_of(self.OFFICIAL, f.ref_price), 67.8, places=1)
+        self.assertFalse(f.book_synced, "簿还没挂上我这次的价格")
+        self.assertIsNone(f.rivals_at_mine)
+
+    def test_once_the_book_grows_by_my_block_it_is_mine(self):
+        """簿刷新了：67.8% 那一档从 301 涨到 600（我 299 家到了）—— 这才是我的。"""
+        f = self._facts(self._book(current=145, target=600))
+        self.assertEqual(f.removed, 299)
+        self.assertTrue(f.book_synced)
+        self.assertEqual(f.rivals_at_mine, 301)
+        self.assertAlmostEqual(pct_of(self.OFFICIAL, f.ref_price), 67.8, places=1)
+
+
 if __name__ == "__main__":
     unittest.main()

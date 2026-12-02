@@ -74,7 +74,8 @@ class WriteQueue:
             store.put_model(ModelRecord(item.model_key, pct_off=item.target,
                                         price=item.target_price, since=item.at,
                                         reason=item.reason, slug=item.slug,
-                                        uuid=item.uuid, prev_pcts=item.prev_pcts))
+                                        uuid=item.uuid, prev_pcts=item.prev_pcts,
+                                        tier=item.tier))
             self.log.info(item.line + "   [已下发]", sse=False)
         return written
 

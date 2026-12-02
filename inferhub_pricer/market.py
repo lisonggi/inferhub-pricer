@@ -153,7 +153,8 @@ def minus_me(tiers: Sequence[Tuple[float, int]],
              my_prices: Iterable[Optional[float]],
              live: Optional[int],
              my_total: Optional[int] = None,
-             settle: bool = False) -> Tuple[Tiers, int]:
+             settle: bool = False,
+             mine_published: Optional[bool] = None) -> Tuple[Tiers, int]:
     """把我在撮合簿里占的那**一整份**挂单扣掉。返回 (对手簿, 实际扣掉几家)。
 
     参数
@@ -164,6 +165,8 @@ def minus_me(tiers: Sequence[Tuple[float, int]],
                    平台"0 个能接单"不等于"我的挂单不在簿里"，那时按账号总数扣
         settle     刚改完价（≤ BOOK_SETTLE_SECONDS）。保留这个入参只是为了兼容调用方：
                    **扣哪一档现在只由"家数"决定**，见下。
+        mine_published  "平台把我这次的价格挂上去了没有"：True / False / None（不知道）。
+                   调用方拿"写之前那个价位的家数"和现在一比就知道（见 sensing.build）。
 
     ## 只扣一档，而且只在"平台已经把这一块挂上去"时扣
 
@@ -232,7 +235,21 @@ def minus_me(tiers: Sequence[Tuple[float, int]],
 
     # 只认"家数装得下我这一整块"的那一档：簿里那一档 >= 我的在售账号数，
     # 说明平台已经把我的整份挂单挂上去了，多出来的才是同价对手。
-    # 现价优先，其次家数最少（我的整块只占一档）。
+    #
+    # 但"装得下"不等于"就是我"：现价那一档本来就可能有一批同价对手，人数正好比
+    # 我的号数多一点（2026-12-02 线上：我在 50.1%，67.8% 那档有 301 个对手、
+    # 我的号 299 个 —— 现价一换过去，簿还没刷新，那 301 家被当成我的扣掉 299 家，
+    # 剩下的 2 家让主力价跳到 50.1%，于是 16 秒一个来回）。
+    # 所以调用方可以用 `mine_published` 直接告诉这里"平台更新了没有"：
+    #   True  = 现价那一档确实涨了我这一整块 -> 现价优先
+    #   False = 没涨（还是那批对手）-> 先看旧价，现价那一档一家都不动
+    #   None  = 不知道 -> 维持老办法（现价优先、其次家数最少）
+    def _rank(item):
+        order_index, count = item[0], item[1]
+        if mine_published is False:
+            return (1 if order_index == 0 else 0, order_index, count)
+        return (order_index, count)
+
     holders = [c for c in candidates if c[1] >= budget]
     if not holders:
         # 一档都装不下我：平台还没把这次的价格挂上去（簿 40~60 秒刷新），
@@ -243,7 +260,7 @@ def minus_me(tiers: Sequence[Tuple[float, int]],
         # 价，`drop_my_stale` 兜更早的；都没有就等簿刷新，下一拍自然正常。
         return tuple(units), 0
 
-    order_index, count, index, primary_price = min(holders, key=lambda c: (c[0], c[1]))
+    order_index, count, index, primary_price = min(holders, key=_rank)
     take = min(count, budget)
     removed = take
     if count - take > 0:

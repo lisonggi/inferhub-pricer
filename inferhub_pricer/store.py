@@ -78,6 +78,11 @@ class ModelRecord:
     # 最近写入过的价（新的在前，最多 4 个）。额度抽干 / 冷却时平台不发布新价，
     # 簿里还留着我**上一轮**的价 —— 只记住最后一个价是认不出那一档的。
     prev_pcts: Tuple[float, ...] = ()
+    # 写这次价之前，簿里"目标那个价位"已经有几家（不含我）。
+    # 下一拍拿它和簿里的人数一比就知道平台有没有把我这一块挂到新价上：
+    # 涨了 ≈ 我这一整块 = 已经挂上；没变 = 还是那批同价对手，我这一块还在旧价上。
+    # （2026-12-02 线上：这一条没记住，主力价 67.8% ↔ 50.1% 16 秒一个来回。）
+    tier: Optional[int] = None
 
     def cooldown_left(self, now: float, cooldown: float) -> int:
         """冷却还剩几秒（0 = 已经可以改价）。"""
@@ -93,6 +98,8 @@ class ModelRecord:
             out["verify_fail"] = self.verify_fail
         if self.prev_pcts:
             out["prev_pcts"] = list(self.prev_pcts)
+        if self.tier is not None:
+            out["tier"] = int(self.tier)
         return out
 
     @classmethod
@@ -105,11 +112,13 @@ class ModelRecord:
             value = _f(item)
             if value is not None:
                 recent.append(float(value))
+        tier = _f(d.get("tier"))
         return cls(model=model, pct_off=_f(d.get("pct_off")), price=_f(d.get("price")),
                    since=float(_f(d.get("ts")) or 0.0), reason=str(d.get("reason") or ""),
                    slug=str(d.get("slug") or ""), uuid=str(d.get("uuid") or ""),
                    verify_fail=_f(d.get("verify_fail")),
-                   prev_pcts=tuple(recent[:4]))
+                   prev_pcts=tuple(recent[:4]),
+                   tier=None if tier is None else int(tier))
 
 
 @dataclass(frozen=True)

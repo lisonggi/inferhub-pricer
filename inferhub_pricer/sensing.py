@@ -140,7 +140,9 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
           mine_age: Optional[float] = None,
           sus_pct: float = 0.0,
           sales: Optional[dict] = None,
-          my_total: Optional[int] = None) -> Optional[ModelFacts]:
+          my_total: Optional[int] = None,
+          prev_tier: Optional[int] = None,
+          prev_tier_pct: Optional[float] = None) -> Optional[ModelFacts]:
     """平台行 -> ModelFacts。返回 None 表示这个模型没法定价（官方价缺失）。
 
     参数
@@ -149,6 +151,9 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
         mine_age   上次写入到现在多少秒：≤90 秒按"簿里还是旧价"扣，否则按"现价那一档是我"扣
         sus_pct    绝对砸价线（官方价的百分之几），用于剔恶意竞价
         my_total   我这个 upstream 的账号总数：用来认出"簿里那一档到底是不是我"
+        prev_tier  写这次价之前，簿里"这个价"那一档有几家（不含我）。和现在的人数一比，
+                   就知道平台有没有把我这一整块挂到新价上 —— 涨了 ≈ 一个整块 = 挂上了；
+                   没变 = 那还是同价对手，我这一块还在旧价那一档（见 `book_synced`）。
     """
     official = f(row.get("officialInputPerMtok"))
     if official is None or official <= 0:
@@ -178,14 +183,27 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
     # 每拍都觉得"还能再让"，反复调价。
     block = market_mod.my_units(my_live, my_total)
     at_mine = market_mod.count_at(book, my_ask)     # 现价那一档几家（含我）
-    book_synced = None if not my_ask else (at_mine >= block)
+    # 平台把我这次的价格挂上去了没有？拿"写之前那个价位的家数"和现在比：
+    # 涨了 ≥ 半个整块 = 我这一块挂上去了；一点没涨 = 那还是原来那批同价对手。
+    published: Optional[bool] = None
+    if prev_tier is not None and my_ask and my_pct is not None and prev_tier_pct is not None:
+        try:
+            same_price = abs(float(prev_tier_pct) - float(my_pct)) < 0.05
+        except (TypeError, ValueError):
+            same_price = False
+        if same_price:
+            published = (at_mine - int(prev_tier)) >= max(1, block // 2)
+    book_synced = (None if not my_ask
+                   else (bool(published) if published is not None
+                         else at_mine >= block))
     rivals_at_mine = (max(0, at_mine - block) if book_synced else None)
 
     prev_prices = tuple(price_of(official, p) for p in also_mine if p is not None)
     settle = mine_age is not None and float(mine_age) <= BOOK_SETTLE_SECONDS
     mine = (my_ask, *prev_prices)          # 现价在前，最近写过的价在后
     rival, removed = market_mod.minus_me(
-        book, mine, my_live, my_total=my_total, settle=settle)
+        book, mine, my_live, my_total=my_total, settle=settle,
+        mine_published=published)
     # 我的写入还没生效时（额度抽干 / 冷却），簿里某一档其实是我自己 —— 按
     # "最近写过的价 + 家数不超过我的账号总数"认出来并剔掉，否则它会变成主力价。
     rival, stale_mine = market_mod.drop_my_stale(

@@ -420,7 +420,10 @@ class Pricing:
                               my_live=ctx.my_live, also_mine=also_mine,
                               mine_age=mine_age, my_total=ctx.my_total,
                               sus_pct=float(p.get("suspicious_price_pct_of_official") or 0.0),
-                              sales=sales)
+                              sales=sales,
+                              prev_tier=(prev_rec.tier if prev_rec is not None else None),
+                              prev_tier_pct=(prev_rec.pct_off if prev_rec is not None
+                                             else None))
         if facts is None:
             return None
         lock = ctx.store.manual(model_key, now)
@@ -520,7 +523,8 @@ class Pricing:
                   f"  (价 {fmt(d.my_price)} -> {fmt(d.target_price)},"
                   f" 最低价 {fmt(d.floor)}, 最低档 {d.floor_units} 家,"
                   f" {d.reason_text or d.reason.value})"),
-            prev_pcts=keep, reason=d.reason.value, at=now, seq=ctx.tick.next_seq()))
+            prev_pcts=keep, reason=d.reason.value, at=now, seq=ctx.tick.next_seq(),
+            tier=market_mod.count_at(facts.book_raw, d.target_price)))
         return result
 
     # -- 门槛：冷却 / in-flight / 数据新鲜度 / 屏蔽器 ------------------------
