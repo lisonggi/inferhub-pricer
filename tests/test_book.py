@@ -587,5 +587,22 @@ class TestMeasureListed(unittest.TestCase):
         self.assertEqual(f.rivals_at_mine, 4)
 
 
+    def test_a_partial_move_is_not_taken_as_the_measurement(self):
+        """搬家是分批上簿的：写完 40 秒读到"涨了 74 家"，不等于我只挂出去 74 家。
+
+        线下实测（2026-12-02，在售 302）：一存成 74，扣自己就只扣 74 家，
+        剩下 228 个自己的号被当成同价对手 —— 主力价又变成自己的价。
+        """
+        row = {"officialInputPerMtok": str(self.OFFICIAL), "pctOff": "83.6",
+               "askInputPerMtok": str(price_of(self.OFFICIAL, 83.6)), "enabled": True}
+        book = [[price_of(self.OFFICIAL, 83.6), 345]]
+        f = sensing.build(row, {"pricePointsIn": book}, {}, "cc/m1",
+                          my_live=302, my_total=573, mine_age=40.0, sales={},
+                          prev_tier=271, prev_tier_pct=83.6, prev_listed=248)
+        self.assertFalse(f.listed_exact)
+        self.assertEqual(f.listed, 248, "先用手上量到的 248，别信这个 74")
+        self.assertEqual(f.removed, 248)
+
+
 if __name__ == "__main__":
     unittest.main()

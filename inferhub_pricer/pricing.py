@@ -451,9 +451,11 @@ class Pricing:
         if facts is None:
             return None
         # 量到了"这个模型真挂出去几个号"就记下来（每个模型都不一样，见 ModelRecord.listed）。
-        # 只在**精确**时记：上限口径（簿里这一档的家数）不是测量结果，记下去会把对手当自己。
-        if facts.listed_exact and facts.listed and (
-                prev_rec is None or prev_rec.listed != facts.listed):
+        # 只在**精确**时记，而且**只往大了改**：搬家是分批上簿的，先读到的只是下限；
+        # 号真变少了由读数时按在售数封顶来处理（别把好数覆盖成小一点的）。
+        old_listed = prev_rec.listed if prev_rec is not None else None
+        if (facts.listed_exact and facts.listed
+                and (old_listed is None or int(facts.listed) > int(old_listed))):
             ctx.store.note_listed(model_key, int(facts.listed), now,
                                   slug=ctx.slug, uuid=uuid, live=ctx.my_live)
             self.log.info(f"  {model_key}: 这个模型真挂出去 {int(facts.listed)} 家"

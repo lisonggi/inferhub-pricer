@@ -227,15 +227,23 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
     listed_how = ""
     # "涨了多少"只有在**刚写完那一会儿**才等于"我搬过去几家"：隔久了同价对手也会进出，
     # 线上实测（8 小时后读）某一档涨了 374 家，比在售数还多 —— 那是"我 302 + 对手进出 72"。
+    # 而且搬家是**分批**上簿的：写完 40 秒读到"涨了 74 家"不等于"我只挂出去 74 家"
+    # （2026-12-02 线上就是这样，一存下去就变成"扣 74 家"→ 228 个自己的号被当成对手）。
     moved_fresh = mine_age is not None and float(mine_age) <= BOOK_SETTLE_SECONDS * 3
+    base = int(prev_listed) if (prev_listed is not None and int(prev_listed) > 0) else 0
     if published and moved > 0:
-        if moved_fresh and moved <= live_block + max(2, live_block // 20):
-            listed, listed_exact, listed_src = int(moved), True, "moved"
+        complete = (moved_fresh and moved <= live_block + max(2, live_block // 20)
+                    and moved >= base and (base > 0 or moved >= live_block))
+        if complete:
+            listed, listed_exact, listed_src = max(int(moved), base), True, "moved"
             listed_how = "写价搬过去 %d 家" % moved
+        elif base > 0:
+            # 只读到一部分（还在搬）：用上次量到的，别把下限当成测量值。
+            listed, listed_src = base, "remembered"
+            listed_how = "搬家中（这一拍只读到 %d 家），先用上次量到的 %d 家" % (moved, base)
         else:
-            listed, listed_src = min(int(moved), live_block), "bound"
-            listed_how = "最多 %d 家（那一档涨了 %d 家，里面还混着对手进出）" % (
-                listed, moved)
+            listed, listed_src = min(live_block, at_mine), "bound"
+            listed_how = "正在搬（这一拍只读到 %d 家），先按上限 %d 家算" % (listed, moved)
     elif prev_listed is not None and int(prev_listed) > 0:
         # 量到过：<= 在售数就是真量到的值（精确）；比在售数还大说明那是"涨幅里混着对手进出"
         # 的旧记录，只能按在售数封顶当上限用。
