@@ -1788,6 +1788,7 @@ class Console:
                 "age": st["age"],
                 "degraded": bool(st["degraded"]),
                 "error": st["error"] or str(panel.get("err") or ""),
+                "note": st.get("note") or "",
                 "count": st["count"] or fresh, "busy": st["busy"],
                 "busyFor": st.get("busyFor"),
                 "job": job.get("state") or "idle",
@@ -1851,7 +1852,9 @@ class Console:
                 ok = self.planner.refresh(cards, time.time(), wait=True, force=True,
                                           budget=JOB_AI_BUDGET_SECONDS)
                 if not ok:
-                    raise RuntimeError(self.planner.status().get("error") or "大模型没有给出决策")
+                    st = self.planner.status()
+                    raise RuntimeError(st.get("error") or st.get("note")
+                                       or "大模型没有给出决策")
                 targets = {m: t.pct_off for m, t in self.planner.targets().items()
                            if m in cards}
                 self.log.info(f"立即决策：AI 给了 {len(targets)} 个模型的目标价"

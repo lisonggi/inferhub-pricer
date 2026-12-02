@@ -235,6 +235,30 @@ class TestParse(unittest.TestCase):
         got = ai.parse('{"decisions":[{"model":"m1","pctOff":85}]}', {"cc/m1": card()})
         self.assertEqual(got["cc/m1"][0], 85.0)
 
+    def test_a_bare_array_with_chinese_keys_is_understood(self):
+        """线上 2026-12-02：deepseek-flash 回的是**数组 + 中文键**，旧解析一条都没认出来。
+
+        原文：`[{"model":"cbcn/deepseek-v4-flash","建议挂价":91.0,"卖法":"稳价","说明":"…"}]`
+        —— 于是「立即决策」一直报「大模型没有给出决策」。
+        """
+        text = ('[{"model": "cc/m1", "建议挂价": 91.0, "卖法": "稳价", '
+                '"说明": "实测91.0销量峰值"}]')
+        got = ai.parse(text, {"cc/m1": card()})
+        self.assertEqual(got["cc/m1"][0], 91.0)
+        self.assertIn("91.0", got["cc/m1"][1])
+
+    def test_percent_sign_and_ratio_forms(self):
+        got = ai.parse('{"decisions":[{"model":"cc/m1","pctOff":"84.3%"}]}',
+                       {"cc/m1": card()})
+        self.assertEqual(got["cc/m1"][0], 84.3)
+        got = ai.parse('[{"model":"cc/m1","discount":0.843}]', {"cc/m1": card()})
+        self.assertEqual(got["cc/m1"][0], 84.3, "0.843 = 84.3%")
+
+    def test_a_single_decision_object_is_understood(self):
+        got = ai.parse('{"model":"cc/m1","pctOff":86.2,"reason":"保利润"}',
+                       {"cc/m1": card()})
+        self.assertEqual(got["cc/m1"], (86.2, "保利润"))
+
 
 class TestThinkingModels(unittest.TestCase):
     """思考型模型：content 是空的，答案在 reasoning_content 里。"""
@@ -253,6 +277,20 @@ class TestThinkingModels(unittest.TestCase):
 
 
 class TestPlanner(unittest.TestCase):
+    def test_a_busy_round_says_so_instead_of_no_decision(self):
+        """「立即决策」撞上定时那一轮还在问：文案必须是"还在问"，不是"没给出决策"。
+
+        线上 2026-12-02 16:53 连点四次，四次都报「大模型没有给出决策」，
+        其实那一轮 30 秒后就给出了目标。
+        """
+        p = ai.Planner(dict(CFG), send=lambda c, m: '{"cc/m1": 84.5}')
+        p._busy = True
+        p._busy_since = time.time()
+        self.assertFalse(p.refresh({"cc/m1": card()}, time.time(), wait=False, force=True))
+        st = p.status()
+        self.assertEqual(st["error"], "")
+        self.assertIn("还在问", st["note"])
+
     def test_refresh_stores_targets(self):
         sent = []
 

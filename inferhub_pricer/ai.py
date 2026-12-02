@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import socket
 import threading
 import time
@@ -106,7 +107,8 @@ SYSTEM_PROMPT = """只输出一个 JSON 对象：不要解释、不要复述数�
 
 输出格式（就这一个形状，不要别的字段）：
 {"decisions":[{"model":"<模型>","pctOff":<数字>,"why":"<≤10字，带数字依据>"}]}
-数据里每个模型给一条。示例：{"decisions":[{"model":"cbcn/x","pctOff":82.8,"why":"62家压住无单"}]}"""
+数据里每个模型给一条。示例：{"decisions":[{"model":"cbcn/x","pctOff":82.8,"why":"62家压住无单"}]}
+**键名必须就是 model / pctOff / why（英文），不要中文键名、不要直接给数组。**"""
 
 
 def _row_line(c: dict) -> str:
@@ -314,37 +316,96 @@ def _candidates(text: str) -> List[str]:
     return out
 
 
+_FENCE = re.compile(r"```[a-zA-Z]*\s*(.+?)```", re.S)
+
+# 模型写出来的键名千奇百怪（线上 2026-12-02：deepseek-flash 回的是
+# `{"model":"cbcn/deepseek-v4-flash","建议挂价":91.0,"卖法":"稳价","说明":"…"}`）。
+# 宁可宽进：认得出来就收，认不出来的跳过 —— 价格旋钮只有一个 `pctOff`。
+_MODEL_KEYS = ("model", "模型", "modelId", "model_id", "型号", "上游模型")
+_PCT_KEYS = ("pctOff", "pct_off", "pctoff", "pct", "targetPctOff", "target_pct_off",
+             "target", "off", "discount", "discountPct", "discount_pct", "offPct",
+             "建议挂价", "挂价", "建议折扣", "折扣", "目标折扣", "目标价", "建议价")
+_WHY_KEYS = ("why", "reason", "note", "explain", "说明", "理由", "依据", "原因")
+
+
+def _pick(item: dict, keys) -> Any:
+    """按键名取值（大小写无关，容忍模型用中文键）。"""
+    by_low = {str(k).strip().lower(): v for k, v in item.items()}
+    for key in keys:
+        value = by_low.get(key.strip().lower())
+        if value is not None:
+            return value
+    return None
+
+
+def _as_pct(value) -> Optional[float]:
+    """把模型给的数变成折扣 %：认 91 / "91%" / "91.0%" / 0.91（= 91%）。"""
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip().replace("%", "").replace("％", "").replace("折", "")
+    try:
+        v = float(text)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(v):
+        return None
+    if 0.4 <= v < 1.0:                        # 0.91 = 91%
+        v *= 100.0
+    return v if v > 0 else None
+
+
+def _items_of(data) -> List[dict]:
+    """把模型返回的 JSON 拆成"一条一个模型"的列表（认四种形状）。"""
+    if isinstance(data, list):
+        return [x for x in data if isinstance(x, dict)]
+    if not isinstance(data, dict):
+        return []
+    for key in ("decisions", "decision", "items", "results"):
+        inner = data.get(key)
+        if isinstance(inner, list):
+            return [x for x in inner if isinstance(x, dict)]
+        if isinstance(inner, dict):
+            return [{"model": k, "pctOff": v} for k, v in inner.items()]
+    # 单个决策对象：{"model": …, "pctOff": …}
+    if _pick(data, _MODEL_KEYS) is not None and _as_pct(_pick(data, _PCT_KEYS)) is not None:
+        return [data]
+    # {模型: 折扣} 这种 map（值不是数字的键跳过，比如 {"decisions":"nope"} 已经在上一步排除）
+    flat = [{"model": k, "pctOff": v} for k, v in data.items()
+            if _as_pct(v) is not None]
+    return flat
+
+
+def _payloads(text: str) -> List[str]:
+    """所有值得 `json.loads` 的片段：原文（数组直接命中）/ 代码块 / 括号片段。"""
+    out = [text.strip()]
+    out.extend(m.group(1).strip() for m in _FENCE.finditer(text))
+    out.extend(_candidates(text))
+    return [p for p in out if p]
+
+
 def parse(text: str, cards: Dict[str, dict]) -> Dict[str, Tuple[float, str]]:
-    """模型返回的文本 -> {model: (目标折扣, 理由)}。认不出来就返回空（= 用系统决策）。"""
+    """模型返回的文本 -> {model: (目标折扣, 理由)}。认不出来就返回空（= 用系统决策）。
+
+    宽进：JSON 数组 / `{"decisions":[...]}` / `{模型: 折扣}` / 一条一个对象，
+    键名英文中文都认（`pctOff` = `建议挂价`，`why` = `说明`）。
+    """
     raw = (text or "").strip()
     if not raw:
         return {}
     out: Dict[str, Tuple[float, str]] = {}
     # 从后往前试：正经的答案在最后（思考过程里的样例在前面）
-    for blob in _candidates(raw):
+    for blob in _payloads(raw):
         try:
             data = json.loads(blob)
         except Exception:                    # noqa: BLE001
             continue
-        items = data.get("decisions") if isinstance(data, dict) else data
-        if items is None and isinstance(data, dict):
-            items = data                     # {"cc/m1": 84.3} 这种也行
-        if isinstance(items, dict):
-            items = [{"model": k, "pctOff": v} for k, v in items.items()]
-        if not isinstance(items, list):
-            continue
-        for it in items:
-            if not isinstance(it, dict):
-                continue
-            model = _known(cards, str(it.get("model") or ""))
+        for it in _items_of(data):
+            model = _known(cards, str(_pick(it, _MODEL_KEYS) or ""))
             if model is None:
                 continue                     # 我们不认识的模型：直接丢
             card = cards[model]
-            try:
-                pct = float(it.get("pctOff", it.get("pct")))
-            except (TypeError, ValueError):
-                continue
-            if not math.isfinite(pct):
+            pct = _as_pct(_pick(it, _PCT_KEYS))
+            if pct is None:
                 continue
             lo, hi = card.get("lo"), card.get("hi")
             if lo is not None:
@@ -352,7 +413,7 @@ def parse(text: str, cards: Dict[str, dict]) -> Dict[str, Tuple[float, str]]:
             if hi is not None:
                 pct = min(pct, float(hi))
             pct = round(min(max(pct, 50.0), 99.9), 1)
-            why = str(it.get("why") or "").strip()[:MAX_WHY]
+            why = str(_pick(it, _WHY_KEYS) or "").strip()[:MAX_WHY]
             out[model] = (pct, why)
         if out:
             break
@@ -527,6 +588,7 @@ class Planner:
         self._restored = False
         self._fps: Dict[str, str] = {}      # 每个模型上次问过的行情指纹
         self._known: Dict[str, dict] = {}   # 最近一次看到的行情（「立即决策」直接复用）
+        self._note = ""           # 这一次没问成的原因（"上一轮还在问"这种，不是错误）
 
     # -- 读 ----------------------------------------------------------------
     def observe(self, cards: Dict[str, dict]) -> None:
@@ -561,6 +623,7 @@ class Planner:
         with self._lock:
             age = (now - self._at) if self._at else None
             return {"at": self._at or None, "error": self._err,
+                    "note": self._note,
                     "count": len(self._targets), "busy": self._busy,
                     "busyFor": (round(now - self._busy_since, 1)
                                 if self._busy and self._busy_since else None),
@@ -624,8 +687,17 @@ class Planner:
         # 这里把它当死掉、重开一轮 —— 否则 AI 永远不会恢复，界面只会一直「AI 失效」。
         with self._lock:
             stuck_for = (now - self._busy_since) if self._busy else 0.0
-            if self._busy and stuck_for <= STUCK_SECONDS:
-                return False
+            in_flight = bool(self._busy) and stuck_for <= STUCK_SECONDS
+        if in_flight and wait:
+            # 用户点「立即决策」时定时那一轮正在问：**等它回来**再判定。
+            # 线上 2026-12-02：连点三次全报「大模型没有给出决策」，其实那一轮
+            # 30 秒后就给出了目标 —— 报错文案是假的，动作也没做。
+            return self._wait_in_flight(budget or WAIT_BUDGET_SECONDS)
+        if in_flight:
+            with self._lock:
+                self._note = f"上一轮 AI 还在问（已 {int(stuck_for)} 秒），过一会儿再点"
+            return False
+        with self._lock:
             self._busy = False
         if stuck_for > STUCK_SECONDS:
             self.log.warn(f"AI 决策上一轮卡了 {int(stuck_for)} 秒还没回来：重开一轮")
@@ -646,6 +718,27 @@ class Planner:
                 self._busy = False
             raise
         return True
+
+    def _wait_in_flight(self, budget: float) -> bool:
+        """等正在跑的那一轮回来（最多 `budget` 秒）。拿到新目标 = True。"""
+        with self._lock:
+            base = float(self._at or 0.0)
+        deadline = time.time() + max(1.0, float(budget or 0.0))
+        while time.time() < deadline:
+            time.sleep(0.5)
+            with self._lock:
+                if not self._busy:
+                    break
+        with self._lock:
+            if float(self._at or 0.0) > base:
+                self._note = ""
+                return True
+            if self._busy:
+                self._note = (f"上一轮 AI 还在问（已 "
+                              f"{int(time.time() - self._busy_since)} 秒没回来），过一会儿再点")
+            else:
+                self._note = ""          # 那一轮回来了但没拿到目标：让 error 说话
+            return False
 
     def _ask_bg(self, cards, now, force=False) -> None:
         try:
@@ -684,6 +777,7 @@ class Planner:
             if not todo:
                 with self._lock:
                     self._err = ""
+                    self._note = ""
                     self._at = float(now)
                     self._tried = float(now)
                 return True
@@ -748,6 +842,7 @@ class Planner:
                 return False
             # 部分批次失败时保留那句错误（界面上能看到"没拿全"），但目标照常更新
             self._err = errs[-1] if errs else ""
+            self._note = ""
             # `_at` 用**这一轮回来的时刻**（不是开始时刻）：一轮要问好几分钟，
             # 拿开始时刻算 age，会在一轮还没结束时就被判成「AI 失效」。
             self._at = done
