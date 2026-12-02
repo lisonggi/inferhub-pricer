@@ -1255,9 +1255,14 @@ class Console:
                     hub.set_ask(slug, it["uuid"], it["orig"])
                 except Exception as e:           # noqa: BLE001
                     self.log.err(f"实测挂出数：{mid} 搬回 {it['orig']}% 失败（要手动改回）: {e}")
-            for mid in plan:
+            # 搬回来以后**别立刻解锁**：撮合簿 40~60 秒才刷新，这段时间里簿里还混着
+            # 探测价上的我 —— 解锁会让引擎拿这本"半搬回来"的簿算一拍。
+            # 锁 2 分钟（到点自动失效），簿刷新完引擎再接手。
+            back = time.time()
+            for mid, it in plan.items():
                 try:
-                    store.drop_manual(f"{prefix}/{mid}")
+                    store.put_manual(ManualRecord(f"{prefix}/{mid}", pct_off=it["orig"],
+                                                  since=back, until=back + 120))
                 except Exception:                # noqa: BLE001
                     pass
             self.save_state()

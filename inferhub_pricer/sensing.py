@@ -234,10 +234,18 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
             listed_how = "最多 %d 家（那一档涨了 %d 家，里面还混着对手进出）" % (
                 listed, moved)
     elif prev_listed is not None and int(prev_listed) > 0:
-        listed, listed_src = min(int(prev_listed), live_block), "remembered"
+        # 量到过：<= 在售数就是真量到的值（精确）；比在售数还大说明那是"涨幅里混着对手进出"
+        # 的旧记录，只能按在售数封顶当上限用。
+        listed = min(int(prev_listed), live_block)
+        listed_src = "remembered"
+        listed_exact = int(prev_listed) <= live_block
         listed_how = "上次量到 %d 家" % int(prev_listed)
+        if not listed_exact:
+            listed_how = "最多 %d 家（旧记录 %d 家比在售数还大，不当精确值）" % (
+                listed, int(prev_listed))
         if published is not False and at_mine and at_mine < listed:
-            listed, listed_how = int(at_mine), "簿里只剩 %d 家（号少了）" % at_mine
+            listed, listed_exact = int(at_mine), False
+            listed_how = "簿里只剩 %d 家（号少了）" % at_mine
     elif published is False:
         listed_how = "刚写完、簿还没刷新"
     elif at_mine > 0 and not settle:
