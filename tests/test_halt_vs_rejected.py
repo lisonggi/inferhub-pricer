@@ -125,7 +125,7 @@ class TestShortLabels(unittest.TestCase):
     def test_each_state_has_its_own_word(self):
         self.assertEqual(control.short_label(Reason.HOLD_HALTED), "熔断")
         self.assertEqual(control.short_label(Reason.HOLD_SUSPICIOUS_FLOOR), "防砸价")
-        self.assertEqual(control.short_label(Reason.HOLD_BUDGET), "额度用完")
+        self.assertEqual(control.short_label(Reason.HOLD_BUDGET), "今日不再让")
         self.assertEqual(control.short_label(Reason.HOLD_ABSURD), "价格异常")
         self.assertEqual(control.short_label(Reason.HOLD_STALE_DATA), "数据过期")
         self.assertEqual(control.short_label(Reason.HOLD_PAUSED), "停售")

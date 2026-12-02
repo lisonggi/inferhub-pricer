@@ -202,6 +202,16 @@ export function DeskTable(props: Props) {
     r.manualUntil !== null && r.manualUntil !== undefined && r.manualUntil > nowSec
   const manualCount = rows.filter(lockedRow).length
   const dumpingCount = rows.filter((r) => r.dumping).length
+  // 折扣范围和市场主力价打架的模型：下限比主力价还"便宜"（pctOff 更大）——
+  // 引擎被迫一直往那个方向压，市场那头跟不上，于是改了又改。
+  const conflictRows = rows.filter(
+    (r) =>
+      r.minPctOff != null &&
+      r.refPctOff != null &&
+      r.refPctOff > 0 &&
+      r.minPctOff - r.refPctOff >= 1 &&
+      r.modelEnabled !== false
+  )
   const cappedRows = rows.filter((r) => r.capped)
   const sum = snap?.summary
   const capCount = Object.keys(modelCaps ?? {}).length
@@ -415,6 +425,21 @@ export function DeskTable(props: Props) {
           >
             解除手动锁 {manualCount}
           </Button>
+        )}
+        {conflictRows.length > 0 && (
+          <span
+            className="text-[11px] text-destructive"
+            title={
+              "你的「折扣范围」和市场主力价对不上：这些模型的折扣下限比市场主力价还高，\n" +
+              "引擎只能把价往那个方向压（数字越大 = 价格越便宜），市场那头跟不上。\n" +
+              "结果就是：改了又改、撮合簿来不及刷（显示'簿里没我'）、让价额度被吃光、账号额度烧穿。\n" +
+              `冲突的模型：${conflictRows.slice(0, 5).map((r) => r.model.split("/").pop()).join("、")}` +
+              (conflictRows.length > 5 ? `…（共 ${conflictRows.length} 个）` : "") +
+              "\n要按市场定价就清掉这些单模型范围（右边「折扣范围」里可清）。"
+            }
+          >
+            折扣范围压着市场 {conflictRows.length} 个
+          </span>
         )}
         {dumpingCount > 0 && (
           <span

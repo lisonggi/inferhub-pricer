@@ -278,16 +278,24 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
     if not my_ask:
         book_synced, rivals_at_mine = None, None
     elif published is False:
-        book_synced, rivals_at_mine = False, None       # 簿还没挂上我这次的价格
-    elif listed_src in ("moved", "remembered"):
-        book_synced = at_mine >= int(listed)
-        rivals_at_mine = max(0, at_mine - int(listed)) if book_synced else None
-    elif at_mine >= live_block:
-        book_synced = True                              # 老口径：装得下我这一整块
-        rivals_at_mine = max(0, at_mine - live_block)
+        # 写价那一刻这一档没涨 = 那还是原来那批同价对手，我的块还在旧价上（簿慢一拍）。
+        # 只报"不知道"，**绝不报"簿里没我"** —— 那是正常的 40~60 秒延迟。
+        book_synced, rivals_at_mine = None, None
+    elif listed_src in ("moved", "remembered") or at_mine >= live_block:
+        # 有测量值就按测量值算；没量过时"装得下我这一整块"也算已知（老口径）。
+        budget_k = int(listed) if listed_src in ("moved", "remembered") else live_block
+        book_synced = at_mine >= budget_k
+        rivals_at_mine = max(0, at_mine - budget_k) if book_synced else None
+    elif settle:
+        # 刚写完（≤90 秒）：簿 40~60 秒才刷新，这段时间里现价那一档本来就可能还没我 ——
+        # 只报"不知道"，**绝不报"簿里没我"**。
+        # （2026-12-02 用户："一会儿簿里没找到、一会儿额度用完，整个项目全是 bug" ——
+        #   每改一次价就闪一次红字，看着像整个程序坏了。）
+        book_synced, rivals_at_mine = None, None
     else:
-        # 簿里这一档装不下我全部在售号，但我又没量过"这个模型挂出去几个" ——
+        # 簿里这一档装不下我全部在售号，又没量过"这个模型挂出去几个" ——
         # 这一档里有多少是我的说不准，别编一个对手数（可能全是我的）。
+        # 只有"这个价位上一个人都没有"才算真的没挂上。
         book_synced = False if at_mine == 0 else None
         rivals_at_mine = None
 

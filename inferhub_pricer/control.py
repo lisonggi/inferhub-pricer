@@ -140,7 +140,7 @@ REASON_TEXT = {
     Reason.HOLD_HALTED: "系统自己熔断了：连续多轮往同一个方向改价，休息一下",
     # 下面两条**不是熔断**（没有需要"解除"的东西，下一轮/明天自己重判）：
     # 界面上的「解除熔断」只对 HOLD_HALTED 有效，文案不能把它们叫成熔断。
-    Reason.HOLD_BUDGET: "今天的让价额度用完了：这一轮不再往便宜里走，明天自动恢复",
+    Reason.HOLD_BUDGET: "今天的让价额度用完了（不是账号额度）：这一轮不再往便宜里走，明天自动恢复",
     Reason.HOLD_ABSURD: "算出来的价格不合理（像是算错了），这一轮已拒绝，下一轮重算",
     # 数据新鲜度
     Reason.HOLD_STALE_DATA: "这一轮读到的数据已经旧了（算得太慢），先不改价：下一轮重新读一遍再决定",
@@ -180,7 +180,7 @@ REASON_KIND = {
 SHORT_LABEL = {
     Reason.HOLD_HALTED: "熔断",              # 持续状态：可以解除
     Reason.HOLD_SUSPICIOUS_FLOOR: "防砸价",   # 当轮判断：下一轮重判
-    Reason.HOLD_BUDGET: "额度用完",           # 当轮判断：明天恢复
+    Reason.HOLD_BUDGET: "今日不再让",        # 当轮判断：明天恢复（不是账号额度！）
     Reason.HOLD_ABSURD: "价格异常",           # 当轮判断：算错了，拒绝执行
     Reason.HOLD_STALE_DATA: "数据过期",       # 当轮判断：这一轮不动
     Reason.HOLD_PAUSED: "停售",
@@ -206,7 +206,7 @@ STATE_LABEL = {
     Reason.HOLD_AT_THRESHOLD: "封顶",
     Reason.HOLD_COOLDOWN: "冷却",
     Reason.HOLD_HALTED: "熔断",
-    Reason.HOLD_BUDGET: "额度用完",
+    Reason.HOLD_BUDGET: "今日不再让",
     Reason.HOLD_ABSURD: "价格异常",
     Reason.HOLD_STALE_DATA: "数据过期",
     Reason.MATCH: "改价",
