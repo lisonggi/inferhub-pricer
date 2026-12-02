@@ -585,6 +585,26 @@ export default function App() {
     []
   )
 
+  /** 实测「这个模型真挂出去几个号」：搬价到空价位 -> 数簿 -> 搬回来（后台 ~2 分钟） */
+  const probeListed = useCallback(
+    async (models: string[]) => {
+      try {
+        const out = await api.probeListed({ slug: platform || undefined, models })
+        if (out.started === false) {
+          toast.info(out.error ?? "上一次实测还没跑完")
+          return
+        }
+        toast.info(
+          models.length ? `正在实测 ${models.length} 个模型` : "正在实测全部模型的挂出数",
+          { description: "把价搬到空价位数一遍簿，约 2 分钟后自动搬回来" }
+        )
+      } catch (e) {
+        toast.error("实测失败", { description: (e as Error).message })
+      }
+    },
+    [platform]
+  )
+
   const unlockManual = useCallback(
     async (models: string[]) => {
       try {
@@ -922,8 +942,10 @@ export default function App() {
                 onClearHalt={clearHalt}
                 onUnlockManual={unlockManual}
                 onAiDecide={aiDecide}
+                onProbeListed={probeListed}
                 onSetSell={setSell}
                 sellJob={status?.sell}
+                probeJob={status?.probe}
                 ai={status?.ai}
                 deskTs={status?.deskTs ?? null}
         />

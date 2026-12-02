@@ -182,6 +182,43 @@ class TestLedger(unittest.TestCase):
         self.assertEqual(Store({"supply": {"sales": "nope"}}).ledger().counts, {})
 
 
+class TestListed(unittest.TestCase):
+    """每个模型"真被平台挂出去几个号"是一个**按模型的测量值**（2026-12-02 实测：
+    同一个上游 305 个在售号，deepseek-v4.1-flash 挂 305 家、kimi-k3.1-pro 只挂 214 家）。
+    平台没有这个字段，只能量；量到了就记在这里，下一拍扣自己用它当 k。"""
+
+    def test_note_listed_builds_a_record_when_there_is_none(self):
+        store = Store({})
+        store.note_listed("cc/m1", 214, NOW, slug="cc", uuid="u-1")
+        rec = store.model("cc/m1")
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec.listed, 214)
+        self.assertEqual(rec.listed_at, NOW)
+        self.assertIsNone(rec.pct_off, "测量值不是写价记录，别伪造一个价")
+
+    def test_note_listed_keeps_the_price_record(self):
+        store = Store({})
+        store.put_model(ModelRecord(model="cc/m1", pct_off=67.8, price=0.05, since=NOW,
+                                    reason="match", slug="cc", uuid="u-1"))
+        store.note_listed("cc/m1", 305, NOW + 5)
+        rec = store.model("cc/m1")
+        self.assertEqual((rec.pct_off, rec.listed), (67.8, 305))
+        self.assertEqual(rec.since, NOW, "不许动手动价记的时间戳（冷却靠它）")
+
+    def test_listed_survives_a_state_roundtrip(self):
+        store = Store({})
+        store.note_listed("cc/m1", 305, NOW)
+        again = Store(store.state).model("cc/m1")
+        self.assertEqual(again.listed, 305)
+        self.assertEqual(again.listed_at, NOW)
+
+    def test_negative_or_missing_measurement_is_ignored(self):
+        store = Store({})
+        store.note_listed("cc/m1", None, NOW)
+        store.note_listed("cc/m1", -3, NOW)
+        self.assertIsNone(store.model("cc/m1"))
+
+
 class TestRound(unittest.TestCase):
     def test_round_counter_increments(self):
         store = Store({})

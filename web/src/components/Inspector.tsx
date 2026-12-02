@@ -311,26 +311,48 @@ export function Inspector(props: Props) {
         <Field
           label="簿里扣掉的家数"
           value={`${row.myUnits ?? 0} 家`}
-          title="决策时从撮合簿里扣掉的我自己的账号数（= 在售数）。簿还没挂上我这次的价格时是 0 —— 那几档里的人是对手，一家都不扣"
+          title="这一拍从撮合簿里扣掉了我自己几家人（= 这个模型真挂出去的家数）。簿还没挂上我这次的价格时是 0 —— 那几档里的人是对手，一家都不扣"
+        />
+        <Field
+          label="挂出去（这个模型）"
+          value={
+            row.listedUnits === null || row.listedUnits === undefined
+              ? "还没量到"
+              : `${row.listedUnits} 家${row.listedExact ? "" : "（上限）"}`
+          }
+          title={
+            "这个模型**真被平台挂出去**几个号 —— 把价搬到一个空价位、看撮合簿里出现几家的那种实测。" +
+            "每个模型都不一样（实测：同一个上游 305 个在售号，deepseek-v4.1-flash 305 家、" +
+            "kimi-k3.1-pro 只有 214 家），平台没有按模型的账号数字段。" +
+            (row.listedHow ? `\n这个数怎么来的：${row.listedHow}` : "")
+          }
+        />
+        <Field
+          label="在售号（上限）"
+          value={`${row.onsaleUnits ?? "—"} 个`}
+          title={
+            "这条上游此刻在售（能接单）的账号数。它是「这个模型能挂出去多少号」的上限，" +
+            "不是这个模型的挂单数 —— 某些号在某些模型上额度用完就没挂出去。"
+          }
         />
         <Field
           label="同价对手"
           value={row.rivalsAtMine === null || row.rivalsAtMine === undefined ? "—" : `${row.rivalsAtMine} 家`}
           title={
-            "跟我在同一价位上的对手有几家（簿里那一档的家数 − 我在售数）。" +
-            "「—」= 平台还没把这次的价格挂上去（撮合簿 40~60 秒刷新一次），这个数还不可信"
+            "跟我在同一价位上的对手有几家（簿里那一档的家数 − 这个模型真挂出去的家数）。" +
+            "「—」= 不知道：簿还没挂上这次的价格，或者这一档里有多少是我的量不准"
           }
         />
         <Field
           label="簿里同价位"
           value={
-            row.rivalsAtMine === null || row.rivalsAtMine === undefined
+            row.listedUnits === null || row.listedUnits === undefined
               ? "—"
-              : `${(row.onsaleUnits ?? 0) + row.rivalsAtMine} 家`
+              : `${row.listedUnits + (row.rivalsAtMine ?? 0)} 家`
           }
           title={
-            "平台撮合簿里、和我同一个价位的那一批一共几家 = 我在售的号 + 同价对手。" +
-            "「—」= 簿里还没有我：这个模型上我的号可能都接不了单，或者平台还没挂上这次的价格"
+            "平台撮合簿里、和我同一个价位的那一批一共几家 = 这个模型真挂出去的号 + 同价对手。" +
+            "还没量到挂出数时不编这个数"
           }
         />
         {props.usable && (

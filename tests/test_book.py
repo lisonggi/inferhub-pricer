@@ -364,33 +364,61 @@ class TestStaleBook(unittest.TestCase):
 
 
 class TestBookNotUpdated(unittest.TestCase):
-    """撮合簿还没挂上我这次的价格时，**一家对手都不能扣**（2026-12-02 用户要求）。
+    """我挂出去的号可能比在售账号数少 —— 扣自己只能扣"真挂出去的家数"。
 
-    实测（cbcn，在售 527 / 账号 573）：`sum(pricePointsIn)` == `activeProviderCount`
-    —— 簿里算的只有"在售"的账号，所以我在簿里那一块的家数 = 在售数，不是账号总数。
+    2026-12-02 实测（cbcn，账号 573 / 在售 305，平台没有任何按模型的账号数字段）：
 
-        现价那一档 >= 在售数  ->  平台已经把我这一块挂上去了，多出来的才是同价对手
-        现价那一档 <  在售数  ->  簿还没刷新（或只挂了一部分），那几家人是对手，不能扣
+        把 deepseek-v4.1-flash 挪到一个空价位 -> 簿里出现 305 家（在售号全在）
+        把 kimi-k3.1-pro        挪到一个空价位 -> 簿里出现 214 家（不是 305！）
 
-    旧逻辑在第二种情况下会按"额度共用"跨价位扣，把对手当我的号抹掉。
+    所以"簿里那一档 >= 在售数"只是个**上限判据**。两条边界：
+
+        现价那一档 >= 在售数  ->  装得下我全部在售号，多出来的是同价对手（精确）
+        现价那一档 <  在售数  ->  只有一部分号挂出去了；这一档的家数无从拆分。
+                                  给上限（整档都算我的）：方向是主力价往上移 = 抬价，不亏钱；
+                                  反过来把自己的价当市场价，就会跟着自己往下让（11-30 事故）。
+
+    真正量到"这个模型挂出去几家"（写价搬家时的家数增量 / 用户点「实测挂出数」）之后，
+    用精确值，连同价对手都能算准。
     """
 
-    def _facts(self, book, my_pct, live=527, total=573, also_mine=(), age=None):
+    def _facts(self, book, my_pct, live=527, total=573, also_mine=(), age=None,
+               prev_tier=None, prev_listed=None):
         row = {"officialInputPerMtok": str(OFFICIAL), "pctOff": str(my_pct),
                "askInputPerMtok": str(price_of(OFFICIAL, my_pct)), "enabled": True}
         return sensing.build(row, {"pricePointsIn": [list(x) for x in book]}, {},
                              "cc/m1", my_live=live, my_total=total,
-                             also_mine=also_mine, mine_age=age, sales={})
+                             also_mine=also_mine, mine_age=age, sales={},
+                             prev_tier=prev_tier, prev_tier_pct=my_pct,
+                             prev_listed=prev_listed)
 
-    def test_a_tier_smaller_than_my_live_is_never_eaten(self):
-        book = [[price_of(OFFICIAL, 95.0), 203],      # 远小于在售 527：这不是我
+    def test_a_partial_book_is_treated_as_mine_not_as_rivals(self):
+        """簿里这一档 203 家、在售 527：不知道拆几成，就整档当成我的。
+
+        方向是"主力价往上移"（抬价），而不是"把我自己的挂单算进市场"（跟跌）。
+        界面同时不给同价对手数（`rivals_at_mine` 空）—— 说不准就不编。
+        """
+        book = [[price_of(OFFICIAL, 95.0), 203],      # 远小于在售 527
                 [price_of(OFFICIAL, 80.0), 539]]
         f = self._facts(book, 95.0)
-        self.assertEqual(f.removed, 0, "簿里没有我这一块时不许扣")
-        self.assertFalse(f.book_synced)
-        self.assertIsNone(f.rivals_at_mine, "簿没更新时这个数不可信")
+        self.assertEqual(f.removed, 203, "整档都当成我的扣掉（上限口径）")
+        self.assertIsNone(f.book_synced)
+        self.assertIsNone(f.rivals_at_mine, "拆不开就不编对手数")
+        self.assertEqual(f.listed, 203, "上限：这一档最多 203 家是我的")
+        self.assertFalse(f.listed_exact)
         kept = {round(pct_of(OFFICIAL, p), 1): c for p, c in f.rival_book}
-        self.assertEqual(kept.get(95.0), 203, "同价对手一家都不能少")
+        self.assertEqual(kept.get(95.0, 0), 0)
+        self.assertEqual(kept.get(80.0), 539, "别动别人的档")
+
+    def test_measured_listed_gives_the_exact_rival_count(self):
+        """量到过"这个模型只挂出去 214 家"：233 家那一档 -> 同价对手 19 家（精确）。"""
+        book = [[price_of(OFFICIAL, 95.0), 233]]
+        f = self._facts(book, 95.0, prev_listed=214)
+        self.assertEqual(f.removed, 214, "扣的是量到的 214 家，不是在售 527")
+        self.assertTrue(f.book_synced)
+        self.assertEqual(f.rivals_at_mine, 19)
+        kept = {round(pct_of(OFFICIAL, p), 1): c for p, c in f.rival_book}
+        self.assertEqual(kept.get(95.0), 19, "同一档里的 19 个对手要留下")
 
     def test_published_gate_uses_live_not_total(self):
         """539 家 = 在售 527 + 12 个同价对手。账号总数 573 不参与判断。"""
@@ -466,6 +494,54 @@ class TestBookLagOneStep(unittest.TestCase):
         self.assertTrue(f.book_synced)
         self.assertEqual(f.rivals_at_mine, 301)
         self.assertAlmostEqual(pct_of(self.OFFICIAL, f.ref_price), 67.8, places=1)
+
+
+class TestMeasureListed(unittest.TestCase):
+    """怎么量出"这个模型真被平台挂出去几个号"（平台没有这个字段，只能量）。"""
+
+    OFFICIAL = 0.22
+
+    def test_a_write_move_measures_it_exactly(self):
+        """写价搬家：新价位那一档从 226 涨到 531 -> 搬过去 305 家 = 真挂出去 305 家。
+
+        线上 2026-12-02（cbcn/deepseek-v4.1-flash）：用空价位实测也是 305 家，两头对得上。
+        """
+        row = {"officialInputPerMtok": str(self.OFFICIAL), "pctOff": "67.8",
+               "askInputPerMtok": str(price_of(self.OFFICIAL, 67.8)), "enabled": True}
+        book = [[price_of(self.OFFICIAL, 67.8), 531],
+                [price_of(self.OFFICIAL, 50.1), 444]]
+        f = sensing.build(row, {"pricePointsIn": book}, {}, "cc/m1",
+                          my_live=305, my_total=573, also_mine=(50.1,), mine_age=120.0,
+                          sales={}, prev_tier=226, prev_tier_pct=67.8)
+        self.assertTrue(f.listed_exact)
+        self.assertEqual(f.listed, 305, "涨了多少 = 搬过去几家（精确值）")
+        self.assertEqual(f.removed, 305)
+        self.assertTrue(f.book_synced)
+        self.assertEqual(f.rivals_at_mine, 226, "531 家 = 我 305 + 对手 226")
+
+    def test_the_measured_number_wins_over_the_book_size(self):
+        """同一个上游、同一个在售数：一个模型挂 305 家、另一个只挂 214 家。
+
+        拿在售数 305 去扣只有 233 家（我 214 + 对手 19）的那一档，会把 19 个对手一起抹掉。
+        """
+        row = {"officialInputPerMtok": str(self.OFFICIAL), "pctOff": "83.0",
+               "askInputPerMtok": str(price_of(self.OFFICIAL, 83.0)), "enabled": True}
+        book = [[price_of(self.OFFICIAL, 83.0), 233]]
+        f = sensing.build(row, {"pricePointsIn": book}, {}, "cc/m2",
+                          my_live=305, my_total=573, sales={}, prev_listed=214)
+        self.assertEqual(f.removed, 214)
+        self.assertEqual(f.rivals_at_mine, 19)
+
+    def test_probe_target_is_always_more_expensive_and_empty(self):
+        """实测要挑"本来没人 + 比现价更贵（折扣更小）"的价位：搬过去那两分钟不会抢到单。"""
+        from inferhub_pricer import market as market_mod
+        from inferhub_pricer.webapp import Console
+        book = [(price_of(self.OFFICIAL, 85.0), 200),
+                (price_of(self.OFFICIAL, 80.0), 5)]
+        pct = Console._probe_target(None, self.OFFICIAL, book, 85.0, {})
+        self.assertLess(pct, 85.0, "只能往更贵的方向搬（折扣变小）")
+        self.assertEqual(market_mod.count_at(book, price_of(self.OFFICIAL, pct)), 0,
+                         "挑的必须是空价位，否则数出来的家数里混着对手")
 
 
 if __name__ == "__main__":

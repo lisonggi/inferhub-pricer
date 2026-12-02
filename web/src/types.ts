@@ -86,6 +86,14 @@ export interface Status {
     enabled: boolean
     error?: string | null
   }
+  /** 实测「这个模型真挂出去几个号」的进度（搬价到空价位 -> 数簿 -> 搬回来） */
+  probe?: {
+    state: "idle" | "running" | "done" | "error"
+    total: number
+    done: number
+    error?: string | null
+    result?: Record<string, { listed: number | null; target: number; orig: number }>
+  }
   lastMode: Mode | null
   lastTs: number | null
   lastSummary: Summary | null
@@ -226,13 +234,20 @@ export interface Row {
   aiNote: string
   /** 自我学习：这个模型在各个价位上的实测成交（如 "81.0:2单/1.3h 82.0:0单/0.6h"） */
   learned: string
-  /** 我在这一档挂了多少个号（扣自己时从簿里扣掉的） */
-  /** 我在这一档挂了几个号（扣自己时从簿里扣掉的，估计值） */
+  /** 我在这一档挂了几个号（这一拍从我这份挂单里扣掉的家数） */
   myUnits: number
-  /** 这个模型此刻在售（能接单）的账号数 —— 决策扣自己、算主力价用的就是这个数 */
+  /** 我在这个平台在售（能接单）的账号数 —— 这是「这个模型能挂出去多少号」的上限，不是挂单数 */
   onsaleUnits: number | null
-  /** 跟我在同一价位上的对手有几家（空 = 簿还没挂上我这次的价格，不可信） */
+  /** 这个模型**真被平台挂出去**几个号（实测；空 = 还没量到过，平台没有按模型的账号数字段） */
+  listedUnits: number | null
+  /** listedUnits 是实测（true）还是只给了上限（false） */
+  listedExact: boolean
+  /** listedUnits 是怎么来的（写价搬家时自动量 / 上次量到的 / 只能是上限） */
+  listedHow: string
+  /** 跟我在同一价位上的对手有几家（空 = 不知道：簿没挂上我的价，或这一档拆不开） */
   rivalsAtMine: number | null
+  /** 簿里现价那一档是不是我的块：true = 在 / false = 簿里没有我 / null = 说不准 */
+  bookSynced: boolean | null
   /** 每 100 个号 30 分钟成交几笔（判断"卖得动"的尺度；没有挂单量时为 null） */
   salesPer100: number | null
   /** 我这个模型的成交速率（笔/分钟） */

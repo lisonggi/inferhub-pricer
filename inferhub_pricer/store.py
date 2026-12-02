@@ -83,6 +83,13 @@ class ModelRecord:
     # 涨了 ≈ 我这一整块 = 已经挂上；没变 = 还是那批同价对手，我这一块还在旧价上。
     # （2026-12-02 线上：这一条没记住，主力价 67.8% ↔ 50.1% 16 秒一个来回。）
     tier: Optional[int] = None
+    # 这个模型**真的被平台挂出去**多少个号（每个模型都不一样！）。
+    # 在售账号数是"这个号在任何模型上还能接单"，不等于"这个号在这个模型上挂着" ——
+    # 2026-12-02 实测（cbcn，在售 305）：把 deepseek-v4.1-flash 挪到空价位 -> 簿里出现
+    # 305 家；同样的操作 kimi-k3.1-pro 只出现 214 家。平台没有任何按模型的账号数字段
+    # （`enabledProviderCount` 是 upstream 级的，所有模型都一样），所以只能量。
+    listed: Optional[int] = None
+    listed_at: float = 0.0
 
     def cooldown_left(self, now: float, cooldown: float) -> int:
         """冷却还剩几秒（0 = 已经可以改价）。"""
@@ -100,6 +107,9 @@ class ModelRecord:
             out["prev_pcts"] = list(self.prev_pcts)
         if self.tier is not None:
             out["tier"] = int(self.tier)
+        if self.listed is not None:
+            out["listed"] = int(self.listed)
+            out["listed_at"] = float(self.listed_at or 0.0)
         return out
 
     @classmethod
@@ -113,12 +123,15 @@ class ModelRecord:
             if value is not None:
                 recent.append(float(value))
         tier = _f(d.get("tier"))
+        listed = _f(d.get("listed"))
         return cls(model=model, pct_off=_f(d.get("pct_off")), price=_f(d.get("price")),
                    since=float(_f(d.get("ts")) or 0.0), reason=str(d.get("reason") or ""),
                    slug=str(d.get("slug") or ""), uuid=str(d.get("uuid") or ""),
                    verify_fail=_f(d.get("verify_fail")),
                    prev_pcts=tuple(recent[:4]),
-                   tier=None if tier is None else int(tier))
+                   tier=None if tier is None else int(tier),
+                   listed=None if listed is None else int(listed),
+                   listed_at=float(_f(d.get("listed_at")) or 0.0))
 
 
 @dataclass(frozen=True)
@@ -314,6 +327,22 @@ class Store:
         rec = self.model(model)
         if rec is not None:
             self.put_model(replace(rec, since=0.0, verify_fail=float(now)))
+
+    def note_listed(self, model: str, listed: Optional[int], now: float,
+                    slug: str = "", uuid: str = "") -> None:
+        """记下"这个模型真被平台挂出去几个号"（每个模型都不一样，见 ModelRecord.listed）。
+
+        这是**测量结果**，不是判断：写价搬了一次家 / 用户点了"实测挂出数"，量到多少记多少。
+        记录不存在时也建一条（只带这个数），因为它是按模型的，和"我上次写的价"无关。
+        """
+        if listed is None or int(listed) < 0:
+            return
+        rec = self.model(model)
+        if rec is None:
+            self.put_model(ModelRecord(model=model, slug=slug, uuid=uuid,
+                                       listed=int(listed), listed_at=float(now)))
+            return
+        self.put_model(replace(rec, listed=int(listed), listed_at=float(now)))
 
     # -- 平台重新探测账号的节奏 -------------------------------------------
     def recheck(self, slug: str) -> Optional[RecheckRecord]:

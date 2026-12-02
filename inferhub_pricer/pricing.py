@@ -84,9 +84,13 @@ class ModelResult:
     ai_pct_off: Optional[float] = None
     ai_note: str = ""
     learned: str = ""        # 自我学习：这个模型在各个价位上的实测成交
-    my_units: int = 0        # 我在这一档挂了多少个号（= 扣自己时从簿里扣掉的）
-    onsale_units: Optional[int] = None   # 这个模型此刻在售（能接单）的账号数：决策扣自己用的就是这个数
-    rivals_at_mine: Optional[int] = None   # 跟我在同一价位上的对手有几家（簿没更新时 None）
+    my_units: int = 0        # 这一拍从簿里扣掉了几家（= 我真正挂出去的家数，不是账号总数）
+    onsale_units: Optional[int] = None   # 这个模型此刻在售（能接单）的账号数 = 挂单数的上限
+    listed_units: Optional[int] = None   # 这个模型**真被平台挂出去**几个号（量到的；None = 还没量到）
+    listed_exact: bool = False           # 上面这个数是实测（False = 只是上限）
+    listed_how: str = ""                 # 这个数是怎么来的（人话）
+    rivals_at_mine: Optional[int] = None   # 跟我在同一价位上的对手有几家（不知道时 None）
+    book_synced: Optional[bool] = None     # 簿里现价那一档是不是我的块（false = 簿里没有我）
     sales_per100: Optional[float] = None   # 每 100 个号 30 分钟成交几笔
     sales_rate: Optional[float] = None
     target_pct_off: Optional[float] = None
@@ -423,9 +427,19 @@ class Pricing:
                               sales=sales,
                               prev_tier=(prev_rec.tier if prev_rec is not None else None),
                               prev_tier_pct=(prev_rec.pct_off if prev_rec is not None
-                                             else None))
+                                             else None),
+                              prev_listed=(prev_rec.listed if prev_rec is not None
+                                           else None))
         if facts is None:
             return None
+        # 量到了"这个模型真挂出去几个号"就记下来（每个模型都不一样，见 ModelRecord.listed）。
+        # 只在**精确**时记：上限口径（簿里这一档的家数）不是测量结果，记下去会把对手当自己。
+        if facts.listed_exact and facts.listed and (
+                prev_rec is None or prev_rec.listed != facts.listed):
+            ctx.store.note_listed(model_key, int(facts.listed), now,
+                                  slug=ctx.slug, uuid=uuid)
+            self.log.info(f"  {model_key}: 这个模型真挂出去 {int(facts.listed)} 家"
+                          f"（{facts.listed_how}；在售 {ctx.my_live} 家是上限）")
         lock = ctx.store.manual(model_key, now)
         if lock is not None:
             facts.manual_pct = lock.pct_off
@@ -491,9 +505,13 @@ class Pricing:
         result.ai_note = d.ai_note
         result.learned = hist
         result.my_units = int(facts.removed or 0)
-        # 在售 = 平台判定的 routable（这一行扣自己、算主力价用的就是它）
+        # 在售 = 平台判定的 routable：它是"这个号在任何模型上还能接单"，是**上限**
         result.onsale_units = None if ctx.my_live is None else int(ctx.my_live)
+        result.listed_units = facts.listed
+        result.listed_exact = bool(facts.listed_exact)
+        result.listed_how = facts.listed_how
         result.rivals_at_mine = facts.rivals_at_mine
+        result.book_synced = facts.book_synced
         base = int(facts.my_block or result.my_units or 0)
         if base > 0:
             result.sales_per100 = round(100.0 * result.farm_sales / base, 1)

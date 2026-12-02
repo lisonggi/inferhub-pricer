@@ -355,6 +355,10 @@ class Console:
         self.sell_job: dict = {"state": "idle", "total": 0, "done": 0,
                                "enabled": False, "startedAt": None,
                                "finishedAt": None, "error": None}
+        # 实测「这个模型真挂出去几个号」的进度（= 搬价 -> 数簿 -> 搬回来）
+        self.probe_job: dict = {"state": "idle", "total": 0, "done": 0,
+                                "startedAt": None, "finishedAt": None,
+                                "error": None, "result": {}}
         self.hub = None
         self._hub_sig = None
         self._verify: tuple[float, dict] | None = None
@@ -507,6 +511,7 @@ class Console:
         payload = dict(self.last or {"ts": None, "rows": [], "summary": None})
         payload["rev"] = self.rev
         payload["sell"] = self.sell_job
+        payload["probe"] = self.probe_job
         payload["running"] = self.job.get("state") == "running"
         return payload
 
@@ -1116,6 +1121,158 @@ class Console:
         self.bump()
         return {"ok": True, "enabled": bool(enabled), "done": done, "failed": failed,
                 "minutes": pause_min, "live": live}
+
+    # ---------- 实测「这个模型真挂出去几个号」 ----------
+    def probe_listed(self, slug: str = "", models=None) -> dict:
+        """把一个模型的价搬到一个**空价位**，看撮合簿里出现几家，再搬回来。
+
+        为什么非得量：平台没有按模型的账号数字段 —— `enabledProviderCount` 是 upstream
+        级的（所有模型都返回 573），`/publisher/providers/{id}/asks` 里每个号的每个模型
+        都是 `available`（实测 305 个在售号全 available，可簿里只有 214 家）。
+        唯一说真话的地方就是撮合簿本身，而簿里"我那个价位"= 我的号 + 同价对手，
+        拆不开 —— 除非搬到一个**本来没人**的价位。
+
+        安全边界：
+          · 只往**更贵**（折扣更小）的空价位搬：搬过去这段时间不会抢到任何单；
+          · 全程 ~2 分钟；期间写手动锁，引擎不会来覆盖；
+          · 结束时把价搬回原样（再解掉手动锁）。
+        """
+        if self.probe_job.get("state") == "running":
+            return {"started": False, "error": "上一次实测还没跑完", "job": self.probe_job}
+        rows = [r for r in ((self.last or {}).get("rows") or [])
+                if r.get("uuid") and r.get("model")]
+        if slug:
+            rows = [r for r in rows if r.get("slug") == slug]
+        names = [str(m) for m in (models or []) if str(m).strip()]
+        if names:
+            rows = [r for r in rows if r.get("model") in names]
+        todo = [r for r in rows if r.get("modelEnabled", True) is not False]
+        if not todo:
+            raise ValueError("没有可实测的模型（先在挂单决策页跑一轮）")
+        token = time.time()
+        self.probe_job = {"state": "running", "total": len(todo), "done": 0,
+                          "startedAt": token, "finishedAt": None, "error": None,
+                          "result": {}, "token": token}
+        self.bump()
+
+        def worker():
+            out, err = {}, None
+            try:
+                out = self._probe_worker(slug, todo)
+            except Exception as e:            # noqa: BLE001
+                err = str(e)
+                self.log.err(f"实测挂出数失败: {e}")
+            if self.probe_job.get("token") == token:
+                self.probe_job.update({"state": "error" if err else "done",
+                                       "finishedAt": time.time(), "error": err,
+                                       "result": out, "done": len(out)})
+            self.bump()
+
+        threading.Thread(target=worker, name="probe-listed", daemon=True).start()
+        return {"started": True, "job": self.probe_job}
+
+    def _probe_target(self, official: float, book, orig: float, p: dict) -> Optional[float]:
+        """找一个"本来没人、而且比现价更贵（折扣更小）"的价位。搬过去不会抢到单。"""
+        from .price import price_of
+        for step in (3.0, 5.0, 8.0, 12.0, 16.0, 20.0):
+            pct = round(float(orig) - step, 1)
+            if pct < max(50.0, float(p.get("min_pct_off") or 0.0)):
+                continue
+            price = price_of(official, pct)
+            if market_mod.count_at(book, price) == 0:
+                return pct
+        return None
+
+    def _probe_worker(self, slug: str, todo: list) -> dict:
+        from .price import price_of
+        hub = self.get_hub()
+        prefix = self._prefix_of(slug)
+        cards = {c.get("slug"): c for c in (hub.catalog() or []) if isinstance(c, dict)}
+        card = cards.get(slug) or {}
+        by_uuid = {m.get("id"): m for m in (card.get("models") or [])}
+        by_upid = {m.get("upstreamModelId"): m for m in (card.get("models") or [])}
+        tab = hub.upstream_asks(slug) or {}
+        asks = {a.get("upstreamModelId"): a for a in (tab.get("asks") or [])}
+
+        plan: dict = {}
+        for r in todo:
+            mid = str(r.get("model") or "").split("/")[-1]
+            uuid = r.get("uuid")
+            cm = by_uuid.get(uuid) or by_upid.get(mid) or {}
+            off = sensing.f(cm.get("officialIn")) or sensing.f(r.get("official"))
+            orig = sensing.f((asks.get(mid) or {}).get("pctOff")) or sensing.f(r.get("myPctOff"))
+            if not off or not orig or not uuid:
+                continue
+            book = ladder.parse_price_points(cm, "in")
+            p = resolve(self.cfg, r.get("model"))
+            target = self._probe_target(off, book, orig, p)
+            if target is None:
+                continue
+            plan[mid] = {"model": r.get("model"), "uuid": uuid, "official": off,
+                         "orig": round(float(orig), 1), "target": target,
+                         "price": price_of(off, target)}
+        if not plan:
+            raise RuntimeError("找不到可用的空价位（都被人占了 / 都越过护栏）")
+
+        store = Store(self.state)
+        now = time.time()
+        self.log.info(f"实测挂出数：把 {len(plan)} 个模型搬到空价位（"
+                      f"{'、'.join('%s→%.1f%%' % (m, it['target']) for m, it in list(plan.items())[:3])}"
+                      f"{'…' if len(plan) > 3 else ''}），约 2 分钟后搬回来")
+        best: dict = {}
+        try:
+            for mid, it in plan.items():
+                hub.set_ask(slug, it["uuid"], it["target"])
+                # 手动锁 5 分钟：实测期间引擎不许覆盖这个价（崩了也只卡 5 分钟，且是更贵的价）
+                store.put_manual(ManualRecord(f"{prefix}/{mid}", pct_off=it["target"],
+                                              since=now, until=now + 300))
+            self.save_state()
+
+            same = 0
+            deadline = now + 170
+            while time.time() < deadline:
+                time.sleep(15)
+                fresh = {c.get("slug"): c for c in (hub.catalog() or []) if isinstance(c, dict)}
+                models_now = {m.get("upstreamModelId"): m
+                              for m in ((fresh.get(slug) or {}).get("models") or [])}
+                counts = {}
+                for mid, it in plan.items():
+                    cm = models_now.get(mid) or {}
+                    counts[mid] = market_mod.count_at(
+                        ladder.parse_price_points(cm, "in"), it["price"])
+                if counts == best and all(v > 0 for v in counts.values()):
+                    same += 1
+                    if same >= 2:
+                        break
+                else:
+                    same = 0
+                best = counts
+                self.probe_job["done"] = sum(1 for v in best.values() if v > 0)
+                self.bump()
+        finally:
+            for mid, it in plan.items():
+                try:
+                    hub.set_ask(slug, it["uuid"], it["orig"])
+                except Exception as e:           # noqa: BLE001
+                    self.log.err(f"实测挂出数：{mid} 搬回 {it['orig']}% 失败（要手动改回）: {e}")
+            for mid in plan:
+                try:
+                    store.drop_manual(f"{prefix}/{mid}")
+                except Exception:                # noqa: BLE001
+                    pass
+            self.save_state()
+
+        out = {}
+        for mid, it in plan.items():
+            got = best.get(mid)
+            out[mid] = {"listed": got, "target": it["target"], "orig": it["orig"]}
+            if got:
+                store.note_listed(f"{prefix}/{mid}", int(got), time.time())
+        if out:
+            self.save_state()
+            self.log.info("实测挂出数：" + "、".join(
+                f"{m} {v['listed'] or '?'} 家" for m, v in out.items()))
+        return out
 
     def halt_clear(self, models=None) -> dict:
         """手动解除熔断：不给模型名就一键全解，给了就只解这些。"""
@@ -2090,6 +2247,10 @@ class Handler(BaseHTTPRequestHandler):
                                                      str(body.get("uuid") or ""),
                                                      float(body.get("pctOff")),
                                                      force=bool(body.get("force"))))
+            if path == "/api/probe-listed":
+                # 实测「这个模型真挂出去几个号」：搬价到空价位 -> 数簿 -> 搬回来（后台跑）
+                return self._json(CONSOLE.probe_listed(str(body.get("slug") or ""),
+                                                        body.get("models") or []))
             if path == "/api/recheck":
                 return self._json(CONSOLE.recheck(str(body.get("slug") or ""),
                                                   str(body.get("target") or "recoverable")))
