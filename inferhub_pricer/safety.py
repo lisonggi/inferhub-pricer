@@ -39,7 +39,15 @@ MAX_BELOW_FLOOR_RATIO = 0.5          # 目标价不到最低价的一半 -> 价�
 
 
 def screen(decision, state: dict, now: Optional[float] = None):
-    """把控制层的决定过一遍屏蔽器。返回 (最终决定, 是否被拦下的说明)。"""
+    """把控制层的决定过一遍屏蔽器。返回 (最终决定, 是否被拦下的说明)。
+
+    **「每天让价总量」不再拦人（2026-12-02 用户要求：不管让了多少，该让必须让）。**
+    这条闸原来的意思是"怕机器人跟对手拼价拼到亏损"，但它实际干的事是：用户把 23 个
+    模型的范围设成 90~95，一步就让掉 198 格，之后一整天所有模型都被挡在
+    "今天的让价额度用完了"上，设置根本执行不下去。亏损这件事真正的护栏是：
+    折扣区间（`min/max_pct_off` + 绝对底价）、不领跌、连续同向熔断。
+    现在这里只**统计**今天让了多少格（给面板/日志看），从不拦。
+    """
     now = now if now is not None else time.time()
     if decision.action != SET or decision.target_pct_off is None:
         return decision, ""
@@ -121,14 +129,8 @@ def screen(decision, state: dict, now: Optional[float] = None):
     if depth > 1e-9:
         spent_model = float(rec.get("cut_ticks") or 0)
         spent_total = float(store.get("cut_ticks") or 0)
-        if spent_model + depth > MAX_CUT_TICKS_PER_MODEL_DAY + 1e-9:
-            return _hold(decision, Reason.HOLD_BUDGET,
-                         f"这个模型今天让价比最低价已经低了 {spent_model:.1f} 格，"
-                         f"今天的让价额度用完了，明天再让"), "budget_model"
-        if spent_total + depth > MAX_CUT_TICKS_TOTAL_DAY + 1e-9:
-            return _hold(decision, Reason.HOLD_BUDGET,
-                         f"今天所有模型合计已经让了 {spent_total:.0f} 格价，"
-                         f"今天的让价额度用完了，明天再让"), "budget_total"
+        # 只记账，不拦（见函数开头）。留着这个数是为了面板/日志能说"今天让了多少格"，
+        # 也为了让「这个机器人在跟价吗」这件事有据可查。
         rec["cut_ticks"] = spent_model + depth
         store["cut_ticks"] = spent_total + depth
         models[decision.model] = rec
@@ -137,7 +139,8 @@ def screen(decision, state: dict, now: Optional[float] = None):
     # 口径是**时间窗**，不是"轮数"：实时模式一拍 3 秒，按轮计会在 40 秒内就熔断。
     # 抬价不计入（它不烧预算、也不亏钱），窗口自己过期，不需要手工清零。
     streaks = store.setdefault("streaks", {})
-    if not is_cut:
+    if not is_cut or from_config:
+        # 你设的范围夹出来的价不算"跟风让价"，不涨连击（否则改一次范围就用光连击名额）
         return decision, ""
     raw = streaks.get(decision.model) or []
     hist = ([float(t) for t in raw] if isinstance(raw, list) else [])   # 兼容旧版的整数计数

@@ -631,8 +631,11 @@ def _emit(base: Decision, target_pct: float, bounds: Bounds,
              and abs(float(bounds.lo) - float(bounds.hi)) > 1e-9)
     if my_pct is not None and abs(want - float(my_pct)) < 1e-9:
         # 想去的落点就是现在这个价：这是"已经到了"，不是"价格合适"那句糊话。
-        # 被最高折扣/底价夹成这样 -> 那是"封顶"（用户该去放宽上限），不是"已对齐"。
-        if at_lo and not capped:
+        # 夹住的是哪一端必须先判清楚：`at_lo`（最低折扣 / 平台允许的最贵价）和
+        # `capped`（最高折扣 / 绝对底价）是两个**不同**的旋钮，指错了用户就去调错地方。
+        # （2026-12-02 用户把范围设成 90~95、市场在 83.8：价被 lo=90 钉住，
+        #   文案却说"已经到最高折扣 95%" —— 用户的原话是"到底什么东西"。）
+        if at_lo:
             text_, why_ = (f"已经是你允许的最贵价（最低折扣 {fmt(bounds.lo, 1)}%）："
                            f"想更贵就得先把它调低",
                            f"（已经在 {fmt(my_pct, 1)}%，这一档没有可动的空间"
@@ -643,9 +646,11 @@ def _emit(base: Decision, target_pct: float, bounds: Bounds,
                            f"：最高折扣 {fmt(bounds.hi, 1)}%）")
         else:
             text_, why_ = (f"已经在这个价上了（{fmt(my_pct, 1)}%），不用动", "")
-        return replace(_hold(base, Reason.HOLD_AT_THRESHOLD if capped else Reason.HOLD_AT_TARGET,
+        return replace(_hold(base, Reason.HOLD_AT_THRESHOLD if (capped or at_lo)
+                             else Reason.HOLD_AT_TARGET,
                              note, why_, text=text_),
-                       capped=capped, range_clamped=capped or at_lo or base.range_clamped)
+                       capped=(capped and not at_lo),
+                       range_clamped=capped or at_lo or base.range_clamped)
     price = price_of(official, want)
     # delta = 我的折扣 − 目标折扣：抬价（折扣变小）是正数，让价是负数。界面按这个上色。
     delta = None if my_pct is None else round(my_pct - want, 2)

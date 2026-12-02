@@ -199,17 +199,23 @@ class TestBudget(unittest.TestCase):
         self.assertEqual(out.action, SET)
         self.assertGreater(state["safety"]["cut_ticks"], 0)
 
-    def test_budget_exhausted_blocks(self):
+    def test_budget_never_blocks_any_more(self):
+        """「该让必须让」：就算今天已经让到手软，也不许拦（2026-12-02 用户要求）。
+
+        以前这里会 HOLD + "额度用完"。实际后果：用户把 23 个模型的范围设成 90~95，
+        一步让掉 198 格，之后一整天所有模型都被挡住 —— 设置根本执行不下去。
+        现在只记账（面板能说"今天让了多少格"），不拦。
+        """
         d = self._deep_cut()
-        state = {"safety": {"day": None, "cut_ticks": 0, "models": {}}}
-        screen(d, state, now=NOW)
-        # 把该模型今天的预算直接烧到上限
-        state["safety"]["models"][d.model] = {
-            "cut_ticks": MAX_CUT_TICKS_PER_MODEL_DAY, "day": state["safety"]["day"]}
+        state: dict = {}
+        screen(d, state, now=NOW)                        # 先让它把"今天"写上
+        day = state["safety"]["day"]
+        state["safety"]["cut_ticks"] = 10 ** 6
+        state["safety"]["models"][d.model] = {"cut_ticks": MAX_CUT_TICKS_PER_MODEL_DAY,
+                                              "day": day}
         out, why = screen(d, state, now=NOW)
-        self.assertEqual((out.action, why), (HOLD, "budget_model"))
-        self.assertEqual(out.reason, Reason.HOLD_BUDGET)
-        self.assertIn("明天", out.reason_text)
+        self.assertEqual((out.action, why), (SET, ""), "预算花光也得让它让")
+        self.assertGreater(state["safety"]["cut_ticks"], 10 ** 6, "账还是要记")
 
     def test_matching_floor_does_not_burn_budget(self):
         """跟到最低价（不比它更深）不算让价，不花预算。"""
