@@ -157,7 +157,8 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
           my_total: Optional[int] = None,
           prev_tier: Optional[int] = None,
           prev_tier_pct: Optional[float] = None,
-          prev_listed: Optional[int] = None) -> Optional[ModelFacts]:
+          prev_listed: Optional[int] = None,
+          prev_listed_live: Optional[int] = None) -> Optional[ModelFacts]:
     """平台行 -> ModelFacts。返回 None 表示这个模型没法定价（官方价缺失）。
 
     参数
@@ -171,6 +172,8 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
         prev_listed 上次量到"这个模型真被平台挂出去几个号"（store.ModelRecord.listed）。
                    每个模型都不一样（2026-12-02 实测：同一个上游 305 在售，一个模型挂 305 家、
                    另一个只挂 214 家），只能量、不能从账号数推。
+        prev_listed_live  量到那个数的时候在售账号数（`ModelRecord.listed_live`）：
+                   账号增减以后按增减量平移这个测量值。
     """
     official = f(row.get("officialInputPerMtok"))
     if official is None or official <= 0:
@@ -243,6 +246,14 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
         if not listed_exact:
             listed_how = "最多 %d 家（旧记录 %d 家比在售数还大，不当精确值）" % (
                 listed, int(prev_listed))
+        elif prev_listed_live and int(prev_listed_live) != live_block:
+            # 账号增减了：新号也会挂上去，老号抽干了也会掉出来 —— 按增减量平移，
+            # 但只当**估计**（新号未必在这个模型上还有额度）。
+            shift = live_block - int(prev_listed_live)
+            listed = max(1, min(live_block, int(prev_listed) + shift))
+            listed_exact = False
+            listed_how = "上次量到 %d 家（当时在售 %d，现在 %d，按增减平移）" % (
+                int(prev_listed), int(prev_listed_live), live_block)
         if published is not False and at_mine and at_mine < listed:
             listed, listed_exact = int(at_mine), False
             listed_how = "簿里只剩 %d 家（号少了）" % at_mine

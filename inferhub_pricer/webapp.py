@@ -1263,16 +1263,21 @@ class Console:
                 try:
                     store.put_manual(ManualRecord(f"{prefix}/{mid}", pct_off=it["orig"],
                                                   since=back, until=back + 120))
+                    # 这次改价绕过 writer，旧的 `tier`（写价前那一档几家）已经对不上了，
+                    # 留着会让下一拍算出一个假涨幅 —— 忘掉它。
+                    store.forget_tier(f"{prefix}/{mid}")
                 except Exception:                # noqa: BLE001
                     pass
             self.save_state()
 
         out = {}
+        live_routable = (self._my_live() or {}).get(prefix)
         for mid, it in plan.items():
             got = best.get(mid)
             out[mid] = {"listed": got, "target": it["target"], "orig": it["orig"]}
             if got:
-                store.note_listed(f"{prefix}/{mid}", int(got), time.time())
+                store.note_listed(f"{prefix}/{mid}", int(got), time.time(),
+                                  live=live_routable)
         if out:
             self.save_state()
             self.log.info("实测挂出数：" + "、".join(
@@ -1769,6 +1774,7 @@ class Console:
         ask_rows = self.mine.get("ask_rows") or {}
         sus = float((self.cfg.get("suspicious_price_pct_of_official") or 0.0) or 0.0)
         rows = list(last.get("rows") or [])
+        store = Store(self.state)
         touched = False
         for i, row in enumerate(rows):
             slug, uuid = row.get("slug"), row.get("uuid")
@@ -1777,11 +1783,24 @@ class Console:
             ask = (ask_rows.get(slug) or {}).get(uuid)
             if not card or not ask:
                 continue
+            # 这一刷新也要和"决策那一拍"用同一套口径：同一个 k（这个模型真挂出去几家）、
+            # 同一份"写价前的档位家数"。否则每 7 秒刷一次，主力价/对方家数会被另一套
+            # k（在售数）重算一遍 —— 界面上一行里两个数互相打架（2026-12-02）。
+            model_key = str(row.get("model") or "")
+            rec = store.model(model_key)
+            mine_age = None
+            if rec is not None and rec.since:
+                mine_age = max(0.0, time.time() - float(rec.since))
             try:
                 facts = sensing.build(
-                    ask, card, None, str(row.get("model") or ""),
+                    ask, card, None, model_key,
                     my_live=live.get(slug), also_mine=(row.get("myPctOff"),),
-                    my_total=total.get(slug), sus_pct=sus, sales={})
+                    my_total=total.get(slug), sus_pct=sus, sales={},
+                    mine_age=mine_age,
+                    prev_tier=(rec.tier if rec is not None else None),
+                    prev_tier_pct=(rec.pct_off if rec is not None else None),
+                    prev_listed=(rec.listed if rec is not None else None),
+                    prev_listed_live=(rec.listed_live if rec is not None else None))
             except Exception:  # noqa: BLE001  一行的簿畸形不该拖垮整页
                 continue
             if facts is None:
@@ -1798,6 +1817,14 @@ class Console:
                 "refUnits": facts.ref_units,
                 "thinUnits": facts.thin_units,
                 "dumping": facts.market_flag == "dump",
+                # 「挂出去几家 / 同价对手 / 簿里有没有我」也一起刷：它们是同一本簿算出来的，
+                # 只刷新市价会让一行里两个数来自两本不同的簿（这就是"数互相打架"的来源）。
+                "listedUnits": facts.listed,
+                "listedExact": bool(facts.listed_exact),
+                "listedHow": facts.listed_how,
+                "rivalsAtMine": facts.rivals_at_mine,
+                "bookSynced": facts.book_synced,
+                "myUnits": int(facts.removed or 0),
             }
             if all(row.get(k) == v for k, v in changes.items()):
                 continue
@@ -1872,8 +1899,10 @@ class Console:
             card = by_uuid.get(rec.uuid) or by_upid.get(name.rsplit("/", 1)[-1])
             official = _official_of(cards, rec.uuid) or 0.0
             my_pct = (my_asks.get(rec.slug) or {}).get(rec.uuid)
+            listed = Store(self.state).model(name)
             ref_pct = Engine._market_snapshot(
-                card, official, my_pct=my_pct, my_live=live.get(rec.slug))[0]
+                card, official, my_pct=my_pct, my_live=live.get(rec.slug),
+                my_listed=(listed.listed if listed else None))[0]
             ok, why = pause_mod.should_resume(rec, ref_pct, now)
             if not ok:
                 waiting.append(name)

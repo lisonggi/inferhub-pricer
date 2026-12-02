@@ -218,6 +218,36 @@ class TestListed(unittest.TestCase):
         store.note_listed("cc/m1", -3, NOW)
         self.assertIsNone(store.model("cc/m1"))
 
+    def test_writing_a_price_does_not_wipe_the_measurement(self):
+        """最容易踩的坑：改一次价就把好不容易量到的数清零。
+
+        `writer.apply` 和手动改价都是**整条重写** ModelRecord，里面不带 `listed`。
+        没有这条保护，改一次价界面上的「挂出去」就全变回「还没量到」。
+        """
+        store = Store({})
+        store.note_listed("cc/m1", 248, NOW, live=302)
+        # writer.apply 的那条路：全新记录、不含 listed
+        store.put_model(ModelRecord(model="cc/m1", pct_off=67.8, price=0.05, since=NOW,
+                                    reason="match", slug="cc", uuid="u-1", tier=226))
+        rec = store.model("cc/m1")
+        self.assertEqual((rec.pct_off, rec.listed, rec.listed_live), (67.8, 248, 302))
+        self.assertEqual(rec.tier, 226, "新写入的 tier 还是要落下")
+
+    def test_measurement_remembers_how_many_were_on_sale(self):
+        """账号增减要能看出来（新号也会挂上去），所以连在售数一起记。"""
+        store = Store({})
+        store.note_listed("cc/m1", 248, NOW, live=302)
+        self.assertEqual(store.model("cc/m1").listed_live, 302)
+
+    def test_forget_tier_keeps_the_measurement(self):
+        store = Store({})
+        store.note_listed("cc/m1", 248, NOW, live=302)
+        store.put_model(ModelRecord(model="cc/m1", pct_off=67.8, since=NOW, tier=226))
+        store.forget_tier("cc/m1")
+        rec = store.model("cc/m1")
+        self.assertIsNone(rec.tier)
+        self.assertEqual(rec.listed, 248)
+
 
 class TestRound(unittest.TestCase):
     def test_round_counter_increments(self):

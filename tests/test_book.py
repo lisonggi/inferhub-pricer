@@ -562,5 +562,30 @@ class TestMeasureListed(unittest.TestCase):
         self.assertEqual(f.rivals_at_mine, 298, "600 = 我 302 + 对手 298")
 
 
+    def test_a_listed_measurement_follows_the_fleet_size(self):
+        """在售数变了就按增减平移：账号加了一批、测量值不跟，多出来的号会被当成对手。"""
+        row = {"officialInputPerMtok": str(self.OFFICIAL), "pctOff": "83.0",
+               "askInputPerMtok": str(price_of(self.OFFICIAL, 83.0)), "enabled": True}
+        book = [[price_of(self.OFFICIAL, 83.0), 300]]
+        # 量的时候在售 302、挂出去 248；现在在售 330（加了 28 个号）
+        f = sensing.build(row, {"pricePointsIn": book}, {}, "cc/m2",
+                          my_live=330, my_total=573, sales={},
+                          prev_listed=248, prev_listed_live=302)
+        self.assertEqual(f.listed, 276, "248 + 28")
+        self.assertFalse(f.listed_exact, "平移只是估计，不能当精确值")
+        self.assertEqual(f.removed, 276)
+
+    def test_the_same_fleet_size_keeps_it_exact(self):
+        row = {"officialInputPerMtok": str(self.OFFICIAL), "pctOff": "83.0",
+               "askInputPerMtok": str(price_of(self.OFFICIAL, 83.0)), "enabled": True}
+        book = [[price_of(self.OFFICIAL, 83.0), 252]]
+        f = sensing.build(row, {"pricePointsIn": book}, {}, "cc/m2",
+                          my_live=302, my_total=573, sales={},
+                          prev_listed=248, prev_listed_live=302)
+        self.assertTrue(f.listed_exact)
+        self.assertEqual(f.listed, 248)
+        self.assertEqual(f.rivals_at_mine, 4)
+
+
 if __name__ == "__main__":
     unittest.main()
