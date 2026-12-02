@@ -321,15 +321,27 @@ export function Inspector(props: Props) {
             "「—」= 平台还没把这次的价格挂上去（撮合簿 40~60 秒刷新一次），这个数还不可信"
           }
         />
+        <Field
+          label="簿里同价位"
+          value={
+            row.rivalsAtMine === null || row.rivalsAtMine === undefined
+              ? "—"
+              : `${(row.onsaleUnits ?? 0) + row.rivalsAtMine} 家`
+          }
+          title={
+            "平台撮合簿里、和我同一个价位的那一批一共几家 = 我在售的号 + 同价对手。" +
+            "「—」= 簿里还没有我：这个模型上我的号可能都接不了单，或者平台还没挂上这次的价格"
+          }
+        />
         {props.usable && (
           <Field
-            label="挂单账号"
-            value={`${props.usable.total} 个${props.usable.allModelsOn ? "" : "（上限）"}`}
+            label="账号总数"
+            value={`${props.usable.total} 个`}
             title={
-              "挂单价是按上游设的（一次写入作用于这条上游的所有账号）：" +
-              `${props.usable.total} 个账号都挂着这个模型的价（含抽干的 —— 它们挂着价但平台不派单）。` +
-              "能接单的是上面那个「在售」。" +
-              (props.usable.allModelsOn ? "" : "有账号没开全部模型 —— 这里只能给上限。")
+              "这条上游我有多少个账号（含抽干的）。挂单价是按上游设的（一次写入作用于全部账号），" +
+              "但平台撮合簿里只算**在售**的号 —— 所以「账号总数」不是挂单家数，" +
+              "真正在比价的是上面那个「在售」和「簿里同价位」。" +
+              (props.usable.allModelsOn ? "" : "有账号没开全部模型。")
             }
           />
         )}

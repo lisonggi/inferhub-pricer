@@ -563,10 +563,17 @@ export function DeskTable(props: Props) {
                           className="num block text-right text-[10px] text-muted-foreground"
                           title={
                             `这个模型此刻在售（能接单）的账号数 —— 决策扣自己、算主力价用的就是这个数。` +
+                            (r.rivalsAtMine === null || r.rivalsAtMine === undefined
+                              ? `\n⚠ 平台撮合簿里现在还没有我这一块：这个模型上我的号可能都接不了单，` +
+                                `或者平台还没把我这次的价格挂上去（簿 40~60 秒刷新）`
+                              : `\n同一价位上还有 ${r.rivalsAtMine} 个对手`) +
                             `\n挂单价 $${fmtPrice(r.myPrice)} / 百万 token`
                           }
                         >
                           {r.onsaleUnits ?? "—"} 家
+                          {r.rivalsAtMine === null || r.rivalsAtMine === undefined ? (
+                            <span className="text-destructive"> · 未挂上</span>
+                          ) : null}
                         </span>
                       </>
                     )}
