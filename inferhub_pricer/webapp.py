@@ -1139,6 +1139,10 @@ class Console:
         """
         if self.probe_job.get("state") == "running":
             return {"started": False, "error": "上一次实测还没跑完", "job": self.probe_job}
+        if self.job.get("state") == "running":
+            return {"started": False, "error": "正在跑一轮，等它跑完再实测"
+                                              "（两件事都会改价，别叠在一起）",
+                    "job": self.probe_job}
         rows = [r for r in ((self.last or {}).get("rows") or [])
                 if r.get("uuid") and r.get("model")]
         if slug:
@@ -1146,7 +1150,7 @@ class Console:
         names = [str(m) for m in (models or []) if str(m).strip()]
         if names:
             rows = [r for r in rows if r.get("model") in names]
-        todo = [r for r in rows if r.get("modelEnabled", True) is not False]
+        todo = [r for r in rows]
         if not todo:
             raise ValueError("没有可实测的模型（先在挂单决策页跑一轮）")
         token = time.time()
@@ -1171,16 +1175,41 @@ class Console:
         threading.Thread(target=worker, name="probe-listed", daemon=True).start()
         return {"started": True, "job": self.probe_job}
 
-    def _probe_target(self, official: float, book, orig: float, p: dict) -> Optional[float]:
-        """找一个"本来没人、而且比现价更贵（折扣更小）"的价位。搬过去不会抢到单。"""
-        from .price import price_of
-        for step in (3.0, 5.0, 8.0, 12.0, 16.0, 20.0):
-            pct = round(float(orig) - step, 1)
-            if pct < max(50.0, float(p.get("min_pct_off") or 0.0)):
-                continue
-            price = price_of(official, pct)
-            if market_mod.count_at(book, price) == 0:
+    def _probe_target(self, official: float, book, orig: float,
+                      max_ask_price=None) -> Optional[float]:
+        """找一个"本来没人"的价位，把价搬过去数一遍簿里有我几家。
+
+        ⚠ **这里只认平台限制，不认你自己的折扣区间**（`min_pct_off` / `max_pct_off`）：
+        实测是**测量动作**，不是定价动作 —— 它只借用一下价位，2 分钟后原价搬回。
+        拿你的区间去卡它会直接卡死：线上（2026-12-02）你把 23 个模型设成 90~95，
+        而 90 以上的价位全被占着、90 以下又"超出最低折扣"，于是每次实测都报
+        "找不到可用的空价位" —— 用户的原话是"测挂出数量时可以越过护栏啊"。
+
+        仍然守的两条（这是钱，不是范围）：
+          · 平台的硬限制（`maxAskIn` -> 能贵到哪；`maxAskPct` 等）—— 越了平台会拒
+          · 绝对底价（`min_price_pct_of_official`）—— 绝不去探测比底价还便宜的价位
+        方向优先**更贵**（折扣更小）：搬过去那两分钟不会抢到任何单。
+        """
+        from .price import PCT_MAX, PCT_MIN, price_of
+        cfg = getattr(self, "cfg", None) or {}
+        lim = bounds_mod.bounds(official, max_ask_price=max_ask_price,
+                                min_price_pct_of_official=cfg.get(
+                                    "min_price_pct_of_official"))
+        lo = max(float(PCT_MIN), float(lim.lo))     # 允许的最贵（折扣最小）
+        hi = min(float(PCT_MAX), float(lim.hi))     # 允许的最便宜（折扣最大）
+        cur = round(float(orig), 1)
+        # 先往"更贵"那一侧找（orig-1, orig-2, … lo），离现价最近的那个空价位最省事
+        pct = round(cur - 1.0, 1)
+        while pct >= lo:
+            if market_mod.count_at(book, price_of(official, pct)) == 0:
                 return pct
+            pct = round(pct - 1.0, 1)
+        # 再往"更便宜"那一侧找（会真抢单，所以放最后）
+        pct = round(max(cur + 1.0, lo), 1)
+        while pct <= hi:
+            if market_mod.count_at(book, price_of(official, pct)) == 0:
+                return pct
+            pct = round(pct + 1.0, 1)
         return None
 
     def _probe_worker(self, slug: str, todo: list) -> dict:
@@ -1204,15 +1233,15 @@ class Console:
             if not off or not orig or not uuid:
                 continue
             book = ladder.parse_price_points(cm, "in")
-            p = resolve(self.cfg, r.get("model"))
-            target = self._probe_target(off, book, orig, p)
+            target = self._probe_target(off, book, orig,
+                                        max_ask_price=(asks.get(mid) or {}).get("maxAskIn"))
             if target is None:
                 continue
             plan[mid] = {"model": r.get("model"), "uuid": uuid, "official": off,
                          "orig": round(float(orig), 1), "target": target,
                          "price": price_of(off, target)}
         if not plan:
-            raise RuntimeError("找不到可用的空价位（都被人占了 / 都越过护栏）")
+            raise RuntimeError("找不到空的价位（附近的价位都有人，或者都越过平台硬限制）")
 
         store = Store(self.state)
         now = time.time()

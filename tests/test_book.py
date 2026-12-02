@@ -538,10 +538,33 @@ class TestMeasureListed(unittest.TestCase):
         from inferhub_pricer.webapp import Console
         book = [(price_of(self.OFFICIAL, 85.0), 200),
                 (price_of(self.OFFICIAL, 80.0), 5)]
-        pct = Console._probe_target(None, self.OFFICIAL, book, 85.0, {})
+        pct = Console._probe_target(None, self.OFFICIAL, book, 85.0)
         self.assertLess(pct, 85.0, "只能往更贵的方向搬（折扣变小）")
         self.assertEqual(market_mod.count_at(book, price_of(self.OFFICIAL, pct)), 0,
                          "挑的必须是空价位，否则数出来的家数里混着对手")
+
+    def test_probe_ignores_your_own_discount_range(self):
+        """**实测是测量，不是定价**：你自己的折扣区间不该卡住它。
+
+        线上 2026-12-02：范围设成 90~95，90 以上的价位全被占着，90 以下又"超出最低折扣"
+        —— 旧代码于是每次实测都报"找不到可用的空价位"。用户原话：
+        "测挂出数量时可以越过护栏啊"。
+        """
+        from inferhub_pricer import market as market_mod
+        from inferhub_pricer.webapp import Console
+        book = [(price_of(self.OFFICIAL, 90.0), 500)]     # 现价那一档挤满了人
+        # 用户把区间设成 90~95（最低折扣 90 = 最贵只允许到 90%），候选 89% 在区间之外
+        pct = Console._probe_target(None, self.OFFICIAL, book, 90.0)
+        self.assertEqual(pct, 89.0, "应该挑 89%（更贵、没人），而不是放弃")
+        self.assertEqual(market_mod.count_at(book, price_of(self.OFFICIAL, pct)), 0)
+
+    def test_probe_still_respects_the_platform_and_the_absolute_floor(self):
+        """越过你的区间可以，越过**平台硬限制 / 绝对底价**不行：那是钱。"""
+        from inferhub_pricer.webapp import Console
+        # 平台允许的最贵 = 官方价的 50%（折扣 >= 50）
+        pct = Console._probe_target(None, self.OFFICIAL, [(price_of(self.OFFICIAL, 90.0), 9)],
+                                    90.0, max_ask_price=self.OFFICIAL * 0.5)
+        self.assertGreaterEqual(pct, 50.0, "不能贵过平台允许的最贵价")
 
 
     def test_a_stale_move_delta_is_only_an_upper_bound(self):
