@@ -544,5 +544,23 @@ class TestMeasureListed(unittest.TestCase):
                          "挑的必须是空价位，否则数出来的家数里混着对手")
 
 
+    def test_a_stale_move_delta_is_only_an_upper_bound(self):
+        """隔久了再读，"那一档涨了多少"里混着同价对手的进出 —— 不能当成我搬过去的家数。
+
+        线上 2026-12-02：写价 8 小时后读，某一档涨了 374 家，比在售 302 还多（多出来的是
+        这段时间挤到同一价的对手）。这时只能给上限，而且不许超过在售数。
+        """
+        row = {"officialInputPerMtok": str(self.OFFICIAL), "pctOff": "67.8",
+               "askInputPerMtok": str(price_of(self.OFFICIAL, 67.8)), "enabled": True}
+        book = [[price_of(self.OFFICIAL, 67.8), 600]]
+        f = sensing.build(row, {"pricePointsIn": book}, {}, "cc/m1",
+                          my_live=302, my_total=573, mine_age=8 * 3600.0, sales={},
+                          prev_tier=226, prev_tier_pct=67.8)
+        self.assertFalse(f.listed_exact, "隔这么久不能算精确")
+        self.assertEqual(f.listed, 302, "最多就是我在售的家数")
+        self.assertEqual(f.removed, 302)
+        self.assertEqual(f.rivals_at_mine, 298, "600 = 我 302 + 对手 298")
+
+
 if __name__ == "__main__":
     unittest.main()

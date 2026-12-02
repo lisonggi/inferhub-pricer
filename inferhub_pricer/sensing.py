@@ -222,11 +222,19 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
     listed_exact = False
     listed_src = ""
     listed_how = ""
+    # "涨了多少"只有在**刚写完那一会儿**才等于"我搬过去几家"：隔久了同价对手也会进出，
+    # 线上实测（8 小时后读）某一档涨了 374 家，比在售数还多 —— 那是"我 302 + 对手进出 72"。
+    moved_fresh = mine_age is not None and float(mine_age) <= BOOK_SETTLE_SECONDS * 3
     if published and moved > 0:
-        listed, listed_exact, listed_src = int(moved), True, "moved"
-        listed_how = "写价搬过去 %d 家" % moved
+        if moved_fresh and moved <= live_block + max(2, live_block // 20):
+            listed, listed_exact, listed_src = int(moved), True, "moved"
+            listed_how = "写价搬过去 %d 家" % moved
+        else:
+            listed, listed_src = min(int(moved), live_block), "bound"
+            listed_how = "最多 %d 家（那一档涨了 %d 家，里面还混着对手进出）" % (
+                listed, moved)
     elif prev_listed is not None and int(prev_listed) > 0:
-        listed, listed_src = int(prev_listed), "remembered"
+        listed, listed_src = min(int(prev_listed), live_block), "remembered"
         listed_how = "上次量到 %d 家" % int(prev_listed)
         if published is not False and at_mine and at_mine < listed:
             listed, listed_how = int(at_mine), "簿里只剩 %d 家（号少了）" % at_mine
