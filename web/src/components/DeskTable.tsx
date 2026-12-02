@@ -602,8 +602,7 @@ export function DeskTable(props: Props) {
                             </>
                           ) : (
                             <>
-                              {r.listedUnits} 家
-                              {r.listedExact ? "" : "上限"}
+                              {r.listedExact ? `${r.listedUnits} 家` : `≈${r.listedUnits} 家`}
                             </>
                           )}
                           {r.bookSynced === false ? (

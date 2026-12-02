@@ -276,7 +276,7 @@
     "listedExact": {
       "from": "listed_exact",
       "round": null,
-      "note": "上面那个数是实测（true）还是只给了上限（false）"
+      "note": "上面那个数是实测（true）还是估计（false = 账号数变过 / 还在搬，按上次量到的平移）"
     },
     "listedHow": {
       "from": "listed_how",

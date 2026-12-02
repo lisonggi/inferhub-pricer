@@ -318,12 +318,13 @@ export function Inspector(props: Props) {
           value={
             row.listedUnits === null || row.listedUnits === undefined
               ? "还没量到"
-              : `${row.listedUnits} 家${row.listedExact ? "" : "（上限）"}`
+              : `${row.listedExact ? "" : "≈"}${row.listedUnits} 家`
           }
           title={
             "这个模型**真被平台挂出去**几个号 —— 把价搬到一个空价位、看撮合簿里出现几家的那种实测。" +
-            "每个模型都不一样（实测：同一个上游 305 个在售号，deepseek-v4.1-flash 305 家、" +
-            "kimi-k3.1-pro 只有 214 家），平台没有按模型的账号数字段。" +
+            "每个模型都不一样（2026-12-02 实测 cbcn 23 个模型：22 个挂出去 297 家 = 在售数，" +
+            "kimi-k3.1-pro 只有 248 家），平台没有按模型的账号数字段。" +
+            "「≈」= 账号数变过 / 还在搬，按上次量到的平移算出（不是精确值）。" +
             (row.listedHow ? `\n这个数怎么来的：${row.listedHow}` : "")
           }
         />
