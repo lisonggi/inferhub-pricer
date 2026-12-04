@@ -401,6 +401,25 @@ class TestBookNotUpdated(unittest.TestCase):
         self.assertEqual(kept.get(95.0, 0), 0)
         self.assertEqual(kept.get(80.0), 539, "别动别人的档")
 
+    def test_a_stale_tier_reading_never_deducts_the_opponent_cluster(self):
+        """稳定状态（不是刚写完）：写价那一刻的档位家数早被对手进出磨平了。
+
+        2026-12-04 线上（在售只剩 1 个号）：旧价 81% 那一档有 145 家对手，现价 88%
+        那一档 12 家（我 + 11 个同价对手）。`prev_tier` 记的是 12、现在还是 12 →
+        "没涨" → 旧逻辑优先去扣**旧价**那一档（那个号是我），于是我留在现价档、
+        主力价又变成我自己的价。判据必须只在刚写完的 settle 窗口里用。
+        """
+        book = [[price_of(OFFICIAL, 81.0), 145],
+                [price_of(OFFICIAL, 88.0), 12]]
+        f = self._facts(book, 88.0, live=1, also_mine=(81.0,),
+                        age=3600.0, prev_tier=12)
+        self.assertEqual(f.removed, 1, "扣的是现价那一档（不是旧价的对手聚集档）")
+        kept = {round(pct_of(OFFICIAL, p), 1): c for p, c in f.rival_book}
+        self.assertEqual(kept.get(81.0), 145, "旧价那一档全是对手，一家都不能动")
+        self.assertEqual(kept.get(88.0), 11)
+        self.assertTrue(f.book_synced)
+        self.assertEqual(f.rivals_at_mine, 11)
+
     def test_published_gate_uses_live_not_total(self):
         """539 家 = 在售 527 + 12 个同价对手。账号总数 573 不参与判断。"""
         book = [[price_of(OFFICIAL, 95.0), 539]]

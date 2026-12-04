@@ -182,11 +182,18 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
     # 写价那一刻这一档涨了没有）。
     live_block = market_mod.my_units(my_live, my_total)   # 在售账号数（= k）
     at_mine = market_mod.count_at(book, my_ask)           # 现价那一档几家（含我）
+    settle = mine_age is not None and float(mine_age) <= BOOK_SETTLE_SECONDS
     # 平台把我这次的价格挂上去了没有？拿"写之前那个价位的家数"和现在比：
     # 涨了 = 我这一块挂上去了；一点没涨 = 那还是原来那批同价对手。
+    #
+    # 只在**刚写完的 settle 窗口**里判：隔久了，这一档的家数早就被对手进出磨平了，
+    # "没涨"再也不能说明"还没挂上"。而 `mine_published=False` 会让 `minus_me` 优先去扣
+    # 旧价那一档 —— 在售只有 1~2 个号时任何档都"装得下我"，那就会去扣对手的聚集档、
+    # 把自己留在现价那一档，主力价又变成自己的价（2026-12-04 线上）。
     published: Optional[bool] = None
     moved = 0
-    if prev_tier is not None and my_ask and my_pct is not None and prev_tier_pct is not None:
+    if (settle and prev_tier is not None and my_ask and my_pct is not None
+            and prev_tier_pct is not None):
         try:
             same_price = abs(float(prev_tier_pct) - float(my_pct)) < 0.05
         except (TypeError, ValueError):
@@ -196,7 +203,6 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
             published = moved >= max(1, min(live_block // 4, 20))
 
     prev_prices = tuple(price_of(official, p) for p in also_mine if p is not None)
-    settle = mine_age is not None and float(mine_age) <= BOOK_SETTLE_SECONDS
     mine = (my_ask, *prev_prices)          # 现价在前，最近写过的价在后
 
     block = live_block
