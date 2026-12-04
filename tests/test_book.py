@@ -401,6 +401,22 @@ class TestBookNotUpdated(unittest.TestCase):
         self.assertEqual(kept.get(95.0, 0), 0)
         self.assertEqual(kept.get(80.0), 539, "别动别人的档")
 
+    def test_all_accounts_drained_never_wipes_a_competitor_cluster(self):
+        """在售 0（全抽干）时，簿里"我现价"那一档不可能是我的 —— 全是对手。
+
+        2026-12-04 线上：170 个号全抽干，`asks` 仍报 50.1%，簿里 50.1% 有 134 家对手、
+        88% 那档 12 家。拿账号总数（170）当 k → 整档对手被当成我扣掉，主力价从 88%
+        跳到 50%，引擎"抬价"到平台允许的最贵价。在售 0 就该只按 1 家扣。
+        """
+        book = [[price_of(OFFICIAL, 88.0), 12],
+                [price_of(OFFICIAL, 50.1), 134]]
+        f = self._facts(book, 50.1, live=0, total=170, age=3600.0)
+        self.assertEqual(f.removed, 1, "最多只扣 1 家（我一个号都接不了单）")
+        kept = {round(pct_of(OFFICIAL, p), 1): c for p, c in f.rival_book}
+        self.assertEqual(kept.get(50.1), 133, "对手的聚集档一家都不能多扣")
+        self.assertEqual(round(pct_of(OFFICIAL, f.ref_price), 1), 88.0,
+                         "主力价还是便宜那一档，不能被抬到最贵")
+
     def test_a_stale_tier_reading_never_deducts_the_opponent_cluster(self):
         """稳定状态（不是刚写完）：写价那一刻的档位家数早被对手进出磨平了。
 

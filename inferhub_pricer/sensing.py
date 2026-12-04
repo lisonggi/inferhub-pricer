@@ -182,6 +182,12 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
     # 写价那一刻这一档涨了没有）。
     live_block = market_mod.my_units(my_live, my_total)   # 在售账号数（= k）
     at_mine = market_mod.count_at(book, my_ask)           # 现价那一档几家（含我）
+    if my_live is not None and int(my_live) <= 0 and my_ask and at_mine > 0:
+        # 在售是 0（全抽干）而簿里却有"我现价"那一档：那不可能是我（一个号都接不了单），
+        # 全是同价对手。这时拿账号总数当 k 会把整档对手当成自己 —— 主力价被抬到最贵、
+        # 价格还跟着跳（2026-12-04 线上：全抽干时把 50.1% 的 135 家对手扣掉，
+        # 主力价从 88% 跳到 50%）。只按 1 家扣（抬价方向），其余交给 drop_my_stale。
+        live_block = 1
     settle = mine_age is not None and float(mine_age) <= BOOK_SETTLE_SECONDS
     # 平台把我这次的价格挂上去了没有？拿"写之前那个价位的家数"和现在比：
     # 涨了 = 我这一块挂上去了；一点没涨 = 那还是原来那批同价对手。
