@@ -86,14 +86,6 @@ export interface Status {
     enabled: boolean
     error?: string | null
   }
-  /** 实测「这个模型真挂出去几个号」的进度（搬价到空价位 -> 数簿 -> 搬回来） */
-  probe?: {
-    state: "idle" | "running" | "done" | "error"
-    total: number
-    done: number
-    error?: string | null
-    result?: Record<string, { listed: number | null; target: number; orig: number }>
-  }
   lastMode: Mode | null
   lastTs: number | null
   lastSummary: Summary | null
@@ -236,15 +228,9 @@ export interface Row {
   learned: string
   /** 我在这一档挂了几个号（这一拍从我这份挂单里扣掉的家数） */
   myUnits: number
-  /** 我在这个平台在售（能接单）的账号数 —— 这是「这个模型能挂出去多少号」的上限，不是挂单数 */
+  /** 我在这个平台在售（能接单）的账号数 —— 决策扣自己用的就是它（平台实时给的） */
   onsaleUnits: number | null
-  /** 这个模型**真被平台挂出去**几个号（实测；空 = 还没量到过，平台没有按模型的账号数字段） */
-  listedUnits: number | null
-  /** listedUnits 是实测（true）还是只给了上限（false） */
-  listedExact: boolean
-  /** listedUnits 是怎么来的（写价搬家时自动量 / 上次量到的 / 只能是上限） */
-  listedHow: string
-  /** 跟我在同一价位上的对手有几家（空 = 不知道：簿没挂上我的价，或这一档拆不开） */
+  /** 跟我在同一价位上的对手有几家（空 = 不知道：簿没刷新到我的价，或这一档拆不开） */
   rivalsAtMine: number | null
   /** 簿里现价那一档是不是我的块：true = 在 / false = 簿里没有我 / null = 说不准 */
   bookSynced: boolean | null

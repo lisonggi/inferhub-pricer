@@ -84,11 +84,8 @@ class ModelResult:
     ai_pct_off: Optional[float] = None
     ai_note: str = ""
     learned: str = ""        # 自我学习：这个模型在各个价位上的实测成交
-    my_units: int = 0        # 这一拍从簿里扣掉了几家（= 我真正挂出去的家数，不是账号总数）
+    my_units: int = 0        # 这一拍从簿里扣掉了几家（按在售数扣；那一档装不下时整档当我的）
     onsale_units: Optional[int] = None   # 这个模型此刻在售（能接单）的账号数 = 挂单数的上限
-    listed_units: Optional[int] = None   # 这个模型**真被平台挂出去**几个号（量到的；None = 还没量到）
-    listed_exact: bool = False           # 上面这个数是实测（False = 只是上限）
-    listed_how: str = ""                 # 这个数是怎么来的（人话）
     rivals_at_mine: Optional[int] = None   # 跟我在同一价位上的对手有几家（不知道时 None）
     book_synced: Optional[bool] = None     # 簿里现价那一档是不是我的块（false = 簿里没有我）
     sales_per100: Optional[float] = None   # 每 100 个号 30 分钟成交几笔
@@ -136,27 +133,14 @@ def card_index(cards: List[dict]) -> Tuple[Dict[str, dict], Dict[str, dict]]:
     return by_uuid, by_upid
 
 
-def _listed_of(store, model_key: str) -> Optional[int]:
-    """这个模型真挂出去几家（量到过才有；量不到返回 None = 按在售数扣）。"""
-    try:
-        rec = store.model(model_key)
-    except Exception:                       # noqa: BLE001
-        return None
-    return None if rec is None else rec.listed
-
-
 def paused_market(card: Optional[dict], official: float,
                   my_pct: Optional[float] = None, my_live: Optional[int] = None,
-                  my_total: Optional[int] = None,
-                  my_listed: Optional[int] = None):
+                  my_total: Optional[int] = None):
     """停售行看的市场视图（**扣掉我自己之后**的那一本簿）。
 
     **必须把我自己从簿里扣掉**：平台把我们的每一个在架账号都算一个卖家，
     不扣的话"主力家数"里有我一半（实测 2026-11-29：53 家是我 + 18 家对手 = 71）。
     停售恢复的判据就是"主力价回升了没"，拿含我自己的数去比没有任何意义。
-
-    `my_listed` = 这个模型真挂出去几家（`store.ModelRecord.listed`）：只挂了一部分号的
-    模型，拿在售数去扣会把同价对手一起抹掉。
 
     返回 `market.MarketView`（None = 这张卡没有可用的簿）。停售行的每一个数
     （主力价/家数、最低价/家数、零星、对手总数、次低）都从这一份视图取 ——
@@ -172,20 +156,17 @@ def paused_market(card: Optional[dict], official: float,
     if not units:
         return None
     my_ask = (official * (1 - float(my_pct) / 100.0)) if my_pct else None
-    budget = market_mod.my_units(my_live, my_total)
-    if my_listed is not None and int(my_listed) > 0:
-        budget = min(budget, int(my_listed))
     if my_ask:
-        units, _removed = market_mod.minus_me(units, (my_ask,), budget, my_total=None)
+        units, _removed = market_mod.minus_me(units, (my_ask,), my_live,
+                                              my_total=my_total)
     return market_mod.view(units, official)
 
 
 def market_snapshot(card: Optional[dict], official: float,
                     my_pct: Optional[float] = None, my_live: Optional[int] = None,
-                    my_total: Optional[int] = None,
-                    my_listed: Optional[int] = None):
+                    my_total: Optional[int] = None):
     """目录卡 -> (主力价折扣%, 主力档家数, 最低价折扣%)。停售恢复判定用这三个数。"""
-    view = paused_market(card, official, my_pct, my_live, my_total, my_listed)
+    view = paused_market(card, official, my_pct, my_live, my_total)
     if view is None:
         return None, 0, None
     return (pct_of(official, view.ref_price) if view.ref_price else None,
@@ -443,23 +424,9 @@ class Pricing:
                               sales=sales,
                               prev_tier=(prev_rec.tier if prev_rec is not None else None),
                               prev_tier_pct=(prev_rec.pct_off if prev_rec is not None
-                                             else None),
-                              prev_listed=(prev_rec.listed if prev_rec is not None
-                                           else None),
-                              prev_listed_live=(prev_rec.listed_live if prev_rec is not None
-                                                else None))
+                                             else None))
         if facts is None:
             return None
-        # 量到了"这个模型真挂出去几个号"就记下来（每个模型都不一样，见 ModelRecord.listed）。
-        # 只在**精确**时记，而且**只往大了改**：搬家是分批上簿的，先读到的只是下限；
-        # 号真变少了由读数时按在售数封顶来处理（别把好数覆盖成小一点的）。
-        old_listed = prev_rec.listed if prev_rec is not None else None
-        if (facts.listed_exact and facts.listed
-                and (old_listed is None or int(facts.listed) > int(old_listed))):
-            ctx.store.note_listed(model_key, int(facts.listed), now,
-                                  slug=ctx.slug, uuid=uuid, live=ctx.my_live)
-            self.log.info(f"  {model_key}: 这个模型真挂出去 {int(facts.listed)} 家"
-                          f"（{facts.listed_how}；在售 {ctx.my_live} 家是上限）")
         lock = ctx.store.manual(model_key, now)
         if lock is not None:
             facts.manual_pct = lock.pct_off
@@ -525,11 +492,8 @@ class Pricing:
         result.ai_note = d.ai_note
         result.learned = hist
         result.my_units = int(facts.removed or 0)
-        # 在售 = 平台判定的 routable：它是"这个号在任何模型上还能接单"，是**上限**
+        # 在售 = 平台判定的 routable（此刻能接单的我的账号数）：扣自己用的就是它
         result.onsale_units = None if ctx.my_live is None else int(ctx.my_live)
-        result.listed_units = facts.listed
-        result.listed_exact = bool(facts.listed_exact)
-        result.listed_how = facts.listed_how
         result.rivals_at_mine = facts.rivals_at_mine
         result.book_synced = facts.book_synced
         base = int(facts.my_block or result.my_units or 0)
@@ -639,8 +603,7 @@ class Pricing:
         rec = store.get(model_key)
         # 停售行的每一个数都从**同一份**市场视图取（主力/最低/零星/对手总数/次低），
         # 否则会出现"主力 95.9% / 131 家、最低也是 95.9% / 0 家"这种自相矛盾。
-        view = paused_market(card, official, pct, ctx.my_live, ctx.my_total,
-                             my_listed=_listed_of(ctx.store, model_key))
+        view = paused_market(card, official, pct, ctx.my_live, ctx.my_total)
         ref_pct = (pct_of(official, view.ref_price)
                    if view is not None and view.ref_price else None)
         resume, why = self.resume(rec, model_key, slug, uuid, ref_pct, now, ctx.live)

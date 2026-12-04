@@ -83,6 +83,8 @@ class PricingSession:
         self._n = 0
         self.on_save: Optional[Callable[[], None]] = None
         self.on_mine: Optional[Callable[[dict, dict], None]] = None
+        # 账号池（= 在售数）每拍都读，直接递给界面 —— 别让状态条的「在售」比行上的慢 6 秒
+        self.on_pool: Optional[Callable[[dict], None]] = None
         self.stats = {"ticks": 0, "evaluated": 0, "writes": 0, "errors": 0,
                       "lastTickAt": None, "lastTickMs": None, "latencyMs": None}
 
@@ -212,9 +214,11 @@ class PricingSession:
         market_due = self._market_at <= 0 or self._n % MARKET_EVERY == 1
         ledger_due = self._n == 1 or self.clock() - self._sales_at >= LEDGER_EVERY
 
-        tasks = {"catalog": self.hub.catalog}
-        if mine_due:
-            tasks["pool"] = self.hub.pool
+        tasks = {"catalog": self.hub.catalog,
+                 # 账号池（= 在售数）**每拍都读**：它是"扣自己"的唯一依据，
+                 # 也是界面上「在售」那个数。3 秒一份、比"我的报价"更勤 ——
+                 # 额度随时在烧，隔 6 秒就可能差好几个号（2026-12-04 用户要求提高实时性）。
+                 "pool": self.hub.pool}
         if market_due:
             tasks["market"] = self.hub.market
         if ledger_due:
@@ -235,6 +239,8 @@ class PricingSession:
             else:
                 self._pool = pool or {}
                 self._pool_at = self.clock()
+                if self.on_pool is not None:
+                    self.on_pool(self._pool)
 
         if "market" in got:
             market = got.get("market")

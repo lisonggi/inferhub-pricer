@@ -40,9 +40,6 @@
     "aiNote",
     "learned",
     "onsaleUnits",
-    "listedUnits",
-    "listedExact",
-    "listedHow",
     "rivalsAtMine",
     "bookSynced",
     "myUnits",
@@ -266,27 +263,12 @@
     "onsaleUnits": {
       "from": "onsale_units",
       "round": 0,
-      "note": "我在这个平台**在售**（能接单）的账号数 —— 这是「这个模型能挂出去多少号」的上限，不是这个模型的挂单数：每个模型的额度不一样，能挂出去多少是平台按模型算的"
-    },
-    "listedUnits": {
-      "from": "listed_units",
-      "round": 0,
-      "note": "这个模型**真被平台挂出去**几个号（把价搬到一个空价位、看簿里出现几家的那种实测）。空 = 还没量到过 —— 平台没有按模型的账号数字段，只能量"
-    },
-    "listedExact": {
-      "from": "listed_exact",
-      "round": null,
-      "note": "上面那个数是实测（true）还是估计（false = 账号数变过 / 还在搬，按上次量到的平移）"
-    },
-    "listedHow": {
-      "from": "listed_how",
-      "round": null,
-      "note": "这个数是怎么来的（写价搬家时自动量 / 上次量到的 / 只能是上限）"
+      "note": "我在这个平台**在售**（能接单）的账号数 —— 平台自己算的，实时刷新；决策扣自己用的就是它（撮合簿里我那一块的家数）"
     },
     "rivalsAtMine": {
       "from": "rivals_at_mine",
       "round": 0,
-      "note": "跟我在同一价位上的对手有几家（= 簿里那一档的家数 − 这个模型真挂出去的家数）。空 = 不知道（簿还没挂上我的价，或者这一档里有多少是我的量不准）"
+      "note": "跟我在同一价位上的对手有几家（= 簿里那一档的家数 − 在售数）。空 = 不知道（簿还没刷新到我的价，或者这一档里有多少是我的说不准）"
     },
     "bookSynced": {
       "from": "book_synced",
@@ -296,7 +278,7 @@
     "myUnits": {
       "from": "my_units",
       "round": 0,
-      "note": "这一拍从撮合簿里**扣掉了几家**（我在这本簿里占的家数 = 这个模型真挂出去的家数）"
+      "note": "这一拍从撮合簿里**扣掉了几家**（我在这本簿里占的家数，按在售数扣）"
     },
     "salesPer100": {
       "from": "sales_per100",

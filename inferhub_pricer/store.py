@@ -83,17 +83,6 @@ class ModelRecord:
     # 涨了 ≈ 我这一整块 = 已经挂上；没变 = 还是那批同价对手，我这一块还在旧价上。
     # （2026-12-02 线上：这一条没记住，主力价 67.8% ↔ 50.1% 16 秒一个来回。）
     tier: Optional[int] = None
-    # 这个模型**真的被平台挂出去**多少个号（每个模型都不一样！）。
-    # 在售账号数是"这个号在任何模型上还能接单"，不等于"这个号在这个模型上挂着" ——
-    # 2026-12-02 实测（cbcn，在售 305）：把 deepseek-v4.1-flash 挪到空价位 -> 簿里出现
-    # 305 家；同样的操作 kimi-k3.1-pro 只出现 214 家。平台没有任何按模型的账号数字段
-    # （`enabledProviderCount` 是 upstream 级的，所有模型都一样），所以只能量。
-    listed: Optional[int] = None
-    listed_at: float = 0.0
-    # 量到那个数的时候在售账号数是多少。账号增减以后 `listed` 会跟着变（新号也会挂上去），
-    # 拿这两个一比就知道要不要按增减量平移 —— 不然账号加了一批，测量值就偏小，
-    # 多出来的号会被当成市场对手（主力价又变成自己的价）。
-    listed_live: Optional[int] = None
 
     def cooldown_left(self, now: float, cooldown: float) -> int:
         """冷却还剩几秒（0 = 已经可以改价）。"""
@@ -111,11 +100,6 @@ class ModelRecord:
             out["prev_pcts"] = list(self.prev_pcts)
         if self.tier is not None:
             out["tier"] = int(self.tier)
-        if self.listed is not None:
-            out["listed"] = int(self.listed)
-            out["listed_at"] = float(self.listed_at or 0.0)
-            if self.listed_live is not None:
-                out["listed_live"] = int(self.listed_live)
         return out
 
     @classmethod
@@ -129,17 +113,12 @@ class ModelRecord:
             if value is not None:
                 recent.append(float(value))
         tier = _f(d.get("tier"))
-        listed = _f(d.get("listed"))
-        listed_live = _f(d.get("listed_live"))
         return cls(model=model, pct_off=_f(d.get("pct_off")), price=_f(d.get("price")),
                    since=float(_f(d.get("ts")) or 0.0), reason=str(d.get("reason") or ""),
                    slug=str(d.get("slug") or ""), uuid=str(d.get("uuid") or ""),
                    verify_fail=_f(d.get("verify_fail")),
                    prev_pcts=tuple(recent[:4]),
-                   tier=None if tier is None else int(tier),
-                   listed=None if listed is None else int(listed),
-                   listed_at=float(_f(d.get("listed_at")) or 0.0),
-                   listed_live=None if listed_live is None else int(listed_live))
+                   tier=None if tier is None else int(tier))
 
 
 @dataclass(frozen=True)
@@ -323,18 +302,6 @@ class Store:
         return ModelRecord.from_dict(model, self._read("models").get(model))
 
     def put_model(self, rec: ModelRecord) -> None:
-        """写一条"我上次的价"。
-
-        ⚠ **不许把"这个模型真挂出去几家"（`listed`）顺手抹掉**：那个数是实测出来的
-        （写价搬家时的家数增量 / 用户点「实测挂出数」），而 `writer.apply` 与手动改价
-        都是**整条重写**记录。少了这一步，每改一次价就把来之不易的测量结果清零
-        （2026-12-02：界面上一半模型的「挂出去」又变回「还没量到」）。
-        """
-        old = self.model(rec.model)
-        if old is not None and rec.listed is None and old.listed is not None:
-            rec = replace(rec, listed=old.listed,
-                          listed_at=old.listed_at,
-                          listed_live=old.listed_live)
         self._write("models")[rec.model] = rec.to_dict()
 
     def verify_ok(self, model: str) -> None:
@@ -347,36 +314,6 @@ class Store:
         rec = self.model(model)
         if rec is not None:
             self.put_model(replace(rec, since=0.0, verify_fail=float(now)))
-
-    def forget_tier(self, model: str) -> None:
-        """忘掉"写这次价之前那一档有几家"（`tier`）。
-
-        实测挂出数会**绕过 writer** 直接改价再改回来，那个 `tier` 就对不上了：
-        留着它，下一拍会把"从我探测价搬回来"当成一次正常的写价搬家，算出一次假涨幅。
-        """
-        rec = self.model(model)
-        if rec is not None and rec.tier is not None:
-            self.put_model(replace(rec, tier=None))
-
-    def note_listed(self, model: str, listed: Optional[int], now: float,
-                    slug: str = "", uuid: str = "", live: Optional[int] = None) -> None:
-        """记下"这个模型真被平台挂出去几个号"（每个模型都不一样，见 ModelRecord.listed）。
-
-        这是**测量结果**，不是判断：写价搬了一次家 / 用户点了"实测挂出数"，量到多少记多少。
-        连"量的时候在售几个号"一起记（`live`）—— 账号增减时要按增减量平移这个数。
-        记录不存在时也建一条（只带这个数），因为它是按模型的，和"我上次写的价"无关。
-        """
-        if listed is None or int(listed) < 0:
-            return
-        live_v = None if live is None else max(0, int(live))
-        rec = self.model(model)
-        if rec is None:
-            self.put_model(ModelRecord(model=model, slug=slug, uuid=uuid,
-                                       listed=int(listed), listed_at=float(now),
-                                       listed_live=live_v))
-            return
-        self.put_model(replace(rec, listed=int(listed), listed_at=float(now),
-                               listed_live=live_v))
 
     # -- 平台重新探测账号的节奏 -------------------------------------------
     def recheck(self, slug: str) -> Optional[RecheckRecord]:

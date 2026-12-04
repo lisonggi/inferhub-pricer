@@ -15,20 +15,17 @@
 `pricePointsIn` 是「价位 -> 卖家数」，而平台**没有**任何按模型的账号数字段
 （`enabledProviderCount` 是 upstream 级的，21 个模型都返回同一个数）。
 
-"我在这一档有几家"可以量出来，但**不是** `routable`（在售账号数）：
+我用的是**在售账号数**（`/publisher/pool` 的 `routable`，也就是界面上的「在售」）：
+它是平台自己算的"这个号此刻能接单"，实时刷新（实时模式每拍都读）。
 
-| 量法 | 结果 |
-|---|---|
-| 把价搬到一个空价位，看簿里出现几家 | 这个模型真挂出去的家数（精确） |
-| 2026-12-02 实测（cbcn，在售 305） | `deepseek-v4.1-flash` 305 家 / `kimi-k3.1-pro` 214 家 |
+    这一档家数 >= 在售数  ->  这一档装得下我全部在售号，多出来的是同价对手
+    这一档家数 <  在售数  ->  簿还没刷新（40~60 秒）/ 这个模型上只挂出去一部分
+                              —— 说不准，就不编对手数（整档都当我的扣，方向是抬价）
 
-在售数是"这个号在任何模型上还能接单"，每个模型能挂出去多少号**是平台按模型算的**
-（额度用完的号整号出簿，某些号在某个模型上就是没挂）。所以：
-
-- 量到过就记在 `store.ModelRecord.listed` 里，之后每拍都用它当 k；
-- 写价搬家时用"写之前那一档的家数"和现在一比，涨了多少 = 搬过去几家（自动量，不打扰用户）；
-- 都没量到就只给**上限**（min(在售, 现价那一档家数)），扣自己绝不越过它 ——
-  宁可多扣（方向是主力价往上移 = 抬价），也不能把同价对手当成自己。
+> 2026-12-02 曾经试过"按模型实测挂出去几家"（搬到空价位数一遍）：每个模型确实不一样
+> （22 个模型 = 在售数，`kimi-k3.1-pro` 只有 248/297），但那个测量**不可靠也不实时**
+> （搬家分批上簿、账号天天变、还要真的改价两次）。用户拍板：**去掉它，用在售数**。
+> 宁可少算几家对手，也不用一个会漂的数。
 """
 from __future__ import annotations
 
@@ -104,15 +101,8 @@ class ModelFacts:
     removed: int = 0                        # 从簿里扣掉了几家（我自己；只用于日志）
     my_block: int = 0                       # 我这一整块挂单有几家（= 在售账号数，扣自己用的口径）
     stale: int = 0                          # 剔掉几个"接不了单"的陈旧价位（只用于日志）
-    # 我在簿里那一档的"同价对手"有几家（= 那一档家数 − 我真正挂出去的家数）。
-    # None = 不知道（簿还没挂上我这次的价格 / 这一档里有多少是我的量不准）。
     rivals_at_mine: Optional[int] = None
-    book_synced: Optional[bool] = None      # 簿里现价那一档确实是我的块
-    # 这个模型**真被平台挂出去**多少个号（每个模型都不一样，见 store.ModelRecord.listed）。
-    # None = 还没量到过；`listed_exact` = False 时这只是上限（簿里这一档的家数）。
-    listed: Optional[int] = None
-    listed_exact: bool = False
-    listed_how: str = ""                    # 这个数是怎么来的（人话，进界面/日志）
+    book_synced: Optional[bool] = None      # 簿里现价那一档确实是我的块（= 在售数装得下）
     # 市场侧（平台给的公开数据，不参与定价）
     market_min: Optional[float] = None      # 全市场最低成交价
     max_ask_price: Optional[float] = None   # 平台允许的最贵挂单价
@@ -156,24 +146,17 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
           sales: Optional[dict] = None,
           my_total: Optional[int] = None,
           prev_tier: Optional[int] = None,
-          prev_tier_pct: Optional[float] = None,
-          prev_listed: Optional[int] = None,
-          prev_listed_live: Optional[int] = None) -> Optional[ModelFacts]:
+          prev_tier_pct: Optional[float] = None) -> Optional[ModelFacts]:
     """平台行 -> ModelFacts。返回 None 表示这个模型没法定价（官方价缺失）。
 
     参数
-        my_live    我在架账号数（= pool.routable）：它是**上限**，不是每个模型的挂单数
+        my_live    我在架账号数（= pool.routable，界面上的「在售」）：扣自己用的就是它
         also_mine  我最近写入过的价（簿刷新滞后 / 额度抽干时，旧价那一档里还是我）
         mine_age   上次写入到现在多少秒：≤90 秒按"簿里还是旧价"扣，否则按"现价那一档是我"扣
         sus_pct    绝对砸价线（官方价的百分之几），用于剔恶意竞价
         my_total   我这个 upstream 的账号总数（在售读不到时按它扣）
         prev_tier  写这次价之前，簿里"这个价"那一档有几家（不含我）。和现在的人数一比，
-                   就知道平台有没有把我这一整块挂到新价上 —— 涨了多少 = 搬过去几家（精确）。
-        prev_listed 上次量到"这个模型真被平台挂出去几个号"（store.ModelRecord.listed）。
-                   每个模型都不一样（2026-12-02 实测：同一个上游 305 在售，一个模型挂 305 家、
-                   另一个只挂 214 家），只能量、不能从账号数推。
-        prev_listed_live  量到那个数的时候在售账号数（`ModelRecord.listed_live`）：
-                   账号增减以后按增减量平移这个测量值。
+                   就知道平台有没有把我这一整块挂到新价上（涨了 = 挂上了）。
     """
     official = f(row.get("officialInputPerMtok"))
     if official is None or official <= 0:
@@ -191,21 +174,16 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
 
     # 把我自己从簿里扣掉（规则只有一份：market.minus_me）。
     #
-    # 扣几家和扣哪一档是**两个**问题：
-    #   扣几家 = 这个模型真被平台挂出去几个号（`listed`，每个模型都不一样）
-    #   扣哪档 = 平台把我这一块挂到哪个价位上了（`published` / `mine_published`）
+    # k = **在售账号数**（`/publisher/pool` 的 `routable`，界面上的「在售」）。
+    # 平台把我在架上的每一个账号都算一个卖家，所以我在簿里那一块就是它。
+    # `routable` 是平台自己算的、实时刷新（实时模式每拍都读一份），不靠猜、不靠量。
     #
-    # 为什么"扣几家"不能用在售账号数（2026-12-02 实测 cbcn，在售 305）：
-    # 把 deepseek-v4.1-flash 挪到一个空价位 -> 簿里出现 305 家（我全部在售号都在）；
-    # 同样操作 kimi-k3.1-pro 只出现 214 家。在售数是"这个号在任何模型上还能接单"，
-    # 不等于"这个号在这个模型上挂着"。拿 305 去扣只有 233 家（我 214 + 对手 19）的那一档，
-    # 会把 19 个同价对手一起扣掉 —— 主力价就不是市场价了。
-    live_block = market_mod.my_units(my_live, my_total)   # 在售账号数（上限口径）
+    # 扣哪一档：簿里家数装得下这一整块的才算我的（`published` 再补一刀：
+    # 写价那一刻这一档涨了没有）。
+    live_block = market_mod.my_units(my_live, my_total)   # 在售账号数（= k）
     at_mine = market_mod.count_at(book, my_ask)           # 现价那一档几家（含我）
     # 平台把我这次的价格挂上去了没有？拿"写之前那个价位的家数"和现在比：
     # 涨了 = 我这一块挂上去了；一点没涨 = 那还是原来那批同价对手。
-    # 阈值取"整块的四分之一、最多 20 家"：按在售数的一半当阈值时，真挂出去的号
-    # 比在售数少很多（214 / 305）就会把"确实挂上了"误判成"没挂上"。
     published: Optional[bool] = None
     moved = 0
     if prev_tier is not None and my_ask and my_pct is not None and prev_tier_pct is not None:
@@ -221,59 +199,13 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
     settle = mine_age is not None and float(mine_age) <= BOOK_SETTLE_SECONDS
     mine = (my_ask, *prev_prices)          # 现价在前，最近写过的价在后
 
-    listed: Optional[int] = None
-    listed_exact = False
-    listed_src = ""
-    listed_how = ""
-    # "涨了多少"只有在**刚写完那一会儿**才等于"我搬过去几家"：隔久了同价对手也会进出，
-    # 线上实测（8 小时后读）某一档涨了 374 家，比在售数还多 —— 那是"我 302 + 对手进出 72"。
-    # 而且搬家是**分批**上簿的：写完 40 秒读到"涨了 74 家"不等于"我只挂出去 74 家"
-    # （2026-12-02 线上就是这样，一存下去就变成"扣 74 家"→ 228 个自己的号被当成对手）。
-    moved_fresh = mine_age is not None and float(mine_age) <= BOOK_SETTLE_SECONDS * 3
-    base = int(prev_listed) if (prev_listed is not None and int(prev_listed) > 0) else 0
-    if published and moved > 0:
-        complete = (moved_fresh and moved <= live_block + max(2, live_block // 20)
-                    and moved >= base and (base > 0 or moved >= live_block))
-        if complete:
-            listed, listed_exact, listed_src = max(int(moved), base), True, "moved"
-            listed_how = "写价搬过去 %d 家" % moved
-        elif base > 0:
-            # 只读到一部分（还在搬）：用上次量到的，别把下限当成测量值。
-            listed, listed_src = base, "remembered"
-            listed_how = "搬家中（这一拍只读到 %d 家），先用上次量到的 %d 家" % (moved, base)
-        else:
-            listed, listed_src = min(live_block, at_mine), "bound"
-            listed_how = "正在搬（这一拍只读到 %d 家），先按上限 %d 家算" % (listed, moved)
-    elif prev_listed is not None and int(prev_listed) > 0:
-        # 量到过：<= 在售数就是真量到的值（精确）；比在售数还大说明那是"涨幅里混着对手进出"
-        # 的旧记录，只能按在售数封顶当上限用。
-        listed = min(int(prev_listed), live_block)
-        listed_src = "remembered"
-        listed_exact = int(prev_listed) <= live_block
-        listed_how = "上次量到 %d 家" % int(prev_listed)
-        if not listed_exact:
-            listed_how = "最多 %d 家（旧记录 %d 家比在售数还大，不当精确值）" % (
-                listed, int(prev_listed))
-        elif prev_listed_live and int(prev_listed_live) != live_block:
-            # 账号增减了：新号也会挂上去，老号抽干了也会掉出来 —— 按增减量平移，
-            # 但只当**估计**（新号未必在这个模型上还有额度）。
-            shift = live_block - int(prev_listed_live)
-            listed = max(1, min(live_block, int(prev_listed) + shift))
-            listed_exact = False
-            listed_how = "上次量到 %d 家（当时在售 %d，现在 %d，按增减平移）" % (
-                int(prev_listed), int(prev_listed_live), live_block)
-        if published is not False and at_mine and at_mine < listed:
-            listed, listed_exact = int(at_mine), False
-            listed_how = "簿里只剩 %d 家（号少了）" % at_mine
-    elif published is False:
-        listed_how = "刚写完、簿还没刷新"
-    elif at_mine > 0 and not settle:
-        # 稳定状态（不是刚写完）而现价那一档装不下我全部在售号：多半是"这个模型只挂出去
-        # 一部分号"。这时只敢给上限 —— 那一档的家数（再多的部分无法确认是不是我的）。
-        listed, listed_src = min(live_block, at_mine), "bound"
-        listed_how = "最多 %d 家（簿里这一档只有 %d 家）" % (listed, at_mine)
-
-    block = live_block if not listed else min(live_block, int(listed))
+    block = live_block
+    # 稳定状态下这一档装不下我全部在售号（这个模型上可能只挂出去一部分号）：
+    # 拆不开就别猜 —— **整档当成我的扣掉**。方向是主力价往上移（抬价），不亏钱；
+    # 反过来把这一档留成"对手"，主力价就是我自己的价，然后跟着自己的影子往下让。
+    if (my_ask and not settle and published is not False
+            and 0 < at_mine < live_block):
+        block = at_mine
 
     if not my_ask:
         book_synced, rivals_at_mine = None, None
@@ -281,11 +213,9 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
         # 写价那一刻这一档没涨 = 那还是原来那批同价对手，我的块还在旧价上（簿慢一拍）。
         # 只报"不知道"，**绝不报"簿里没我"** —— 那是正常的 40~60 秒延迟。
         book_synced, rivals_at_mine = None, None
-    elif listed_src in ("moved", "remembered") or at_mine >= live_block:
-        # 有测量值就按测量值算；没量过时"装得下我这一整块"也算已知（老口径）。
-        budget_k = int(listed) if listed_src in ("moved", "remembered") else live_block
-        book_synced = at_mine >= budget_k
-        rivals_at_mine = max(0, at_mine - budget_k) if book_synced else None
+    elif at_mine >= live_block:
+        book_synced = True                     # 这一档装得下我全部在售号
+        rivals_at_mine = max(0, at_mine - live_block)
     elif settle:
         # 刚写完（≤90 秒）：簿 40~60 秒才刷新，这段时间里现价那一档本来就可能还没我 ——
         # 只报"不知道"，**绝不报"簿里没我"**。
@@ -293,7 +223,7 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
         #   每改一次价就闪一次红字，看着像整个程序坏了。）
         book_synced, rivals_at_mine = None, None
     else:
-        # 簿里这一档装不下我全部在售号，又没量过"这个模型挂出去几个" ——
+        # 簿里这一档装不下全部在售号：这个模型上可能只挂出去一部分。
         # 这一档里有多少是我的说不准，别编一个对手数（可能全是我的）。
         # 只有"这个价位上一个人都没有"才算真的没挂上。
         book_synced = False if at_mine == 0 else None
@@ -353,7 +283,6 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
         removed=removed, stale=stale,
         my_block=block,
         rivals_at_mine=rivals_at_mine, book_synced=book_synced,
-        listed=listed, listed_exact=listed_exact, listed_how=listed_how,
         market_min=f((market_row or {}).get("minAskIn")),
         max_ask_price=f(row.get("maxAskIn")),
         my_sales=my_sales,

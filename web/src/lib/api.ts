@@ -111,12 +111,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify(p),
     }),
-  /** 实测「这个模型真挂出去几个号」：搬到空价位 -> 数簿 -> 搬回来（后台跑 ~2 分钟） */
-  probeListed: (p: { slug?: string; models?: string[] }) =>
-    req<{ started: boolean; job?: unknown; error?: string }>("/api/probe-listed", {
-      method: "POST",
-      body: JSON.stringify(p),
-    }),
 
   // ---- 让平台重新检查账号（账号/额度更新后必须做，否则不生效）----
   recheck: (p: { slug?: string; target?: string } = {}) =>

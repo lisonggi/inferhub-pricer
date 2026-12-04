@@ -311,49 +311,34 @@ export function Inspector(props: Props) {
         <Field
           label="簿里扣掉的家数"
           value={`${row.myUnits ?? 0} 家`}
-          title="这一拍从撮合簿里扣掉了我自己几家人（= 这个模型真挂出去的家数）。簿还没挂上我这次的价格时是 0 —— 那几档里的人是对手，一家都不扣"
+          title="这一拍从撮合簿里扣掉了我自己几家人（按在售数扣；那一档装不下时整档当我的）。簿还没挂上我这次的价格时是 0 —— 那几档里的人是对手，一家都不扣"
         />
         <Field
-          label="挂出去（这个模型）"
-          value={
-            row.listedUnits === null || row.listedUnits === undefined
-              ? "还没量到"
-              : `${row.listedExact ? "" : "≈"}${row.listedUnits} 家`
-          }
-          title={
-            "这个模型**真被平台挂出去**几个号 —— 把价搬到一个空价位、看撮合簿里出现几家的那种实测。" +
-            "每个模型都不一样（2026-12-02 实测 cbcn 23 个模型：22 个挂出去 297 家 = 在售数，" +
-            "kimi-k3.1-pro 只有 248 家），平台没有按模型的账号数字段。" +
-            "「≈」= 账号数变过 / 还在搬，按上次量到的平移算出（不是精确值）。" +
-            (row.listedHow ? `\n这个数怎么来的：${row.listedHow}` : "")
-          }
-        />
-        <Field
-          label="在售号（上限）"
+          label="在售"
           value={`${row.onsaleUnits ?? "—"} 个`}
           title={
-            "这条上游此刻在售（能接单）的账号数。它是「这个模型能挂出去多少号」的上限，" +
-            "不是这个模型的挂单数 —— 某些号在某些模型上额度用完就没挂出去。"
+            "这个平台此刻在售（启用 + key 有效 + 没耗尽 + 不在冷却）的账号数 —— 平台自己算的，" +
+            "实时刷新。决策扣自己、算主力价用的就是它（撮合簿里我那一块的家数）。"
           }
         />
         <Field
           label="同价对手"
           value={row.rivalsAtMine === null || row.rivalsAtMine === undefined ? "—" : `${row.rivalsAtMine} 家`}
           title={
-            "跟我在同一价位上的对手有几家（簿里那一档的家数 − 这个模型真挂出去的家数）。" +
+            "跟我在同一价位上的对手有几家（簿里那一档的家数 − 在售账号数）。" +
             "「—」= 不知道：簿还没挂上这次的价格，或者这一档里有多少是我的量不准"
           }
         />
         <Field
           label="簿里同价位"
           value={
-            row.listedUnits === null || row.listedUnits === undefined
+            row.rivalsAtMine === null || row.rivalsAtMine === undefined
               ? "—"
-              : `${row.listedUnits + (row.rivalsAtMine ?? 0)} 家`
+              : `${(row.onsaleUnits ?? 0) + row.rivalsAtMine} 家`
           }
           title={
-            "平台撮合簿里、和我同一个价位的那一批一共几家 = 这个模型真挂出去的号 + 同价对手。" +
-            "还没量到挂出数时不编这个数"
+            "平台撮合簿里、和我同一个价位的那一批一共几家 = 我在售的号 + 同价对手。" +
+            "「—」= 簿还没刷新到我的价，这个数说不准"
           }
         />
         {props.usable && (

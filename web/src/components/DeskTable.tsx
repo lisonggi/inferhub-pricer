@@ -27,12 +27,9 @@ interface Props {
   onUnlockManual: (models: string[]) => Promise<void>
   /** AI「立即决策」：让大模型现在就给这几个模型重新出价 */
   onAiDecide: (models: string[]) => Promise<void>
-  /** 实测「这个模型真挂出去几个号」（搬价到空价位 -> 数簿 -> 搬回来） */
-  onProbeListed: (models: string[]) => Promise<void>
   onClearHalt: (models: string[]) => Promise<void>
   onSetSell: (models: string[], enabled: boolean, minutes?: number) => Promise<void>
   sellJob?: Status["sell"]
-  probeJob?: Status["probe"]
   /** AI 决策的状态（开没开 / 上次问到没 / 多少模型有 AI 目标） */
   ai?: Status["ai"]
   /** 撮合簿上一次读到的时刻（界面自己算"几秒前"，每秒走） */
@@ -164,7 +161,7 @@ function PauseCell({ r }: { r: Row }) {
 }
 
 export function DeskTable(props: Props) {
-  const { snap, busy, dryRun, selected, modelCaps, sellJob, probeJob } = props
+  const { snap, busy, dryRun, selected, modelCaps, sellJob } = props
   const [q, setQ] = useState("")
   const [onlyChanges, setOnlyChanges] = useState(false)
   const [picked, setPicked] = useState<Set<string>>(new Set())
@@ -252,7 +249,7 @@ export function DeskTable(props: Props) {
       setPicked(new Set())
     })
 
-  const locked = busy || working || sellJob?.state === "running" || probeJob?.state === "running"
+  const locked = busy || working || sellJob?.state === "running"
 
   return (
     <section className="flex min-h-0 flex-1 flex-col">
@@ -451,23 +448,6 @@ export function DeskTable(props: Props) {
         )}
 
         <span className="ml-auto flex items-center gap-2 text-muted-foreground">
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-6 px-2 text-[11px]"
-            disabled={working || probeJob?.state === "running"}
-            onClick={() => void run(() => props.onProbeListed(chosen.size ? [...chosen] : []))}
-            title={
-              "实测「这个模型真挂出去几个号」：把价搬到一个本来没人、而且比现价更贵的价位，" +
-              "数平台撮合簿里出现几家，再自动搬回来（约 2 分钟，期间不会抢到单）。\n" +
-              "为什么要量：平台没有按模型的账号数字段 —— 每个号都说 available，但簿里只算挂出去的那些。" +
-              "\n实测是测量不是定价：会**绕过你自己的折扣区间**（只守平台硬限制和绝对底价），" +
-              "演练模式下也会真的改价再改回来 —— 不改价就量不出来。" +
-              "\n只勾了模型就只测勾选的，没勾就测当前平台全部。"
-            }
-          >
-            {probeJob?.state === "running" ? `实测中 ${probeJob.done}/${probeJob.total}` : "实测挂出数"}
-          </Button>
           {props.ai?.enabled && (
             <>
               <Button
@@ -597,7 +577,7 @@ export function DeskTable(props: Props) {
                     </div>
                   </td>
 
-                  {/* 我的折扣：这一格放折扣 + **这个模型真挂出去几个号**（价格挪到 tooltip） */}
+                  {/* 我的折扣：这一格放折扣 + **在售账号数**（价格挪到 tooltip） */}
                   <td className="px-2 py-[6px]">
                     {isOff ? <PauseCell r={r} /> : (
                       <>
@@ -607,31 +587,15 @@ export function DeskTable(props: Props) {
                         <span
                           className="num block text-right text-[10px] text-muted-foreground"
                           title={
-                            (r.listedUnits === null || r.listedUnits === undefined
-                              ? `还没量到「这个模型真挂出去几个号」。\n` +
-                                `我在这条上游在售 ${r.onsaleUnits ?? "—"} 个号 —— 那是**上限**，\n` +
-                                `每个模型的额度不一样，能挂出去多少是平台按模型算的。\n` +
-                                `（实测：同一个上游 305 个在售号，deepseek-v4.1-flash 挂出去 305 家，` +
-                                `kimi-k3.1-pro 只挂出去 214 家。平台没有按模型的账号数字段。）`
-                              : `这个模型真被平台挂出去 ${r.listedUnits} 家号` +
-                                (r.listedExact ? "" : `（上限：簿里那一档只有这么多）`) +
-                                `\n怎么来的：${r.listedHow || "—"}` +
-                                `\n在售 ${r.onsaleUnits ?? "—"} 个号是上限（含这个模型上没挂出去的号）`) +
+                            `这个平台此刻**在售**（能接单）的账号数 —— 扣自己、算主力价用的就是它` +
+                            `（平台自己算的，实时刷新）。` +
                             (r.rivalsAtMine === null || r.rivalsAtMine === undefined
-                              ? `\n同价对手：不知道（簿里那一档拆不开，可能全是我）`
+                              ? `\n同价对手：不知道（簿还没刷新到我的价，或这一档拆不开）`
                               : `\n同一价位上还有 ${r.rivalsAtMine} 个对手`) +
                             `\n挂单价 $${fmtPrice(r.myPrice)} / 百万 token`
                           }
                         >
-                          {r.listedUnits === null || r.listedUnits === undefined ? (
-                            <>
-                              {r.onsaleUnits ?? "—"} 家上限
-                            </>
-                          ) : (
-                            <>
-                              {r.listedExact ? `${r.listedUnits} 家` : `≈${r.listedUnits} 家`}
-                            </>
-                          )}
+                          {r.onsaleUnits ?? "—"} 家
                           {r.bookSynced === false ? (
                             <span className="text-destructive"> · 簿里没我</span>
                           ) : null}

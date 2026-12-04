@@ -193,6 +193,27 @@ class TestSession(unittest.TestCase):
         session.tick()
         self.assertEqual(hub.writes, [])
 
+    def test_pool_is_read_every_tick_and_reaches_both_decision_and_screen(self):
+        """「在售」= 扣自己用的 k：每拍都读，行上和控制台拿到的是同一份数。
+
+        以前它每 2 拍（6 秒）才读一次，而且行上的 `onsaleUnits` 只有"跑一轮"才会更新 ——
+        账号在烧额度，号少了 3 秒内就该反映到主力价上（2026-12-04 用户要求）。
+        """
+        rows = [row()]
+        session, hub, _, clock = self._session(rows, {"dry_run": True})
+        seen = []
+        session.on_pool = lambda p: seen.append(p)
+        out = session.tick()
+        self.assertTrue(out["ok"])
+        self.assertEqual(len(seen), 1, "第一拍就该把账号池推给界面")
+        self.assertEqual(seen[0]["upstreams"][0]["routable"], 3)
+        clock.advance(3.5)
+        hub.pool_data = pool(routable=1)     # 两个号把额度烧完了
+        out = session.tick()
+        self.assertTrue(out["ok"])
+        self.assertEqual(len(seen), 2, "下一拍就该读到新的在售数")
+        self.assertEqual(seen[1]["upstreams"][0]["routable"], 1)
+
     def test_catalog_failure_returns_not_ok(self):
         rows = [row()]
         session, hub, _, _ = self._session(rows)
@@ -287,9 +308,12 @@ class TestSession(unittest.TestCase):
     def test_request_count_per_tick(self):
         """一拍打几次请求 —— 这是"预算"这条不变量在实时模式下的落点。
 
+        账号池（= 在售数）**每拍都读**（3 秒一份，扣自己和界面「在售」都靠它）；
+        我的报价仍然每 2 拍一次。
+
         第 1 拍：撮合簿 1 + 账号池 1 + 行情 1 + 流水 1 + 我的报价 1 = 5
-        第 2 拍：只有撮合簿                                     = 1
-        第 3 拍：撮合簿 + 账号池 + 我的报价                       = 3
+        第 2 拍：撮合簿 1 + 账号池 1                          = 2
+        第 3 拍：撮合簿 1 + 账号池 1 + 我的报价 1              = 3
         """
         rows = [row()]
         session, hub, _, clock = self._session(rows, {"dry_run": True})
@@ -297,10 +321,10 @@ class TestSession(unittest.TestCase):
         self.assertEqual(hub.calls, 5)
         clock.advance(3.5)
         session.tick()
-        self.assertEqual(hub.calls, 6)
+        self.assertEqual(hub.calls, 7)
         clock.advance(3.5)
         session.tick()
-        self.assertEqual(hub.calls, 9)
+        self.assertEqual(hub.calls, 10)
 
     def test_estimate_is_not_rewritten_without_new_sales(self):
         rows = [row()]

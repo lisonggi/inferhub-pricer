@@ -355,10 +355,6 @@ class Console:
         self.sell_job: dict = {"state": "idle", "total": 0, "done": 0,
                                "enabled": False, "startedAt": None,
                                "finishedAt": None, "error": None}
-        # 实测「这个模型真挂出去几个号」的进度（= 搬价 -> 数簿 -> 搬回来）
-        self.probe_job: dict = {"state": "idle", "total": 0, "done": 0,
-                                "startedAt": None, "finishedAt": None,
-                                "error": None, "result": {}}
         self.hub = None
         self._hub_sig = None
         self._verify: tuple[float, dict] | None = None
@@ -407,7 +403,27 @@ class Console:
                                  planner=self.planner)
         session.on_save = self.save_state
         session.on_mine = self._apply_session_mine
+        session.on_pool = self._apply_session_pool
         return session
+
+    def _apply_session_pool(self, pool: dict) -> None:
+        """实时模式：账号池（= 在售数）**每拍**都读到，立刻摆到界面用的那份上。
+
+        状态条上的「在售」和行上的「在售 N 家」必须同一个数、同一时刻 ——
+        以前它只在 `on_mine`（每 2 拍）时才更新，比行上的慢 3 秒。
+        调用点已经持有 `self.lock`（session 用它和「跑一轮」互斥），这里不再进。
+        """
+        if not isinstance(pool, dict) or not pool:
+            return
+        old = self.mine.get("pool") or {}
+        self.mine = {**self.mine, "pool": pool, "ts": time.time()}
+        # 只有**看得见的数**变了才推一帧（余额每拍都在抖，不该让整页每 3 秒重画一次）
+        def sig(p):
+            return [(u.get("upstreamSlug"), u.get("total"), u.get("routable"),
+                     u.get("valid"), u.get("drained"))
+                    for u in (p.get("upstreams") or [])]
+        if sig(old) != sig(pool):
+            self.bump()
 
     def _apply_session_mine(self, pool: dict, tabs: dict) -> None:
         """实时模式下"我的数据"由 session 读到，这里只负责摆到界面用的形状上。
@@ -511,7 +527,6 @@ class Console:
         payload = dict(self.last or {"ts": None, "rows": [], "summary": None})
         payload["rev"] = self.rev
         payload["sell"] = self.sell_job
-        payload["probe"] = self.probe_job
         payload["running"] = self.job.get("state") == "running"
         return payload
 
@@ -702,15 +717,15 @@ class Console:
         return out
 
     def _my_live(self) -> dict:
-        """{upstream 前缀: 我在架账号数}，5 分钟内复用。
+        """{upstream 前缀: 我在架账号数}，15 秒内复用。
 
         只用于"把我在公开挂单里扣掉几家"。公开目录里的 `owned_by` 就是这个前缀。
         平台一旦报错就退回空表 —— 那边会按 1 家算。
         """
         now = time.time()
         with self.lock:
-            # 60 秒：撮合簿 30 秒一帧、平台 pool 侧缓存 15 秒，5 分钟太旧了
-            if self._live_ts and now - self._live_ts < 60:
+            # 15 秒：在售数随时在变（额度在烧），旧一点就可能差好几个号
+            if self._live_ts and now - self._live_ts < 15:
                 return dict(self._live)
         out: dict = {}
         try:
@@ -1122,197 +1137,6 @@ class Console:
         return {"ok": True, "enabled": bool(enabled), "done": done, "failed": failed,
                 "minutes": pause_min, "live": live}
 
-    # ---------- 实测「这个模型真挂出去几个号」 ----------
-    def probe_listed(self, slug: str = "", models=None) -> dict:
-        """把一个模型的价搬到一个**空价位**，看撮合簿里出现几家，再搬回来。
-
-        为什么非得量：平台没有按模型的账号数字段 —— `enabledProviderCount` 是 upstream
-        级的（所有模型都返回 573），`/publisher/providers/{id}/asks` 里每个号的每个模型
-        都是 `available`（实测 305 个在售号全 available，可簿里只有 214 家）。
-        唯一说真话的地方就是撮合簿本身，而簿里"我那个价位"= 我的号 + 同价对手，
-        拆不开 —— 除非搬到一个**本来没人**的价位。
-
-        安全边界：
-          · 只往**更贵**（折扣更小）的空价位搬：搬过去这段时间不会抢到任何单；
-          · 全程 ~2 分钟；期间写手动锁，引擎不会来覆盖；
-          · 结束时把价搬回原样（再解掉手动锁）。
-        """
-        if self.probe_job.get("state") == "running":
-            return {"started": False, "error": "上一次实测还没跑完", "job": self.probe_job}
-        if self.job.get("state") == "running":
-            return {"started": False, "error": "正在跑一轮，等它跑完再实测"
-                                              "（两件事都会改价，别叠在一起）",
-                    "job": self.probe_job}
-        rows = [r for r in ((self.last or {}).get("rows") or [])
-                if r.get("uuid") and r.get("model")]
-        if slug:
-            rows = [r for r in rows if r.get("slug") == slug]
-        names = [str(m) for m in (models or []) if str(m).strip()]
-        if names:
-            rows = [r for r in rows if r.get("model") in names]
-        todo = [r for r in rows]
-        if not todo:
-            raise ValueError("没有可实测的模型（先在挂单决策页跑一轮）")
-        token = time.time()
-        self.probe_job = {"state": "running", "total": len(todo), "done": 0,
-                          "startedAt": token, "finishedAt": None, "error": None,
-                          "result": {}, "token": token}
-        self.bump()
-
-        def worker():
-            out, err = {}, None
-            try:
-                out = self._probe_worker(slug, todo)
-            except Exception as e:            # noqa: BLE001
-                err = str(e)
-                self.log.err(f"实测挂出数失败: {e}")
-            if self.probe_job.get("token") == token:
-                self.probe_job.update({"state": "error" if err else "done",
-                                       "finishedAt": time.time(), "error": err,
-                                       "result": out, "done": len(out)})
-            self.bump()
-
-        threading.Thread(target=worker, name="probe-listed", daemon=True).start()
-        return {"started": True, "job": self.probe_job}
-
-    def _probe_target(self, official: float, book, orig: float,
-                      max_ask_price=None) -> Optional[float]:
-        """找一个"本来没人"的价位，把价搬过去数一遍簿里有我几家。
-
-        ⚠ **这里只认平台限制，不认你自己的折扣区间**（`min_pct_off` / `max_pct_off`）：
-        实测是**测量动作**，不是定价动作 —— 它只借用一下价位，2 分钟后原价搬回。
-        拿你的区间去卡它会直接卡死：线上（2026-12-02）你把 23 个模型设成 90~95，
-        而 90 以上的价位全被占着、90 以下又"超出最低折扣"，于是每次实测都报
-        "找不到可用的空价位" —— 用户的原话是"测挂出数量时可以越过护栏啊"。
-
-        仍然守的两条（这是钱，不是范围）：
-          · 平台的硬限制（`maxAskIn` -> 能贵到哪；`maxAskPct` 等）—— 越了平台会拒
-          · 绝对底价（`min_price_pct_of_official`）—— 绝不去探测比底价还便宜的价位
-        方向优先**更贵**（折扣更小）：搬过去那两分钟不会抢到任何单。
-        """
-        from .price import PCT_MAX, PCT_MIN, price_of
-        cfg = getattr(self, "cfg", None) or {}
-        lim = bounds_mod.bounds(official, max_ask_price=max_ask_price,
-                                min_price_pct_of_official=cfg.get(
-                                    "min_price_pct_of_official"))
-        lo = max(float(PCT_MIN), float(lim.lo))     # 允许的最贵（折扣最小）
-        hi = min(float(PCT_MAX), float(lim.hi))     # 允许的最便宜（折扣最大）
-        cur = round(float(orig), 1)
-        # 先往"更贵"那一侧找（orig-1, orig-2, … lo），离现价最近的那个空价位最省事
-        pct = round(cur - 1.0, 1)
-        while pct >= lo:
-            if market_mod.count_at(book, price_of(official, pct)) == 0:
-                return pct
-            pct = round(pct - 1.0, 1)
-        # 再往"更便宜"那一侧找（会真抢单，所以放最后）
-        pct = round(max(cur + 1.0, lo), 1)
-        while pct <= hi:
-            if market_mod.count_at(book, price_of(official, pct)) == 0:
-                return pct
-            pct = round(pct + 1.0, 1)
-        return None
-
-    def _probe_worker(self, slug: str, todo: list) -> dict:
-        from .price import price_of
-        hub = self.get_hub()
-        prefix = self._prefix_of(slug)
-        cards = {c.get("slug"): c for c in (hub.catalog() or []) if isinstance(c, dict)}
-        card = cards.get(slug) or {}
-        by_uuid = {m.get("id"): m for m in (card.get("models") or [])}
-        by_upid = {m.get("upstreamModelId"): m for m in (card.get("models") or [])}
-        tab = hub.upstream_asks(slug) or {}
-        asks = {a.get("upstreamModelId"): a for a in (tab.get("asks") or [])}
-
-        plan: dict = {}
-        for r in todo:
-            mid = str(r.get("model") or "").split("/")[-1]
-            uuid = r.get("uuid")
-            cm = by_uuid.get(uuid) or by_upid.get(mid) or {}
-            off = sensing.f(cm.get("officialIn")) or sensing.f(r.get("official"))
-            orig = sensing.f((asks.get(mid) or {}).get("pctOff")) or sensing.f(r.get("myPctOff"))
-            if not off or not orig or not uuid:
-                continue
-            book = ladder.parse_price_points(cm, "in")
-            target = self._probe_target(off, book, orig,
-                                        max_ask_price=(asks.get(mid) or {}).get("maxAskIn"))
-            if target is None:
-                continue
-            plan[mid] = {"model": r.get("model"), "uuid": uuid, "official": off,
-                         "orig": round(float(orig), 1), "target": target,
-                         "price": price_of(off, target)}
-        if not plan:
-            raise RuntimeError("找不到空的价位（附近的价位都有人，或者都越过平台硬限制）")
-
-        store = Store(self.state)
-        now = time.time()
-        self.log.info(f"实测挂出数：把 {len(plan)} 个模型搬到空价位（"
-                      f"{'、'.join('%s→%.1f%%' % (m, it['target']) for m, it in list(plan.items())[:3])}"
-                      f"{'…' if len(plan) > 3 else ''}），约 2 分钟后搬回来")
-        best: dict = {}
-        try:
-            for mid, it in plan.items():
-                hub.set_ask(slug, it["uuid"], it["target"])
-                # 手动锁 5 分钟：实测期间引擎不许覆盖这个价（崩了也只卡 5 分钟，且是更贵的价）
-                store.put_manual(ManualRecord(f"{prefix}/{mid}", pct_off=it["target"],
-                                              since=now, until=now + 300))
-            self.save_state()
-
-            same = 0
-            deadline = now + 170
-            while time.time() < deadline:
-                time.sleep(15)
-                fresh = {c.get("slug"): c for c in (hub.catalog() or []) if isinstance(c, dict)}
-                models_now = {m.get("upstreamModelId"): m
-                              for m in ((fresh.get(slug) or {}).get("models") or [])}
-                counts = {}
-                for mid, it in plan.items():
-                    cm = models_now.get(mid) or {}
-                    counts[mid] = market_mod.count_at(
-                        ladder.parse_price_points(cm, "in"), it["price"])
-                if counts == best and all(v > 0 for v in counts.values()):
-                    same += 1
-                    if same >= 2:
-                        break
-                else:
-                    same = 0
-                best = counts
-                self.probe_job["done"] = sum(1 for v in best.values() if v > 0)
-                self.bump()
-        finally:
-            for mid, it in plan.items():
-                try:
-                    hub.set_ask(slug, it["uuid"], it["orig"])
-                except Exception as e:           # noqa: BLE001
-                    self.log.err(f"实测挂出数：{mid} 搬回 {it['orig']}% 失败（要手动改回）: {e}")
-            # 搬回来以后**别立刻解锁**：撮合簿 40~60 秒才刷新，这段时间里簿里还混着
-            # 探测价上的我 —— 解锁会让引擎拿这本"半搬回来"的簿算一拍。
-            # 锁 2 分钟（到点自动失效），簿刷新完引擎再接手。
-            back = time.time()
-            for mid, it in plan.items():
-                try:
-                    store.put_manual(ManualRecord(f"{prefix}/{mid}", pct_off=it["orig"],
-                                                  since=back, until=back + 120))
-                    # 这次改价绕过 writer，旧的 `tier`（写价前那一档几家）已经对不上了，
-                    # 留着会让下一拍算出一个假涨幅 —— 忘掉它。
-                    store.forget_tier(f"{prefix}/{mid}")
-                except Exception:                # noqa: BLE001
-                    pass
-            self.save_state()
-
-        out = {}
-        live_routable = (self._my_live() or {}).get(prefix)
-        for mid, it in plan.items():
-            got = best.get(mid)
-            out[mid] = {"listed": got, "target": it["target"], "orig": it["orig"]}
-            if got:
-                store.note_listed(f"{prefix}/{mid}", int(got), time.time(),
-                                  live=live_routable)
-        if out:
-            self.save_state()
-            self.log.info("实测挂出数：" + "、".join(
-                f"{m} {v['listed'] or '?'} 家" for m, v in out.items()))
-        return out
-
     def halt_clear(self, models=None) -> dict:
         """手动解除熔断：不给模型名就一键全解，给了就只解这些。"""
         from . import safety
@@ -1544,13 +1368,33 @@ class Console:
 
     # ---------- 我自己的数据：余额 / 收益 / 我的报价（5 秒）------------------
 
-    def refresh_mine(self, cfg: dict | None = None) -> dict:
+    def refresh_pool(self) -> dict:
+        """只读一次 `/publisher/pool`（**在售数的唯一来源**），3 秒一次。
+
+        `routable` 就是"扣自己"用的 k，也是界面上「在售」那个数。额度在烧，
+        隔几秒就可能差几个号 —— 只读这一个接口很便宜（一条小请求），
+        余额 / 我的报价仍然走 `refresh_mine`（每 2 拍一次，含各 upstream 的 asks）。
+        """
+        try:
+            pool = self.get_hub().pool() or {}
+        except Exception as e:            # noqa: BLE001
+            self.log.warn(f"读账号池失败（沿用在售数）: {type(e).__name__}: {e}")
+            return (self.mine.get("pool") or {})
+        now = time.time()
+        with self.lock:
+            if pool != (self.mine.get("pool") or {}):
+                self.mine = {**self.mine, "pool": pool, "ts": now, "error": ""}
+                self.bump()
+        return pool
+
+    def refresh_mine(self, cfg: dict | None = None, pool: dict | None = None) -> dict:
         """读一次"我自己的数据"：余额/收益 + 我每个 upstream 的报价。
 
         返回给界面的那份（`/api/mine`）。余额读数同时推进收入速率。
+        `pool` = 调用方刚读过的那一份账号池（避免同一拍读两次）。
         """
         hub = self.get_hub()
-        pool = hub.pool() or {}
+        pool = pool or hub.pool() or {}
         asks: dict = {}
         ask_rows: dict = {}
         for u in (pool.get("upstreams") or []):
@@ -1758,8 +1602,9 @@ class Console:
                 self._desk_stop.wait(10.0)
                 continue
             try:
+                pool = self.refresh_pool()          # 每拍都刷新「在售」（= 扣自己用的 k）
                 if n % MINE_EVERY == 0:
-                    self.refresh_mine(cfg)        # 余额 / 我的报价（顺带推进收入速率）
+                    self.refresh_mine(cfg, pool=pool)  # 余额 / 我的报价（顺带推进收入速率）
                 cards = self.get_hub().catalog()  # 决策的那本簿
                 self._desk["ticks"] += 1
                 self._desk["ts"] = time.time()
@@ -1812,7 +1657,7 @@ class Console:
             ask = (ask_rows.get(slug) or {}).get(uuid)
             if not card or not ask:
                 continue
-            # 这一刷新也要和"决策那一拍"用同一套口径：同一个 k（这个模型真挂出去几家）、
+            # 这一刷新也要和"决策那一拍"用同一套口径：同一个 k（在售数）、
             # 同一份"写价前的档位家数"。否则每 7 秒刷一次，主力价/对方家数会被另一套
             # k（在售数）重算一遍 —— 界面上一行里两个数互相打架（2026-12-02）。
             model_key = str(row.get("model") or "")
@@ -1827,9 +1672,7 @@ class Console:
                     my_total=total.get(slug), sus_pct=sus, sales={},
                     mine_age=mine_age,
                     prev_tier=(rec.tier if rec is not None else None),
-                    prev_tier_pct=(rec.pct_off if rec is not None else None),
-                    prev_listed=(rec.listed if rec is not None else None),
-                    prev_listed_live=(rec.listed_live if rec is not None else None))
+                    prev_tier_pct=(rec.pct_off if rec is not None else None))
             except Exception:  # noqa: BLE001  一行的簿畸形不该拖垮整页
                 continue
             if facts is None:
@@ -1846,15 +1689,17 @@ class Console:
                 "refUnits": facts.ref_units,
                 "thinUnits": facts.thin_units,
                 "dumping": facts.market_flag == "dump",
-                # 「挂出去几家 / 同价对手 / 簿里有没有我」也一起刷：它们是同一本簿算出来的，
+                # 「同价对手 / 簿里有没有我」也一起刷：它们是同一本簿算出来的，
                 # 只刷新市价会让一行里两个数来自两本不同的簿（这就是"数互相打架"的来源）。
-                "listedUnits": facts.listed,
-                "listedExact": bool(facts.listed_exact),
-                "listedHow": facts.listed_how,
                 "rivalsAtMine": facts.rivals_at_mine,
                 "bookSynced": facts.book_synced,
                 "myUnits": int(facts.removed or 0),
+                # 「在售」是扣自己用的 k，每拍都可能变（账号在烧额度）—— 一并刷到行上。
+                # 读不到就保留上一份（不把已知的数刷成「—」）。
+                "onsaleUnits": (None if live.get(slug) is None else int(live[slug])),
             }
+            if changes["onsaleUnits"] is None:
+                changes.pop("onsaleUnits")
             if all(row.get(k) == v for k, v in changes.items()):
                 continue
             rows[i] = rowview.patch(row, changes)
@@ -1928,10 +1773,8 @@ class Console:
             card = by_uuid.get(rec.uuid) or by_upid.get(name.rsplit("/", 1)[-1])
             official = _official_of(cards, rec.uuid) or 0.0
             my_pct = (my_asks.get(rec.slug) or {}).get(rec.uuid)
-            listed = Store(self.state).model(name)
             ref_pct = Engine._market_snapshot(
-                card, official, my_pct=my_pct, my_live=live.get(rec.slug),
-                my_listed=(listed.listed if listed else None))[0]
+                card, official, my_pct=my_pct, my_live=live.get(rec.slug))[0]
             ok, why = pause_mod.should_resume(rec, ref_pct, now)
             if not ok:
                 waiting.append(name)
@@ -2310,10 +2153,6 @@ class Handler(BaseHTTPRequestHandler):
                                                      str(body.get("uuid") or ""),
                                                      float(body.get("pctOff")),
                                                      force=bool(body.get("force"))))
-            if path == "/api/probe-listed":
-                # 实测「这个模型真挂出去几个号」：搬价到空价位 -> 数簿 -> 搬回来（后台跑）
-                return self._json(CONSOLE.probe_listed(str(body.get("slug") or ""),
-                                                        body.get("models") or []))
             if path == "/api/recheck":
                 return self._json(CONSOLE.recheck(str(body.get("slug") or ""),
                                                   str(body.get("target") or "recoverable")))
