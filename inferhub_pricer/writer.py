@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from typing import Dict, List, Optional, Tuple
 
 from .intent import WriteIntent
@@ -26,10 +27,11 @@ VERIFY_MAX_PER_MODEL = 2     # 同一个模型 60 秒内最多重试几次（再
 
 
 class WriteQueue:
-    def __init__(self, hub, cfg: dict, log: Optional[Log] = None):
+    def __init__(self, hub, cfg: dict, log: Optional[Log] = None, clock=None):
         self.hub = hub
         self.cfg = cfg
         self.log = log or Log(None, verbose=False)
+        self.clock = clock or time.time
         self._verified: Dict[str, float] = {}
         self._retries: Dict[str, List[float]] = {}
 
@@ -71,11 +73,17 @@ class WriteQueue:
             item.result.my_pct_off = item.target
             item.result.my_price = item.target_price
             written.setdefault(item.slug, {})[item.uuid] = (item.model_key, item.target)
-            store.put_model(ModelRecord(item.model_key, pct_off=item.target,
-                                        price=item.target_price, since=item.at,
-                                        reason=item.reason, slug=item.slug,
-                                        uuid=item.uuid, prev_pcts=item.prev_pcts,
-                                        tier=item.tier))
+            old = store.model(item.model_key)
+            rec = ModelRecord(item.model_key, pct_off=item.target,
+                              price=item.target_price, since=item.at,
+                              reason=item.reason, slug=item.slug,
+                              uuid=item.uuid, prev_pcts=item.prev_pcts,
+                              tier=item.tier)
+            if old is not None:
+                # 回读失败的计数要跨"重发"保留：成功校验一次才清零（Store.verify_ok）
+                rec = replace(rec, verify_fail=old.verify_fail,
+                              verify_fails=old.verify_fails)
+            store.put_model(rec)
             self.log.info(item.line + "   [已下发]", sse=False)
         return written
 
@@ -86,7 +94,7 @@ class WriteQueue:
         if not written or not self.cfg.get("verify_writes", True):
             return out
         out["skipped"] = False
-        now = time.time()
+        now = self.clock()
         due = {}
         for slug in written:
             last = self._verified.get(slug)
@@ -117,9 +125,10 @@ class WriteQueue:
                                         "want": round(float(target), 1), "got": got})
                 self.log.warn(f"  ⚠ 回读不一致 {model_key}: 期望 pctOff {fmt(target, 1)}, "
                               f"平台显示 {fmt(got, 1)}")
-                if self._retry_allowed(model_key, now):
-                    store.verify_failed(model_key, now)
-                else:
+                # 计数**每次不一致都记**（不受 writer 自己的重试上限限制）：pricing 靠它判断
+                # "平台连续不收就别再每拍重发"（2026-12-07 线上空写一整天）。
+                store.verify_failed(model_key, now)
+                if not self._retry_allowed(model_key, now):
                     self.log.err(f"  {model_key}: 连续回读不一致，已停止自动重试（等人工）")
         if out["checked"] and out["ok"] == out["checked"]:
             self.log.info(f"回读校验通过：{out['ok']}/{out['checked']} 个模型的价格已生效")

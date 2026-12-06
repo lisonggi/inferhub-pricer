@@ -117,6 +117,11 @@ class Hub:
                 except (TypeError, ValueError):
                     delay = min(60.0, 2.0 ** attempt * 2)
                 self.log.warn(f"429 rate_limited on {method} {path}, sleep {delay:.1f}s")
+                # 整条管道一起退避：别让并发的其它读/写继续撞满这一分钟
+                try:
+                    self.limiter.penalize(delay)
+                except AttributeError:
+                    pass
                 if attempt >= self.max_retries:
                     last_err = ApiError(429, "rate_limited", "rate limited")
                     break

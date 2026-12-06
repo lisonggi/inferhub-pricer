@@ -193,11 +193,50 @@ class TestSession(unittest.TestCase):
         session.tick()
         self.assertEqual(hub.writes, [])
 
-    def test_pool_is_read_every_tick_and_reaches_both_decision_and_screen(self):
-        """「在售」= 扣自己用的 k：每拍都读，行上和控制台拿到的是同一份数。
+    def test_platform_rejection_stops_repeating_the_write(self):
+        """平台不认这个价：允许**立刻改回一次**，连续两次对不上就停 2 分钟。
 
-        以前它每 2 拍（6 秒）才读一次，而且行上的 `onsaleUnits` 只有"跑一轮"才会更新 ——
-        账号在烧额度，号少了 3 秒内就该反映到主力价上（2026-12-04 用户要求）。
+        2026-12-07 线上：`cbcn/deepseek-v4.1-flash` 平台一直报 92.2%，引擎每拍重发
+        50/55 —— 空写一整天，还把 100 次/分钟的额度顶满，撮合簿旧 16 秒。
+        """
+        rows = [row()]
+        session, hub, _, clock = self._session(rows)
+        hub.set_ask = lambda slug, uuid, pct: hub.writes.append((slug, uuid, pct)) or True
+        out_rows = []
+        session.on_rows = lambda rs: out_rows.extend(rs)
+        session.tick()                       # 写 + 回读 -> 平台没变（第 1 次不一致）
+        self.assertEqual(len(hub.writes), 1)
+        clock.advance(6.0)
+        session.tick()                       # 第一次不一致还允许立刻重试（第 2 次）
+        self.assertEqual(len(hub.writes), 2)
+        out_rows.clear()
+        clock.advance(6.0)
+        session.tick()                       # 连续两次对不上：停 2 分钟
+        self.assertEqual(len(hub.writes), 2, "平台一直不收就不能每拍重发")
+        got = {r["model"]: r for r in out_rows}
+        self.assertEqual(got["cc/m1"]["reason"], "hold_write_rejected")
+        clock.advance(130.0)
+        out_rows.clear()
+        session.tick()                       # 退避结束后可以再试一次
+        self.assertEqual(len(hub.writes), 3)
+
+    def test_a_strategy_change_unlocks_manual_prices_even_in_dry_run(self):
+        """演练里换档位也要立刻对齐；否则切到实盘那一刻才补解锁，手动价莫名失效。"""
+        rows = [row()]
+        hub = wired_hub(rows)
+        state = {"manual": {"cc/m1": {"pct": 70.0, "ts": time.time(),
+                                      "until": time.time() + 900}}}
+        session = PricingSession(hub, cfg(dry_run=True), state, LOG, clock=FakeClock())
+        self.assertIsNotNone(Store(state).manual("cc/m1", time.time()))
+        session.tick()
+        self.assertIsNone(Store(state).manual("cc/m1", time.time()),
+                          "换档位（第一次识别）就应该解锁手动价")
+
+    def test_pool_is_read_every_other_tick_and_reaches_both_sides(self):
+        """「在售」= 扣自己用的 k：6 秒读一次（不是每拍），行上和控制台拿同一份数。
+
+        2026-12-07 线上教训：每拍读（20 次/分钟）把 100 的额度顶满，平台回 429、
+        传输层睡 30~43 秒，数据反而旧了 16~20 秒。宁可 6 秒读一次。
         """
         rows = [row()]
         session, hub, _, clock = self._session(rows, {"dry_run": True})
@@ -205,13 +244,17 @@ class TestSession(unittest.TestCase):
         session.on_pool = lambda p: seen.append(p)
         out = session.tick()
         self.assertTrue(out["ok"])
-        self.assertEqual(len(seen), 1, "第一拍就该把账号池推给界面")
+        self.assertEqual(len(seen), 1, "第一拍必须读一次在售")
         self.assertEqual(seen[0]["upstreams"][0]["routable"], 3)
         clock.advance(3.5)
         hub.pool_data = pool(routable=1)     # 两个号把额度烧完了
         out = session.tick()
         self.assertTrue(out["ok"])
-        self.assertEqual(len(seen), 2, "下一拍就该读到新的在售数")
+        self.assertEqual(len(seen), 1, "第二拍不读（6 秒一次）")
+        clock.advance(3.5)
+        out = session.tick()
+        self.assertTrue(out["ok"])
+        self.assertEqual(len(seen), 2, "第三拍（约 6 秒后）读到新的在售数")
         self.assertEqual(seen[1]["upstreams"][0]["routable"], 1)
 
     def test_catalog_failure_returns_not_ok(self):
@@ -242,10 +285,16 @@ class TestSession(unittest.TestCase):
         self.assertEqual(len(hub.writes), 2, "平台把价改回去了就必须重新写")
 
     def test_stale_own_price_blocks_the_tick(self):
+        """过期以后**会先重读**；读不回来（接口一直失败）才整拍不动 —— 绝不拿旧价定价。"""
         rows = [row()]
-        session, _, _, clock = self._session(rows)
+        session, hub, _, clock = self._session(rows)
         session.tick()
-        clock.advance(120.0)                 # 我的报价两分钟没刷新
+
+        def boom(slug):
+            raise RuntimeError("boom")
+
+        hub.upstream_asks = boom            # 报价接口两分钟都失败
+        clock.advance(120.0)
         out = session.tick()
         self.assertFalse(out["ok"])
         self.assertEqual(out["reason"], "stale_asks")
@@ -308,12 +357,13 @@ class TestSession(unittest.TestCase):
     def test_request_count_per_tick(self):
         """一拍打几次请求 —— 这是"预算"这条不变量在实时模式下的落点。
 
-        账号池（= 在售数）**每拍都读**（3 秒一份，扣自己和界面「在售」都靠它）；
-        我的报价仍然每 2 拍一次。
+        平台 100 次/分钟/账号，我们自留 90。稳态必须**明显低于**这个数，否则 429
+        会让传输层睡 30~40 秒，数据反而旧了（2026-12-07 线上）。
 
-        第 1 拍：撮合簿 1 + 账号池 1 + 行情 1 + 流水 1 + 我的报价 1 = 5
-        第 2 拍：撮合簿 1 + 账号池 1                          = 2
-        第 3 拍：撮合簿 1 + 账号池 1 + 我的报价 1              = 3
+        第 1 拍：撮合簿 1 + 在售 1 + 行情 1 + 流水 1 + 我的报价 1 = 5
+        第 2 拍：撮合簿 1                                        = 1
+        第 3 拍：撮合簿 1 + 在售 1                                = 2
+        （在售每 2 拍一次、我的报价每 3 拍一次、流水 60 秒一次）
         """
         rows = [row()]
         session, hub, _, clock = self._session(rows, {"dry_run": True})
@@ -321,10 +371,10 @@ class TestSession(unittest.TestCase):
         self.assertEqual(hub.calls, 5)
         clock.advance(3.5)
         session.tick()
-        self.assertEqual(hub.calls, 7)
+        self.assertEqual(hub.calls, 6)
         clock.advance(3.5)
         session.tick()
-        self.assertEqual(hub.calls, 10)
+        self.assertEqual(hub.calls, 8)
 
     def test_estimate_is_not_rewritten_without_new_sales(self):
         rows = [row()]

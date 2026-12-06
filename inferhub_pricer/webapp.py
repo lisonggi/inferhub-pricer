@@ -56,7 +56,7 @@ PACKAGE_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = PACKAGE_DIR.parent          # 从源码运行时 = 仓库根目录
 # 配置 / 状态 / 日志放哪：默认当前工作目录，可用环境变量覆盖（Docker / 服务端部署）
 PAUSE_PROBE = 20              # 停售期间多久探一次市场（秒）：1~5 分钟的停售要靠它及时恢复
-ACCOUNTS_TTL = 30.0           # 账号池（/publisher/providers，两页 14KB gzip）多久重读一次
+ACCOUNTS_TTL = 60.0           # 账号池（/publisher/providers，两页 + 额度窗口）多久重读一次
 JOB_AI_BUDGET_SECONDS = 300   # 「立即决策」最多等大模型这么久（全部 51 个模型要分批问）
 
 DATA_DIR = Path(os.environ.get("INFERHUB_DATA_DIR") or Path.cwd())
@@ -347,6 +347,14 @@ class Console:
                           verbose=False, sink=self._push)
         if getattr(self, "_stale_keys", None):
             self.log.info(f"已忽略配置文件里过时的参数（新版不再使用）: {', '.join(self._stale_keys)}")
+        # 一眼看出现在是演练还是实盘：2026-12-07 用户以为在演练，实际是实盘自动跑，
+        # 价格被自动改了一整晚。启动就把这件事写进日志，配置一改也记（见 update_cfg）。
+        if bool(self.cfg.get("dry_run", True)):
+            self.log.info("演练模式：只读行情 / 只算决策，绝不向平台改价")
+        elif bool(self.cfg.get("auto_run")):
+            self.log.warn("⚠ 实盘 + 自动跑：引擎会自动改价（要演练请把「演练模式」打开）")
+        else:
+            self.log.warn("⚠ 实盘模式：手动跑一轮会真的改价（要演练请把「演练模式」打开）")
         self.state = read_json(str(DATA_DIR / (self.cfg.get("state_file") or "state.json")), {}) or {}
         self.last: dict | None = None
         self.job: dict = {"state": "idle", "startedAt": None, "finishedAt": None,
@@ -585,7 +593,21 @@ class Console:
         result.raise_if_invalid()
         before_strategy = self.cfg.get("strategy")
         before_per = dict(self.cfg.get("upstream_strategy") or {})
+        audit_keys = ("dry_run", "auto_run", "realtime_repricing", "strategy",
+                      "upstream_strategy", "max_pct_off", "min_pct_off",
+                      "interval_seconds", "ai_enabled", "max_requests_per_minute")
+        before = {k: self.cfg.get(k) for k in audit_keys}
         self.cfg.update(result.applied)
+        changed = {k: (before.get(k), result.applied[k]) for k in audit_keys
+                   if k in result.applied and before.get(k) != result.applied[k]}
+        for key, (old, new) in changed.items():
+            if key == "dry_run":
+                if new:
+                    self.log.info("配置已更新：切换到「演练模式」—— 不再向平台改价")
+                else:
+                    self.log.warn("⚠ 配置已更新：切换到「实盘」—— 引擎会真的改价")
+            else:
+                self.log.info(f"配置已更新：{key} {old} -> {new}")
         # 换档位 = 一条新指令：版本号 +1，引擎下一轮据此解锁手动价、按新档位重新对齐。
         # 两种都算"换"：值变了（参数页改的），或者这一笔请求就只带了档位这一个键
         # （状态条上点了一下 —— 点同一档也是"重新开始"的意思）。
@@ -1602,7 +1624,8 @@ class Console:
                 self._desk_stop.wait(10.0)
                 continue
             try:
-                pool = self.refresh_pool()          # 每拍都刷新「在售」（= 扣自己用的 k）
+                # 在售数（在售 = 扣自己用的 k）6 秒一次就够；每拍读会把额度顶满（见 session 注释）
+                pool = self.refresh_pool() if n % 2 == 0 else (self.mine.get("pool") or {})
                 if n % MINE_EVERY == 0:
                     self.refresh_mine(cfg, pool=pool)  # 余额 / 我的报价（顺带推进收入速率）
                 cards = self.get_hub().catalog()  # 决策的那本簿

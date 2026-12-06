@@ -28,9 +28,16 @@ from .store import Store
 from .writer import WriteQueue
 
 CATALOG_POLL = 3.0          # 撮合簿节拍（平台 35 秒才变一次，3 秒足够）
-MINE_EVERY = 2              # 每 N 拍刷一次余额 + 我的报价（~7 秒）
+# 读预算（平台 100 次/分钟/账号，我们自留 90）：
+#   catalog 20/min + 在售(pool) 10 + 我的报价(asks) ~13 + 成交流水 ~12 + 账号池 ~6
+#   ≈ 61/min，剩下的留给改价和界面操作。
+# 2026-12-07 线上血的教训：pool 每拍读（+10/min）就把总量顶到 ~99/min，
+# 平台开始回 429，传输层按 Retry-After 睡 30~43 秒 —— 数据旧 16~20 秒、
+# 改价也被拖慢，用户看到的就是"实时性全没了"。宁可 6 秒读一次在售。
+POOL_EVERY = 6.0             # 在售数（/publisher/pool）多久读一次（秒）
+ASK_EVERY = 8.0              # 我的报价 + 余额多久读一次（秒；每条 upstream 一次请求）
 MARKET_EVERY = 10           # /market 只用于展示"最近成交价"，30 秒一次足够
-LEDGER_EVERY = 30.0         # 成交流水：统计量 + "成交"触发源
+LEDGER_EVERY = 60.0         # 成交流水：统计量 + "成交"触发源（一页 100 行，翻页很贵）
 PRUNE_EVERY = 300.0         # 过期记录清理
 RECHECK_EVERY = 600.0       # 账号重探的检查间隔（真正是否重探由 recheck_minutes 决定）
 # 账号池多旧就不能再用来决策：`routable` 是"扣自己"的唯一依据，用一份过期的
@@ -61,7 +68,7 @@ class PricingSession:
         self.clock = clock
         self.lock = lock                  # 与「手动跑一轮」互斥：同一份 state 只有一个写者
         self.pricing = Pricing(hub, cfg, state, self.log, planner=planner)
-        self.writes = WriteQueue(hub, cfg, self.log)
+        self.writes = WriteQueue(hub, cfg, self.log, clock=self.clock)
         self.policy = REALTIME
 
         self._stop = threading.Event()
@@ -148,14 +155,15 @@ class PricingSession:
 
         store = Store(self.state)
         ups = feed.upstreams(self._cards, self._pool, self.cfg)
-        if self._live():
-            # 换档位 = 一条新指令：解锁**变了的那个平台**的手动价。
-            # 实时模式以前没有这一步（只有整轮才有），于是换档位在线上等于手动价不动。
-            from . import strategy as strategy_mod
-            seen0 = store.strategy_seen()
-            strategy_mod.adopt(store, self.cfg, ups, self.log)
-            if store.strategy_seen() != seen0:
-                self._save()                 # 换了档位要立刻落盘，别等下一次改价
+        # 换档位 = 一条新指令：解锁**变了的那个平台**的手动价。
+        # 演练模式下也要对齐：否则你在演练里换的档位被记成"没处理"，等切到实盘
+        # 第一拍才一起补上 —— 那一刻会把你这期间手动锁定的价全解掉，看起来就是
+        # "价格锁定莫名其妙失效"。
+        from . import strategy as strategy_mod
+        seen0 = store.strategy_seen()
+        strategy_mod.adopt(store, self.cfg, ups, self.log)
+        if store.strategy_seen() != seen0:
+            self._save()                     # 换了档位要立刻落盘，别等下一次改价
         by_uuid, by_upid = card_index(self._cards)
         tick = Tick(seen=self._tick.seen, changed_at=self._tick.changed_at,
                     notified=self._tick.notified, seq=self._tick.seq)
@@ -210,15 +218,18 @@ class PricingSession:
         （实测一拍 1.4s，其中 1s 是排队等握手）。只有"我的报价"要等账号池
         回来才知道有哪些 upstream，所以它是第二段。
         """
-        mine_due = self._n % MINE_EVERY == 1 or not self._asks
+        ages = list(self._asks_at.values())
+        mine_due = (not self._asks or not ages
+                    or min(ages) <= self.clock() - ASK_EVERY)
+        pool_due = not self._pool or (self.clock() - self._pool_at >= POOL_EVERY)
         market_due = self._market_at <= 0 or self._n % MARKET_EVERY == 1
         ledger_due = self._n == 1 or self.clock() - self._sales_at >= LEDGER_EVERY
 
-        tasks = {"catalog": self.hub.catalog,
-                 # 账号池（= 在售数）**每拍都读**：它是"扣自己"的唯一依据，
-                 # 也是界面上「在售」那个数。3 秒一份、比"我的报价"更勤 ——
-                 # 额度随时在烧，隔 6 秒就可能差好几个号（2026-12-04 用户要求提高实时性）。
-                 "pool": self.hub.pool}
+        tasks = {"catalog": self.hub.catalog}
+        if pool_due:
+            # 在售数（= 扣自己用的 k）比撮合簿慢一点没关系，但**不能每拍读**：
+            # 那是 20 次/分钟，正好把 100 的额度顶满，换来 30 秒的 429 退避。
+            tasks["pool"] = self.hub.pool
         if market_due:
             tasks["market"] = self.hub.market
         if ledger_due:

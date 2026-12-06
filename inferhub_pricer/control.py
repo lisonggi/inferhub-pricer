@@ -108,6 +108,7 @@ class Reason(str, Enum):
     HOLD_BUDGET = "hold_budget"        # 今天的让价额度用完了
     HOLD_ABSURD = "hold_absurd"        # 算出来的价格不合理，已拒绝
     HOLD_STALE_DATA = "hold_stale_data"  # 这一行的数据已经旧了：宁可不动
+    HOLD_WRITE_REJECTED = "hold_write_rejected"  # 平台没收下上一次的价（回读对不上）：先不重发
 
     @property
     def kind(self) -> str:
@@ -136,6 +137,7 @@ REASON_TEXT = {
     Reason.HOLD_NO_CHANGE: "不需要动",
     Reason.HOLD_AT_THRESHOLD: "已经到最高折扣，不能再让",
     Reason.HOLD_COOLDOWN: "刚改过价，冷却完再下发",
+    Reason.HOLD_WRITE_REJECTED: "平台没接受上一次的价（回读对不上）：先停一会儿不重复下发",
     # 安全层熔断
     Reason.HOLD_HALTED: "系统自己熔断了：连续多轮往同一个方向改价，休息一下",
     # 下面两条**不是熔断**（没有需要"解除"的东西，下一轮/明天自己重判）：
@@ -172,6 +174,7 @@ REASON_KIND = {
     Reason.HOLD_NO_CHANGE: "info",
     Reason.HOLD_COOLDOWN: "info",
     Reason.HOLD_STALE_DATA: "info",
+    Reason.HOLD_WRITE_REJECTED: "info",
 }
 
 # 「动作」列那一格短词：一个状态一个词。前端只显示这个，不再自己按原因码映射
@@ -189,6 +192,7 @@ SHORT_LABEL = {
     Reason.HOLD_MANUAL: "手动锁",             # 你定的价，锁定期内不覆盖
     Reason.HOLD_LEADING: "不领跌",            # 市场就在我这个价上，再让就是领跌
     Reason.HOLD_COOLDOWN: "冷却",
+    Reason.HOLD_WRITE_REJECTED: "没生效",
 }
 
 # 「这一行现在处于什么状态」—— 和"这一轮做了什么"分开。
@@ -209,6 +213,7 @@ STATE_LABEL = {
     Reason.HOLD_BUDGET: "今日不再让",
     Reason.HOLD_ABSURD: "价格异常",
     Reason.HOLD_STALE_DATA: "数据过期",
+    Reason.HOLD_WRITE_REJECTED: "改价未生效",
     Reason.MATCH: "改价",
     Reason.UNDERCUT: "改价",
     Reason.RAISE_MARKET: "改价",

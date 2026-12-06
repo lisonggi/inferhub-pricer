@@ -45,6 +45,9 @@ DECISION_FRESH_SECONDS = 60
 # 必须重新主张（2026-12-01 线上：整批被重置成 50%，价格一直回不去）。
 OWN_WRITE_GRACE_SECONDS = 15.0
 RESUME_BACKOFF_SECONDS = 60      # 停售恢复请求失败后，多久再试（实时模式一拍 3 秒，必须退避）
+# 回读对不上（平台没收下这个价 / 一直报别的价）之后，这么久别再重复下发同一个价。
+# 没有它：每 15~60 秒重发一次，平台一直不收 —— 白烧改价额度，还让 100/分钟被顶满。
+WRITE_REJECT_BACKOFF = 120.0
 
 
 def join(*parts) -> str:
@@ -560,6 +563,18 @@ class Pricing:
             return self._hold(d, Reason.HOLD_NO_CHANGE,
                               control.text_for(Reason.HOLD_NO_CHANGE),
                               "平台上已经就是这个价了", keep_target=True), ""
+        # 平台连续两次没收下这个价（回读对不上，可能这模型只读 / 被平台侧归一化）：
+        # 第一次允许立刻改回来（平台把价重置了），第二次开始停 2 分钟 ——
+        # 以前每 15~60 秒重发，平台一直报别的价，空写一整天、把额度顶满
+        # （2026-12-07 线上：cbcn/deepseek-v4.1-flash 一直 92.2%，我们每拍发 50/55）。
+        if (prev is not None and prev.verify_fails >= 2 and not matches_platform
+                and now - float(prev.verify_fail or 0.0) < WRITE_REJECT_BACKOFF):
+            left = int(WRITE_REJECT_BACKOFF - (now - float(prev.verify_fail or 0.0)))
+            return self._hold(
+                d, Reason.HOLD_WRITE_REJECTED,
+                control.text_for(Reason.HOLD_WRITE_REJECTED),
+                f"平台没接受上一次的目标（回读对不上），{left} 秒后再试",
+                keep_target=True), ""
         if same_target and known and not matches_platform and not just_wrote:
             self.log.warn(f"  {model_key}: 平台上的价是 {fmt(d.my_pct_off, 1)}%，"
                           f"不是我们上次写的 {fmt(target, 1)}%（被改回去了）：重新下发")

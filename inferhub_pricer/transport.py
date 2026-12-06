@@ -259,9 +259,20 @@ class RateLimiter:
         self.per_minute = max(1, int(per_minute))
         self.stamps: list = []
         self._lock = threading.Lock()
+        self._block_until = 0.0
 
     def _prune(self, now: float) -> None:
         self.stamps = [t for t in self.stamps if now - t < 60.0]
+
+    def penalize(self, seconds: float) -> None:
+        """平台回了 429：整条管道一起退避，别再让别的线程继续撞门。
+
+        以前只有撞上的那个线程 `sleep(Retry-After)`，其余并发读照旧往外发 ——
+        结果是每一分钟都有一批请求在睡 30~40 秒，撮合簿/在售数永远旧十几秒。
+        """
+        until = time.monotonic() + max(0.5, float(seconds))
+        with self._lock:
+            self._block_until = max(self._block_until, until)
 
     def remaining(self) -> int:
         """当前这一分钟窗口里还能打几次（只用于展示，不用来砍改价数量）。"""
@@ -275,9 +286,13 @@ class RateLimiter:
         while True:
             with self._lock:
                 now = time.monotonic()
-                self._prune(now)
-                if len(self.stamps) + n <= self.per_minute:
-                    self.stamps.extend([now] * n)
-                    return
-                sleep = max(0.05, 60.0 - (now - self.stamps[0]) + random.uniform(0.05, 0.4))
+                blocked = self._block_until - now
+                if blocked > 0:
+                    sleep = min(blocked, 5.0)
+                else:
+                    self._prune(now)
+                    if len(self.stamps) + n <= self.per_minute:
+                        self.stamps.extend([now] * n)
+                        return
+                    sleep = max(0.05, 60.0 - (now - self.stamps[0]) + random.uniform(0.05, 0.4))
             time.sleep(sleep)

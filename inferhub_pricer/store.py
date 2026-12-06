@@ -75,6 +75,10 @@ class ModelRecord:
     slug: str = ""
     uuid: str = ""
     verify_fail: Optional[float] = None      # 回读不一致的时间（有值 = 上次没生效）
+    # 连续回读不一致的次数（成功一次就清零）。第一次不一致允许**立刻重试一次**
+    # （2026-12-01：平台整批把价重置回 50%，要马上改回来）；连续两次都对不上，
+    # 说明平台根本不收这个价 —— 再每拍重发就是空烧额度（2026-12-07 线上）。
+    verify_fails: int = 0
     # 最近写入过的价（新的在前，最多 4 个）。额度抽干 / 冷却时平台不发布新价，
     # 簿里还留着我**上一轮**的价 —— 只记住最后一个价是认不出那一档的。
     prev_pcts: Tuple[float, ...] = ()
@@ -96,6 +100,8 @@ class ModelRecord:
                "reason": self.reason, "slug": self.slug, "uuid": self.uuid}
         if self.verify_fail is not None:
             out["verify_fail"] = self.verify_fail
+        if self.verify_fails:
+            out["verify_fails"] = int(self.verify_fails)
         if self.prev_pcts:
             out["prev_pcts"] = list(self.prev_pcts)
         if self.tier is not None:
@@ -117,6 +123,7 @@ class ModelRecord:
                    since=float(_f(d.get("ts")) or 0.0), reason=str(d.get("reason") or ""),
                    slug=str(d.get("slug") or ""), uuid=str(d.get("uuid") or ""),
                    verify_fail=_f(d.get("verify_fail")),
+                   verify_fails=int(_f(d.get("verify_fails")) or 0),
                    prev_pcts=tuple(recent[:4]),
                    tier=None if tier is None else int(tier))
 
@@ -306,14 +313,15 @@ class Store:
 
     def verify_ok(self, model: str) -> None:
         rec = self.model(model)
-        if rec is not None and rec.verify_fail is not None:
-            self.put_model(replace(rec, verify_fail=None))
+        if rec is not None and (rec.verify_fail is not None or rec.verify_fails):
+            self.put_model(replace(rec, verify_fail=None, verify_fails=0))
 
     def verify_failed(self, model: str, now: float) -> None:
-        """平台没收下这次改价：清掉冷却时间戳（下一轮立刻重试），留下标记。"""
+        """平台没收下这次改价：清掉冷却时间戳（下一轮立刻重试），留下标记 + 计数。"""
         rec = self.model(model)
         if rec is not None:
-            self.put_model(replace(rec, since=0.0, verify_fail=float(now)))
+            self.put_model(replace(rec, since=0.0, verify_fail=float(now),
+                                   verify_fails=int(rec.verify_fails) + 1))
 
     # -- 平台重新探测账号的节奏 -------------------------------------------
     def recheck(self, slug: str) -> Optional[RecheckRecord]:
