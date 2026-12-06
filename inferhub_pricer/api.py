@@ -75,6 +75,7 @@ class Hub:
         self.transport = transport
         self.insecure_tls = insecure_tls
         self.calls = 0
+        self.rate_limited = 0                  # 累计 429 次数（排查"实时性变慢"先看它）
         self._lock = threading.Lock()          # 并行请求时保护 calls 计数
 
     # -- 底层 ---------------------------------------------------------------
@@ -111,6 +112,8 @@ class Hub:
                 return payload
 
             if status == 429:                       # 限速：按 Retry-After 退避
+                with self._lock:
+                    self.rate_limited += 1
                 retry_after = headers.get("Retry-After") or headers.get("retry-after")
                 try:
                     delay = float(retry_after)

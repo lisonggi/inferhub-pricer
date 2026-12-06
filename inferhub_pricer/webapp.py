@@ -500,7 +500,9 @@ class Console:
                     if self.session is None:
                         self.session = self._make_session()
                         self.session.start()
-                        self.log.info("实时定价已启动：撮合簿一变就给每个模型重算，改价立刻下发")
+                        self.log.info("实时定价已启动：撮合簿一变就给每个模型重算"
+                                      + ("（演练模式：只算不下发）"
+                                         if self.cfg.get("dry_run", True) else "，改价立刻下发"))
                 elif self.session is not None:
                     self.session.stop()
                     self.session = None
@@ -1996,6 +1998,9 @@ class Console:
             "intervalSeconds": interval,
             "realtime": realtime,
             "realtimeStats": session_stats,
+            # 平台调用量 / 429 次数：排查"数据变慢"先看这两个数（429 会睡 30~40 秒）
+            "apiCalls": getattr(self.get_hub(), "calls", 0) if self.cfg.get("api_key") else 0,
+            "rateLimited": getattr(self.get_hub(), "rate_limited", 0) if self.cfg.get("api_key") else 0,
             "nextRunIn": next_in,
             "nextRunAt": next_at,
             "lastRunAt": last.get("ts"),
