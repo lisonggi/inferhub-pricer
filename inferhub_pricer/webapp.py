@@ -56,7 +56,7 @@ PACKAGE_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = PACKAGE_DIR.parent          # 从源码运行时 = 仓库根目录
 # 配置 / 状态 / 日志放哪：默认当前工作目录，可用环境变量覆盖（Docker / 服务端部署）
 PAUSE_PROBE = 20              # 停售期间多久探一次市场（秒）：1~5 分钟的停售要靠它及时恢复
-ACCOUNTS_TTL = 60.0           # 账号池（/publisher/providers，两页 + 额度窗口）多久重读一次
+ACCOUNTS_TTL = 120.0          # 账号池（/publisher/providers，两页 + 额度窗口）多久重读一次
 JOB_AI_BUDGET_SECONDS = 300   # 「立即决策」最多等大模型这么久（全部 51 个模型要分批问）
 
 DATA_DIR = Path(os.environ.get("INFERHUB_DATA_DIR") or Path.cwd())
@@ -1998,8 +1998,12 @@ class Console:
             "intervalSeconds": interval,
             "realtime": realtime,
             "realtimeStats": session_stats,
-            # 平台调用量 / 429 次数：排查"数据变慢"先看这两个数（429 会睡 30~40 秒）
+            # 平台调用量 / 每分钟节奏 / 429 次数：排查"数据变慢"先看这三个数
             "apiCalls": getattr(self.get_hub(), "calls", 0) if self.cfg.get("api_key") else 0,
+            "apiPerMin": (getattr(getattr(self.get_hub(), "limiter", None), "used", lambda: 0)()
+                          if self.cfg.get("api_key") else 0),
+            "apiCap": (getattr(getattr(self.get_hub(), "limiter", None), "per_minute", 0)
+                       if self.cfg.get("api_key") else 0),
             "rateLimited": getattr(self.get_hub(), "rate_limited", 0) if self.cfg.get("api_key") else 0,
             "nextRunIn": next_in,
             "nextRunAt": next_at,

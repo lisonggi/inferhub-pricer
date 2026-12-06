@@ -262,6 +262,29 @@ class TestRateLimiter(unittest.TestCase):
         lim.stamps = [t - 61.0 for t in lim.stamps]        # 假装过了一分钟
         self.assertEqual(lim.remaining(), 2)
 
+    def test_a_429_lowers_the_cap_and_blocks_the_whole_pipe(self):
+        """429 说明我们估的额度偏大：整条管道一起退避，上限 -10（最低 40）。
+
+        2026-12-07 线上：只让撞上的线程 sleep，其它并发读继续撞门，整晚每分钟都
+        有一批请求在睡 30~40 秒，撮合簿永远旧十几秒。
+        """
+        lim = transport.RateLimiter(per_minute=90)
+        lim.penalize(20.0)
+        self.assertEqual(lim.per_minute, 80)
+        self.assertGreater(lim.blocked_for(), 0.0)
+        self.assertLessEqual(lim.blocked_for(), 20.0)
+        for _ in range(6):
+            lim.penalize(1.0)
+        self.assertEqual(lim.per_minute, 40, "最低只降到 40，不能把自己锁死")
+
+    def test_cap_recovers_after_a_quiet_minute(self):
+        lim = transport.RateLimiter(per_minute=60)
+        lim.penalize(1.0)
+        self.assertEqual(lim.per_minute, 50)
+        lim._recover_at = 0.0                              # 假装过了很久没再 429
+        lim._block_until = 0.0
+        self.assertEqual(lim.remaining(), 60, "没再 429 就慢慢恢复到你设的上限")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

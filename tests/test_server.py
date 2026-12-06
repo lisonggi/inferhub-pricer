@@ -1137,7 +1137,7 @@ class TestMine(ServerTestBase):
         self.assertEqual(row["usedPct"], 12.5)
 
     def test_accounts_are_cached_between_ticks(self):
-        """30 秒内不重复读账号行（两页 14KB）：界面要准，但别把额度烧光。"""
+        """两分钟内不重复读账号行（两页 14KB + 额度窗口）：界面要准，但别把额度烧光。"""
         c = self.console
         c._acct = {"ts": 0.0, "agg": srv.pool_mod.empty(0.0), "error": ""}
         hub = FakeHub(market={}, cards=[], pool={"upstreams": []}, accounts=[])
@@ -1146,7 +1146,7 @@ class TestMine(ServerTestBase):
             calls = hub.calls
             c.refresh_accounts()                   # 立刻再来一次 -> 走缓存
         self.assertEqual(hub.calls, calls)
-        self.assertLess(srv.ACCOUNTS_TTL, 120.0)
+        self.assertLess(srv.ACCOUNTS_TTL, 300.0)
 
     def test_deleting_invalid_accounts_refreshes_the_pool(self):
         """「清除失效」之后界面上的失效数要立刻变 0（不等 30 秒缓存过期）。"""

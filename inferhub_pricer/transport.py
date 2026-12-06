@@ -257,28 +257,54 @@ class RateLimiter:
 
     def __init__(self, per_minute: int = 90):
         self.per_minute = max(1, int(per_minute))
+        self.configured = self.per_minute        # 你设的上限（429 之后临时降，恢复时回到它）
         self.stamps: list = []
         self._lock = threading.Lock()
         self._block_until = 0.0
+        self._recover_at = 0.0
 
     def _prune(self, now: float) -> None:
         self.stamps = [t for t in self.stamps if now - t < 60.0]
 
     def penalize(self, seconds: float) -> None:
-        """平台回了 429：整条管道一起退避，别再让别的线程继续撞门。
+        """平台回了 429：整条管道一起退避，并且**把上限临时降下来**。
 
         以前只有撞上的那个线程 `sleep(Retry-After)`，其余并发读照旧往外发 ——
         结果是每一分钟都有一批请求在睡 30~40 秒，撮合簿/在售数永远旧十几秒。
+        429 说明"我们估的可用额度仍然偏大"（平台的窗口/突发计数和我们的不一样），
+        所以不只是睡，还把上限 -10（最低 40），之后每分钟恢复 1。
         """
-        until = time.monotonic() + max(0.5, float(seconds))
+        now = time.monotonic()
         with self._lock:
-            self._block_until = max(self._block_until, until)
+            self._block_until = max(self._block_until, now + max(0.5, float(seconds)))
+            self.per_minute = max(40, self.per_minute - 10)
+            self._recover_at = now + 60.0
+
+    def _recover(self, now: float) -> None:
+        if self.per_minute >= self.configured or now < self._recover_at:
+            return
+        steps = int((now - self._recover_at) // 60.0) + 1
+        self.per_minute = min(self.configured, self.per_minute + steps)
+        self._recover_at = now + 60.0
+
+    def blocked_for(self) -> float:
+        """还在 429 退避里就返回剩余秒数（调用方据此**跳过这一拍**，别把整拍卡住）。"""
+        with self._lock:
+            return max(0.0, self._block_until - time.monotonic())
 
     def remaining(self) -> int:
-        """当前这一分钟窗口里还能打几次（只用于展示，不用来砍改价数量）。"""
+        """当前这一分钟窗口里还能打几次（只用于展示 / 跳过非关键读，不用来砍改价数量）。"""
+        with self._lock:
+            now = time.monotonic()
+            self._prune(now)
+            self._recover(now)
+            return max(0, self.per_minute - len(self.stamps))
+
+    def used(self) -> int:
+        """这一分钟已经打了几次（排查"实时性变慢"用）。"""
         with self._lock:
             self._prune(time.monotonic())
-            return max(0, self.per_minute - len(self.stamps))
+            return len(self.stamps)
 
     def wait(self, n: int = 1) -> None:
         """等到能一次拿到 n 个名额再放行（n 个并发请求一起等，不互相排队）。"""
@@ -288,9 +314,10 @@ class RateLimiter:
                 now = time.monotonic()
                 blocked = self._block_until - now
                 if blocked > 0:
-                    sleep = min(blocked, 5.0)
+                    sleep = min(blocked, 2.0)
                 else:
                     self._prune(now)
+                    self._recover(now)
                     if len(self.stamps) + n <= self.per_minute:
                         self.stamps.extend([now] * n)
                         return

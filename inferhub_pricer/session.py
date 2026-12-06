@@ -35,9 +35,9 @@ CATALOG_POLL = 3.0          # 撮合簿节拍（平台 35 秒才变一次，3 �
 # 平台开始回 429，传输层按 Retry-After 睡 30~43 秒 —— 数据旧 16~20 秒、
 # 改价也被拖慢，用户看到的就是"实时性全没了"。宁可 6 秒读一次在售。
 POOL_EVERY = 6.0             # 在售数（/publisher/pool）多久读一次（秒）
-ASK_EVERY = 8.0              # 我的报价 + 余额多久读一次（秒；每条 upstream 一次请求）
+ASK_EVERY = 10.0             # 我的报价 + 余额多久读一次（秒；每条 upstream 一次请求）
 MARKET_EVERY = 10           # /market 只用于展示"最近成交价"，30 秒一次足够
-LEDGER_EVERY = 60.0         # 成交流水：统计量 + "成交"触发源（一页 100 行，翻页很贵）
+LEDGER_EVERY = 90.0         # 成交流水：统计量 + "成交"触发源（一页 100 行，翻页很贵）
 PRUNE_EVERY = 300.0         # 过期记录清理
 RECHECK_EVERY = 600.0       # 账号重探的检查间隔（真正是否重探由 recheck_minutes 决定）
 # 账号池多旧就不能再用来决策：`routable` 是"扣自己"的唯一依据，用一份过期的
@@ -133,6 +133,12 @@ class PricingSession:
     # -- 一拍 --------------------------------------------------------------
     def tick(self) -> dict:
         self._n += 1
+        limiter = getattr(self.hub, "limiter", None)
+        if limiter is not None and limiter.blocked_for() > 0.5:
+            # 平台刚回 429、整条管道在退避：**这一拍直接跳过**，不要卡在 gather 里
+            # 等 20~40 秒（那样整页数据都停在旧值，看起来就是"实时性没了"）。
+            # 3 秒后再来；行情最多旧 60 秒，决策门槛会兜住。
+            return {"ok": False, "reason": "rate_backoff"}
         self._read_phase(max(1, int(getattr(self.hub, "read_workers", 1) or 1)))
         if not self._cards:
             return {"ok": False, "reason": "no_catalog"}
@@ -218,12 +224,18 @@ class PricingSession:
         （实测一拍 1.4s，其中 1s 是排队等握手）。只有"我的报价"要等账号池
         回来才知道有哪些 upstream，所以它是第二段。
         """
+        # 并发读别超过 2 条：4 条同时打出去时，平台会按"突发"一起回 429
+        # （2026-12-07 线上 catalog 和 pool 同一秒双双 429，各睡 20~30 秒）。
+        workers = max(1, min(2, int(workers or 1)))
+        limiter = getattr(self.hub, "limiter", None)
+        tight = limiter is not None and limiter.remaining() < 12
         ages = list(self._asks_at.values())
         mine_due = (not self._asks or not ages
-                    or min(ages) <= self.clock() - ASK_EVERY)
-        pool_due = not self._pool or (self.clock() - self._pool_at >= POOL_EVERY)
-        market_due = self._market_at <= 0 or self._n % MARKET_EVERY == 1
-        ledger_due = self._n == 1 or self.clock() - self._sales_at >= LEDGER_EVERY
+                    or (not tight and min(ages) <= self.clock() - ASK_EVERY))
+        pool_due = (not self._pool
+                    or (not tight and self.clock() - self._pool_at >= POOL_EVERY))
+        market_due = not tight and (self._market_at <= 0 or self._n % MARKET_EVERY == 1)
+        ledger_due = not tight and (self._n == 1 or self.clock() - self._sales_at >= LEDGER_EVERY)
 
         tasks = {"catalog": self.hub.catalog}
         if pool_due:
