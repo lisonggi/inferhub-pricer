@@ -76,6 +76,7 @@ class Hub:
         self.insecure_tls = insecure_tls
         self.calls = 0
         self.rate_limited = 0                  # 累计 429 次数（排查"实时性变慢"先看它）
+        self._last_shared_warn = 0.0           # 上次提醒"同一个 key 还有别的实例"的时刻
         self._lock = threading.Lock()          # 并行请求时保护 calls 计数
 
     # -- 底层 ---------------------------------------------------------------
@@ -125,6 +126,17 @@ class Hub:
                     self.limiter.penalize(delay)
                 except AttributeError:
                     pass
+                # 桶是**按账号**共享的：本机发得很少还 429，多半是同一把 key 还有别的实例
+                # （2026-12-07 线上：旧机的容器迁移后没停，两个实例各发 ~30/分钟就互相 429）。
+                try:
+                    used = self.limiter.used()
+                except AttributeError:
+                    used = -1
+                if 0 <= used < 50 and time.time() - self._last_shared_warn > 300:
+                    self._last_shared_warn = time.time()
+                    self.log.warn(
+                        f"429 但本机这一分钟只发了 {used} 次：同一账号的 100/分钟多半被"
+                        f"别的实例 / MCP 用掉了（查一下旧机或其它工具是不是还在跑）")
                 if attempt >= self.max_retries:
                     last_err = ApiError(429, "rate_limited", "rate limited")
                     break

@@ -688,6 +688,12 @@ ssh srv "sh /opt/inferhub-pricer/_deploy.sh"
 `docker compose build && up -d` → 等 10 秒打一次 `/api/status`。
 最后那行 `{"ok": true, "version": ...}` 就是验收依据。
 
+⚠ **迁移 / 换机后，必须把旧机上的容器停掉**（`ssh root@旧IP docker stop inferhub-pricer`）：
+平台的管理 API 是 **100 次/分钟/账号共享桶**，两个实例各跑一份就互相 429（各自被退避
+20~40 秒，数据全变旧）；而且旧机拿着另一份 `state.json`，实盘模式下**会继续改价**、
+覆盖你在新机上设的手动锁 —— 2026-12-07 线上就是这样"以为在演练，其实旧机在自动调价"。
+`RateLimiter` 在"本机发得很少却 429"时会打印上面这条提醒，看到就该查旧实例 / MCP。
+
 ### 10.3 回滚
 
 ```powershell
