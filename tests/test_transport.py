@@ -270,17 +270,17 @@ class TestRateLimiter(unittest.TestCase):
         """
         lim = transport.RateLimiter(per_minute=90)
         lim.penalize(20.0)
-        self.assertEqual(lim.per_minute, 80)
+        self.assertEqual(lim.per_minute, 85)
         self.assertGreater(lim.blocked_for(), 0.0)
-        self.assertLessEqual(lim.blocked_for(), 20.0)
-        for _ in range(6):
+        self.assertLessEqual(lim.blocked_for(), 5.0)
+        for _ in range(12):
             lim.penalize(1.0)
-        self.assertEqual(lim.per_minute, 40, "最低只降到 40，不能把自己锁死")
+        self.assertEqual(lim.per_minute, 30, "最低只降到 30，不能把自己锁死")
 
     def test_cap_recovers_after_a_quiet_minute(self):
         lim = transport.RateLimiter(per_minute=60)
         lim.penalize(1.0)
-        self.assertEqual(lim.per_minute, 50)
+        self.assertEqual(lim.per_minute, 55)
         lim._recover_at = 0.0                              # 假装过了很久没再 429
         lim._block_until = 0.0
         self.assertEqual(lim.remaining(), 60, "没再 429 就慢慢恢复到你设的上限")

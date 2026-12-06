@@ -272,12 +272,15 @@ class RateLimiter:
         以前只有撞上的那个线程 `sleep(Retry-After)`，其余并发读照旧往外发 ——
         结果是每一分钟都有一批请求在睡 30~40 秒，撮合簿/在售数永远旧十几秒。
         429 说明"我们估的可用额度仍然偏大"（平台的窗口/突发计数和我们的不一样），
-        所以不只是睡，还把上限 -10（最低 40），之后每分钟恢复 1。
+        所以不只是睡，还把上限 -5（最低 30），之后每分钟恢复 1。
+        退避本身最多 5 秒：平台的桶是**按账号**共享的（同一把 key 的别的工具也在用），
+        睡满 Retry-After（20~40 秒）会把我们自己的撮合簿饿到旧 40 秒 —— 比再撞一次更糟。
         """
         now = time.monotonic()
         with self._lock:
-            self._block_until = max(self._block_until, now + max(0.5, float(seconds)))
-            self.per_minute = max(40, self.per_minute - 10)
+            self._block_until = max(self._block_until,
+                                    now + max(0.5, min(5.0, float(seconds))))
+            self.per_minute = max(30, self.per_minute - 5)
             self._recover_at = now + 60.0
 
     def _recover(self, now: float) -> None:

@@ -1146,7 +1146,7 @@ class TestMine(ServerTestBase):
             calls = hub.calls
             c.refresh_accounts()                   # 立刻再来一次 -> 走缓存
         self.assertEqual(hub.calls, calls)
-        self.assertLess(srv.ACCOUNTS_TTL, 300.0)
+        self.assertLess(srv.ACCOUNTS_TTL, 600.0)
 
     def test_deleting_invalid_accounts_refreshes_the_pool(self):
         """「清除失效」之后界面上的失效数要立刻变 0（不等 30 秒缓存过期）。"""

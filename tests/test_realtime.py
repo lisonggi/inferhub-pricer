@@ -233,10 +233,10 @@ class TestSession(unittest.TestCase):
                           "换档位（第一次识别）就应该解锁手动价")
 
     def test_pool_is_read_every_other_tick_and_reaches_both_sides(self):
-        """「在售」= 扣自己用的 k：6 秒读一次（不是每拍），行上和控制台拿同一份数。
+        """「在售」= 扣自己用的 k：10 秒读一次（不是每拍），行上和控制台拿同一份数。
 
-        2026-12-07 线上教训：每拍读（20 次/分钟）把 100 的额度顶满，平台回 429、
-        传输层睡 30~43 秒，数据反而旧了 16~20 秒。宁可 6 秒读一次。
+        2026-12-07 线上教训：每拍读（20 次/分钟）把额度顶满，平台回 429、
+        传输层退避几十秒，数据反而旧了 16~20 秒。宁可 10 秒读一次。
         """
         rows = [row()]
         session, hub, _, clock = self._session(rows, {"dry_run": True})
@@ -246,15 +246,15 @@ class TestSession(unittest.TestCase):
         self.assertTrue(out["ok"])
         self.assertEqual(len(seen), 1, "第一拍必须读一次在售")
         self.assertEqual(seen[0]["upstreams"][0]["routable"], 3)
-        clock.advance(3.5)
+        clock.advance(4.0)
         hub.pool_data = pool(routable=1)     # 两个号把额度烧完了
         out = session.tick()
         self.assertTrue(out["ok"])
-        self.assertEqual(len(seen), 1, "第二拍不读（6 秒一次）")
-        clock.advance(3.5)
+        self.assertEqual(len(seen), 1, "第二拍不读（10 秒一次）")
+        clock.advance(6.0)
         out = session.tick()
         self.assertTrue(out["ok"])
-        self.assertEqual(len(seen), 2, "第三拍（约 6 秒后）读到新的在售数")
+        self.assertEqual(len(seen), 2, "第三拍（约 10 秒后）读到新的在售数")
         self.assertEqual(seen[1]["upstreams"][0]["routable"], 1)
 
     def test_catalog_failure_returns_not_ok(self):
@@ -357,22 +357,22 @@ class TestSession(unittest.TestCase):
     def test_request_count_per_tick(self):
         """一拍打几次请求 —— 这是"预算"这条不变量在实时模式下的落点。
 
-        平台 100 次/分钟/账号，我们自留 90。稳态必须**明显低于**这个数，否则 429
-        会让传输层睡 30~40 秒，数据反而旧了（2026-12-07 线上）。
+        平台 100 次/分钟/账号，而且**和 MCP / 同一把 key 的别的工具共用一个桶**。
+        我们稳态 ~40/分钟，明显低于 90 的自留上限，否则 429 会让传输层睡几十秒。
 
         第 1 拍：撮合簿 1 + 在售 1 + 行情 1 + 流水 1 + 我的报价 1 = 5
-        第 2 拍：撮合簿 1                                        = 1
-        第 3 拍：撮合簿 1 + 在售 1                                = 2
-        （在售每 2 拍一次、我的报价每 3 拍一次、流水 60 秒一次）
+        第 2 拍（+5s）：撮合簿 1                                   = 1
+        第 3 拍（+10s）：撮合簿 1 + 在售 1                          = 2
+        （在售 10 秒一次、我的报价 15 秒一次、流水 120 秒一次）
         """
         rows = [row()]
         session, hub, _, clock = self._session(rows, {"dry_run": True})
         session.tick()
         self.assertEqual(hub.calls, 5)
-        clock.advance(3.5)
+        clock.advance(5.0)
         session.tick()
         self.assertEqual(hub.calls, 6)
-        clock.advance(3.5)
+        clock.advance(5.0)
         session.tick()
         self.assertEqual(hub.calls, 8)
 

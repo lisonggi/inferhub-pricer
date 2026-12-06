@@ -27,17 +27,17 @@ from .pricing import (DECISION_FRESH_SECONDS, Context, Policy, Pricing, Tick,
 from .store import Store
 from .writer import WriteQueue
 
-CATALOG_POLL = 3.0          # 撮合簿节拍（平台 35 秒才变一次，3 秒足够）
+CATALOG_POLL = 4.0          # 撮合簿节拍（平台 35~60 秒才变一次；4 秒足够，还能给额度留余量）
 # 读预算（平台 100 次/分钟/账号，我们自留 90）：
 #   catalog 20/min + 在售(pool) 10 + 我的报价(asks) ~13 + 成交流水 ~12 + 账号池 ~6
 #   ≈ 61/min，剩下的留给改价和界面操作。
 # 2026-12-07 线上血的教训：pool 每拍读（+10/min）就把总量顶到 ~99/min，
 # 平台开始回 429，传输层按 Retry-After 睡 30~43 秒 —— 数据旧 16~20 秒、
 # 改价也被拖慢，用户看到的就是"实时性全没了"。宁可 6 秒读一次在售。
-POOL_EVERY = 6.0             # 在售数（/publisher/pool）多久读一次（秒）
-ASK_EVERY = 10.0             # 我的报价 + 余额多久读一次（秒；每条 upstream 一次请求）
+POOL_EVERY = 10.0            # 在售数（/publisher/pool）多久读一次（秒）
+ASK_EVERY = 15.0             # 我的报价 + 余额多久读一次（秒；每条 upstream 一次请求）
 MARKET_EVERY = 10           # /market 只用于展示"最近成交价"，30 秒一次足够
-LEDGER_EVERY = 90.0         # 成交流水：统计量 + "成交"触发源（一页 100 行，翻页很贵）
+LEDGER_EVERY = 120.0        # 成交流水：统计量 + "成交"触发源（一页 100 行，翻页很贵）
 PRUNE_EVERY = 300.0         # 过期记录清理
 RECHECK_EVERY = 600.0       # 账号重探的检查间隔（真正是否重探由 recheck_minutes 决定）
 # 账号池多旧就不能再用来决策：`routable` 是"扣自己"的唯一依据，用一份过期的
@@ -228,7 +228,7 @@ class PricingSession:
         # （2026-12-07 线上 catalog 和 pool 同一秒双双 429，各睡 20~30 秒）。
         workers = max(1, min(2, int(workers or 1)))
         limiter = getattr(self.hub, "limiter", None)
-        tight = limiter is not None and limiter.remaining() < 12
+        tight = limiter is not None and limiter.remaining() < 8
         ages = list(self._asks_at.values())
         mine_due = (not self._asks or not ages
                     or (not tight and min(ages) <= self.clock() - ASK_EVERY))
