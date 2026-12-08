@@ -283,6 +283,30 @@ class TestSession(unittest.TestCase):
         self.assertTrue(r["modelEnabled"])
         self.assertIsNone(pause_mod.PauseStore(state).get("cc/m1"))
 
+    def test_a_model_the_platform_disabled_is_never_re_enabled_by_us(self):
+        """平台说停售、但**没有我们的停售记录**（用户在平台站点关的 / 旧实例关的）。
+
+        2026-12-08 实测：`resume()` 以前会替用户建一条 3 分钟的停售记录，到点就
+        `PATCH enabled=true` —— 用户亲手关掉的模型每 3 分钟被引擎重新上架，
+        所以"全部停售"永远不生效。现在只报告事实，绝不自动上架。
+        """
+        rows = [row(enabled=False, enabledProviderCount=0)]
+        session, hub, state, clock = self._session(rows)
+        out_rows = []
+        session.on_rows = lambda rs: out_rows.extend(rs)
+        session.tick()
+        r = out_rows[0]
+        self.assertEqual(r["reason"], "hold_paused")
+        self.assertFalse(r["modelEnabled"])
+        self.assertIn("不是我关的", r["reasonText"])
+        self.assertIsNone(pause_mod.PauseStore(state).get("cc/m1"),
+                          "不许替用户建一条停售记录")
+        # 再走一小时（超过默认停售时长）也不许打开
+        clock.advance(3600.0)
+        session.tick()
+        self.assertEqual(hub.toggles, [], "引擎不许把平台关掉的模型重新上架")
+        self.assertTrue(all(x.get("modelEnabled") is False for x in out_rows))
+
     def test_pool_is_read_every_other_tick_and_reaches_both_sides(self):
         """「在售」= 扣自己用的 k：10 秒读一次（不是每拍），行上和控制台拿同一份数。
 

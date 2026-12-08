@@ -380,19 +380,22 @@ class TestPauseResume(unittest.TestCase):
         ih.Engine(hub, cfg(), state, LOG).run(live=True)
         self.assertEqual(hub.enable_attempts, 1)
 
-    def test_manual_stop_without_a_record_still_opens_the_switch(self):
-        """别处手动关掉的模型：没有停售记录也要补一条，而且到点后真的打开平台开关。"""
+    def test_a_model_the_user_stopped_elsewhere_is_left_stopped(self):
+        """别处手动关掉的模型（没有我的停售记录）：只报告，绝不替用户重新上架。
+
+        2026-12-08 线上：这里以前会补一条默认 3 分钟的记录、到点 `PATCH enabled=true`
+        —— 用户在平台站点关掉的模型每 3 分钟被引擎打开，"全部停售"永远不生效
+        （实测 00:27–04:41 UTC 零成交，恢复后 43 分钟内立刻有成交）。
+        AGENTS 的规矩也是：没上架就不主动上架。
+        """
         hub = self._hub(0.50)
         state: dict = {}                                   # 完全没有 paused 记录
         report = ih.Engine(hub, cfg(), state, LOG).run(live=True)
         self.assertEqual(report.rows[0].reason, "hold_paused")
-        rec = state["paused"]["cc/m1"]
-        self.assertEqual((rec["slug"], rec["uuid"]), ("cc", "cc-m1"))
-        self.assertGreater(rec["until"], time.time())      # 补了一条默认窗口
-        rec["until"] = time.time() - 1                     # 把窗口拨到过去
+        self.assertIn("不是我关的", report.rows[0].reason_text)
+        self.assertFalse(state.get("paused"), "不许替用户建停售记录")
         ih.Engine(hub, cfg(), state, LOG).run(live=True)
-        self.assertIn(("cc", "cc-m1", True), hub.toggles)  # 开关真的开了
-        self.assertNotIn("cc/m1", state.get("paused") or {})
+        self.assertEqual(hub.toggles, [], "引擎不许打开平台关掉的模型")
 
 
 class TestCycleMore(unittest.TestCase):

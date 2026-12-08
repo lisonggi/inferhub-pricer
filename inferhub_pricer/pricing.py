@@ -255,12 +255,15 @@ class Pricing:
 
         恢复请求失败（不是"不在套餐里"那种永久条件）要退避 60 秒：
         实时模式一拍 3 秒，不退避就是每拍往平台打一次必然失败的请求。
+
+        ⚠ 没有停售记录时**什么都不做**：平台停用了一个模型，如果不是我们关的
+        （用户在平台站点关的 / 旧实例关的），引擎绝不能替用户重新上架
+        （2026-12-08 实测：这里以前会自动建一条 3 分钟的记录，到点就 PATCH 打开，
+        用户"全部停售"永远被自己打回来）。
         """
         if rec is None:
-            rec = pause_mod.PauseRecord(
-                model=model_key, slug=str(slug or ""), uuid=str(uuid or ""), since=now,
-                until=now + pause_mod.DEFAULT_PAUSE_MINUTES * 60, ref_pct=None)
-            pause_mod.PauseStore(self.state).put(rec)
+            return False, "平台已停售（不是我关的，不会自动上架）"
+
         wait = self._resume_at.get(model_key, 0.0) - now
         if wait > 0:
             return False, f"上次恢复失败，{int(wait)}s 后再试"
@@ -639,13 +642,14 @@ class Pricing:
         view = paused_market(card, official, pct, ctx.my_live, ctx.my_total)
         ref_pct = (pct_of(official, view.ref_price)
                    if view is not None and view.ref_price else None)
-        resume, why = self.resume(rec, model_key, slug, uuid, ref_pct, now, ctx.live)
-        if resume:
-            row = dict(row)
-            row["enabled"] = True
-            return self.evaluate(row, ctx)
-        rec = store.get(model_key) or rec
-        note = (control.text_for(Reason.HOLD_PAUSED) if rec is None
+        if rec is not None:
+            resume, why = self.resume(rec, model_key, slug, uuid, ref_pct, now, ctx.live)
+            if resume:
+                row = dict(row)
+                row["enabled"] = True
+                return self.evaluate(row, ctx)
+            rec = store.get(model_key) or rec
+        note = ("平台已停售（不是我关的 · 不会自动上架）" if rec is None
                 else pause_mod.status_text(rec, ref_pct, now))
         fields = {} if rec is None else pause_mod.row_fields(rec, ref_pct)
         return ModelResult(
