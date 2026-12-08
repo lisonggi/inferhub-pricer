@@ -81,9 +81,21 @@ export const api = {
       body: JSON.stringify(patch),
     }),
   /** rev = 前端已知的版本号：服务端没变化就回 304（省掉 26KB 与整棵表格重渲染） */
-  /** 停售 / 恢复竞价。models 为空 = 一键全部；minutes = 停多久（0 = 等我手动恢复） */
+  /** 停售 / 恢复竞价。models 为空 = 一键全部；minutes = 停多久（0 = 等我手动恢复）
+   *
+   * 后端现在起的是**后台任务**：立刻返回 `{started, job, total}`（进度看 job.done），
+   * 不再同步返回 `{done: string[]}` —— 一键全部是 N 次请求，同步会把浏览器挂住。
+   * 老字段保留在类型里，只为兼容慢一拍的部署。 */
   setSell: (models: string[], enabled: boolean, minutes?: number) =>
-    req<{ ok: boolean; done: string[]; failed: string[] }>("/api/sell", {
+    req<{
+      ok?: boolean
+      started?: boolean
+      job?: Status["sell"]
+      total?: number
+      error?: string
+      done?: string[]
+      failed?: string[]
+    }>("/api/sell", {
       method: "POST",
       body: JSON.stringify({ models, enabled, minutes }),
     }),

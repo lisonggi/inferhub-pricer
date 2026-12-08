@@ -603,28 +603,38 @@ export default function App() {
 
   const setSell = useCallback(
     async (models: string[], enabled: boolean, minutes?: number) => {
+      const verb = enabled ? "恢复" : "停售"
       try {
         const out = await api.setSell(models, enabled, minutes)
-        const n = out.done.length
-        toast.success(
-          enabled
-            ? `已恢复 ${n} 个模型的竞价`
-            : n
-              ? `已停售 ${n} 个模型`
-              : "没有需要变更的模型",
-          {
-            description: enabled
-              ? "下一轮会按当前市场重新定价"
-              : minutes === 0
-                ? "选的是「一直停」：点「恢复」才重新开卖"
-                : "到点或市场价回升后会自动恢复竞价",
-          }
-        )
-        if (out.failed?.length) {
-          toast.error(`${out.failed.length} 个没成功`, { description: out.failed.slice(0, 3).join("、") })
+        if (out.started === false) {
+          toast.warning(out.error || "上一次停售/恢复还没做完", {
+            description: "等表格上方的进度结束再点",
+          })
+          await refreshLive(true)
+          return
+        }
+        const done = Array.isArray(out.done) ? out.done.length : 0
+        const total = typeof out.total === "number" ? out.total : done
+        const running = out.job?.state === "running"
+        const when = enabled
+          ? "下一轮会按当前市场重新定价"
+          : minutes === 0
+            ? "选的是「一直停」：点「恢复」才重新开卖"
+            : "到点或市场价回升后会自动恢复竞价"
+        if (running && total > 0) {
+          toast.success(`正在${verb} ${total} 个模型…`, { description: "表格上方有进度" })
+        } else if (total > 0) {
+          toast.success(`已${verb} ${total} 个模型`, { description: when })
+        } else {
+          toast.message(`没有需要${verb}的模型`, { description: "它们已经是这个状态了" })
+        }
+        if (Array.isArray(out.failed) && out.failed.length) {
+          toast.error(`${out.failed.length} 个没成功`, {
+            description: out.failed.slice(0, 3).join("、"),
+          })
         }
       } catch (e) {
-        toast.error("停售/恢复失败", { description: (e as Error).message })
+        toast.error(`${verb}失败`, { description: (e as Error).message })
       }
       await refreshLive(true)
     },

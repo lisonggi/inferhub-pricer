@@ -2,6 +2,24 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [6.7.41] - 2026-12-08
+
+### 「停售失败 Cannot read properties of undefined (reading 'length')」
+
+停售其实**成功了**（线上 `sell_job: total 21 / done 21`，21 个模型都已停售），
+只是前端还在按**同步**接口读 `out.done.length`；后端早在起后台任务时改成了
+`{started, job, total}`（一键全部是 N 次请求，同步会把浏览器挂住），`out.done` 不存在
+→ 前端抛错 → toast 显示"停售/恢复失败"。
+
+改法（`App.tsx` + `api.ts`）：
+
+- 按 `{started, job, total}` 读：`job.state === "running"` → "正在停售 N 个模型…"（进度在表格上方）；
+  完成 → "已停售 N 个"；`total 0` → "没有需要停售的模型"。
+- `started === false`（上一次还没做完）→ warning + 原话，不再当成功。
+- `done/failed` 只在真是数组时才读（兼容慢一拍的部署）。
+
+测试 727；版本 6.7.40 -> 6.7.41。
+
 ## [6.7.40] - 2026-12-07
 
 ### 真凶：迁移后旧服务器上的容器还在跑（实盘 + 同一把 key）
