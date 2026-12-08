@@ -2,6 +2,25 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [6.7.42] - 2026-12-08
+
+### 停售记录必须生效，哪怕平台还报 enabled=true
+
+用户："没有全部停售没有成功啊，刷新后还是在售状态"。
+
+实测：停售记录**建了**（21 个，`until=0` 一直停），但 `pricing.evaluate` 只在
+`row.enabled == False` 时才走停售分支。演练模式（以及平台还没真的关掉模型时）
+平台永远报 enabled=true —— 于是下一拍记录被平台状态盖回去，价格继续按档位跑，
+界面上一直显示在售，点多少次都一样。
+
+现在：**有停售记录就按停售处理**（只读观察、不参与比价、行上 `modelEnabled=false`），
+与平台的 enabled 无关；恢复条件（到点 / 市场回升 / 手动恢复）照旧由 `pause.should_resume`
+决定，恢复了才删记录。
+
+判据：`tests/test_realtime.py::
+TestSession::test_a_pause_is_honoured_even_when_the_platform_still_says_enabled`。
+测试 727 -> 728；版本 6.7.41 -> 6.7.42。
+
 ## [6.7.41] - 2026-12-08
 
 ### 「停售失败 Cannot read properties of undefined (reading 'length')」

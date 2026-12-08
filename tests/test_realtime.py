@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import inferhub_pricer as ih
 import inferhub_pricer.safety as safety_mod
+from inferhub_pricer import pause as pause_mod
 from inferhub_pricer.control import Decision, Reason
 from inferhub_pricer.intent import WriteIntent
 from inferhub_pricer.pricing import Context, ModelResult, Policy, Pricing, Tick
@@ -231,6 +232,27 @@ class TestSession(unittest.TestCase):
         session.tick()
         self.assertIsNone(Store(state).manual("cc/m1", time.time()),
                           "换档位（第一次识别）就应该解锁手动价")
+
+    def test_a_pause_is_honoured_even_when_the_platform_still_says_enabled(self):
+        """演练模式 / 平台还没真的关掉时，点「停售」也必须一直显示停售。
+
+        2026-12-08 用户报「全部停售没成功，刷新后还是在售」：`evaluate` 以前只在
+        `row.enabled == False` 时才认停售记录，而演练下平台永远是 enabled=True ——
+        记录建了、下一拍被平台状态盖回去，价格还继续按档位跑。
+        """
+        rows = [row()]
+        session, hub, state, clock = self._session(rows, {"dry_run": True})
+        pause_mod.PauseStore(state).put(pause_mod.PauseRecord(
+            model="cc/m1", slug="cc", uuid="cc-m1", since=clock(),
+            until=0.0, ref_pct=60.0))
+        out_rows = []
+        session.on_rows = lambda rs: out_rows.extend(rs)
+        session.tick()
+        self.assertEqual(len(out_rows), 1)
+        r = out_rows[0]
+        self.assertEqual(r["reason"], "hold_paused")
+        self.assertFalse(r["modelEnabled"])
+        self.assertIn("一直停", r["reasonText"])
 
     def test_pool_is_read_every_other_tick_and_reaches_both_sides(self):
         """「在售」= 扣自己用的 k：10 秒读一次（不是每拍），行上和控制台拿同一份数。

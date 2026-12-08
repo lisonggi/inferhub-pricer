@@ -406,6 +406,12 @@ class Pricing:
         if not row.get("enabled"):
             return self._paused(row, ctx, model_key, slug=ctx.slug, uuid=uuid,
                                 upid=upid, card=card, now=now)
+        # 演练模式 / 平台还没真的关掉时，`enabled` 仍然是 true —— 但用户点的停售
+        # 必须照样生效（只读观察、不参与比价），否则"全部停售"下一拍就被平台状态
+        # 盖回去，界面上永远显示在售（2026-12-08 用户报的就是这个）。
+        if pause_mod.PauseStore(self.state).get(model_key) is not None:
+            return self._paused(row, ctx, model_key, slug=ctx.slug, uuid=uuid,
+                                upid=upid, card=card, now=now)
 
         p = resolve(self.cfg, model_key)
         # 每个平台可以各设各的档位：这个平台单独设过就用它的（slug = 这一行所属 upstream）
