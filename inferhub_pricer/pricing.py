@@ -48,6 +48,8 @@ RESUME_BACKOFF_SECONDS = 60      # 停售恢复请求失败后，多久再试（
 # 回读对不上（平台没收下这个价 / 一直报别的价）之后，这么久别再重复下发同一个价。
 # 没有它：每 15~60 秒重发一次，平台一直不收 —— 白烧改价额度，还让 100/分钟被顶满。
 WRITE_REJECT_BACKOFF = 120.0
+# 实盘停售发出后，平台多久还没把模型关掉就不再认这条记录（按平台真实状态定价）。
+PAUSE_ENFORCE_SECONDS = 120.0
 
 
 def join(*parts) -> str:
@@ -406,10 +408,20 @@ class Pricing:
         if not row.get("enabled"):
             return self._paused(row, ctx, model_key, slug=ctx.slug, uuid=uuid,
                                 upid=upid, card=card, now=now)
-        # 演练模式 / 平台还没真的关掉时，`enabled` 仍然是 true —— 但用户点的停售
-        # 必须照样生效（只读观察、不参与比价），否则"全部停售"下一拍就被平台状态
-        # 盖回去，界面上永远显示在售（2026-12-08 用户报的就是这个）。
-        if pause_mod.PauseStore(self.state).get(model_key) is not None:
+        # 平台仍然报"在售"，但本地有停售记录 —— 这条记录**没有生效**，不能拿来当事实。
+        #   · 演练模式：根本不会向平台下发停售，记录只是本地的幻觉 -> 立刻作废；
+        #   · 实盘：PATCH 刚发出去时平台要几秒~几十秒才反映，120 秒后还说在售 -> 作废。
+        # 2026-12-08 用户："平台自己显示的是在售，出价台显示的停售" —— 界面必须说真话。
+        rec = pause_mod.PauseStore(self.state).get(model_key)
+        if rec is not None:
+            age = now - float(rec.since or 0.0)
+            if not ctx.live or age > PAUSE_ENFORCE_SECONDS:
+                pause_mod.PauseStore(self.state).drop(model_key)
+                if ctx.live:
+                    self.log.warn(f"  {model_key}: 停售 {int(age)} 秒后平台仍显示在售，"
+                                  f"停售记录作废（按平台真实状态定价）")
+                rec = None
+        if rec is not None:
             return self._paused(row, ctx, model_key, slug=ctx.slug, uuid=uuid,
                                 upid=upid, card=card, now=now)
 

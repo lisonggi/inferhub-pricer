@@ -2,6 +2,32 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [6.7.43] - 2026-12-08
+
+### 出价台不许再说谎：停售必须等于平台真的关了
+
+用户："都没有显示真实数据吗？平台自己显示的是在售，出价台显示的停售。"
+
+6.7.42 的改法是错的：它让**本地停售记录压过平台的 enabled**，于是演练模式下
+（根本不会向平台下发 PATCH）出价台上 53 行全显示「停售 · 一直停」，而平台那边
+一直是在售。两套事实。
+
+现在只有一条规则：**界面上写"停售"= 平台真的关了。**
+
+- 演练模式：`/api/sell` 直接拒绝（`started=false` + 原话「演练模式不会向平台下发
+  停售/恢复：那边仍是在售。要真的停售，先在参数页切到实盘。」），不建记录；
+  `probe_paused` 第一次跑就把历史假记录作废、行回到「在售」并记一条 warn。
+- 实盘：平台报 `enabled=false` -> 停售行；PATCH 刚发出、平台还没反映的
+  `PAUSE_ENFORCE_SECONDS`(120s) 内也按停售显示；超过 120 秒平台还说在售 -> 记录作废
+  （按平台真实状态定价），不再自欺。
+
+判据：`tests/test_server.py::TestSellStop::test_dry_run_refuses_to_pretend_a_pause` /
+`::test_dry_run_probe_drops_fake_pause_records`，
+`tests/test_realtime.py::TestSession::test_a_pause_record_is_dropped_when_the_platform_still_says_enabled` /
+`::test_a_fresh_live_pause_is_respected_while_the_platform_catches_up` /
+`::test_a_live_pause_that_never_took_effect_is_dropped`。
+测试 728 -> 732；版本 6.7.42 -> 6.7.43。
+
 ## [6.7.42] - 2026-12-08
 
 ### 停售记录必须生效，哪怕平台还报 enabled=true

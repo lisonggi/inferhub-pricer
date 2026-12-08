@@ -607,9 +607,7 @@ export default function App() {
       try {
         const out = await api.setSell(models, enabled, minutes)
         if (out.started === false) {
-          toast.warning(out.error || "上一次停售/恢复还没做完", {
-            description: "等表格上方的进度结束再点",
-          })
+          toast.warning(out.error || "停售/恢复没有开始")
           await refreshLive(true)
           return
         }

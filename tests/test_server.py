@@ -778,6 +778,38 @@ class TestSellStop(ServerTestBase):
         self.assertGreater(rec["until"] - rec["ts"], 2 * 60)
         self.assertLessEqual(rec["until"] - rec["ts"], 3 * 60 + 1)
 
+    def test_dry_run_refuses_to_pretend_a_pause(self):
+        """演练模式不许记"停售"：平台上还在售，界面写停售就是两个事实。
+
+        2026-12-08 用户："平台自己显示的是在售，出价台显示的停售" —— 停售根本
+        没发给平台（演练），本地却建了记录、行上显示已停售。
+        """
+        self.console.demo = False                    # = 真部署里的演练模式
+        try:
+            out = self.post("/api/sell", {"models": ["cc/a"], "enabled": False})
+        finally:
+            self.console.demo = True
+        self.assertFalse(out["started"])
+        self.assertIn("演练", out["error"])
+        self.assertEqual(out["total"], 0)
+        self.assertNotIn("cc/a", self.console.state.get("paused") or {})
+
+    def test_dry_run_probe_drops_fake_pause_records(self):
+        """升级上来的旧记录（演练期间建的）第一次探测就作废，行回到"在售"。"""
+        self.console.state.setdefault("paused", {})["cc/a"] = {
+            "ts": time.time() - 30, "until": 0.0, "refPct": 95.0,
+            "slug": "cc", "uuid": "u-a"}
+        self.console.demo = False
+        try:
+            out = self.console.probe_paused()
+        finally:
+            self.console.demo = True
+        self.assertEqual(out["resumed"], [])
+        self.assertNotIn("cc/a", self.console.state.get("paused") or {})
+        row = self.console.last["rows"][0]
+        self.assertTrue(row["modelEnabled"])
+        self.assertNotEqual(row["reason"], "hold_paused")
+
 
 class TestPauseProbe(ServerTestBase):
     """停售期间主动探测：价一回来就立刻恢复，不等下一轮。"""

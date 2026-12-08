@@ -233,12 +233,11 @@ class TestSession(unittest.TestCase):
         self.assertIsNone(Store(state).manual("cc/m1", time.time()),
                           "换档位（第一次识别）就应该解锁手动价")
 
-    def test_a_pause_is_honoured_even_when_the_platform_still_says_enabled(self):
-        """演练模式 / 平台还没真的关掉时，点「停售」也必须一直显示停售。
+    def test_a_pause_record_is_dropped_when_the_platform_still_says_enabled(self):
+        """界面必须说平台的真实状态：演练下"停售"记录不能冒充平台已关。
 
-        2026-12-08 用户报「全部停售没成功，刷新后还是在售」：`evaluate` 以前只在
-        `row.enabled == False` 时才认停售记录，而演练下平台永远是 enabled=True ——
-        记录建了、下一拍被平台状态盖回去，价格还继续按档位跑。
+        2026-12-08 用户："平台自己显示的是在售，出价台显示的停售" —— 演练根本不会
+        向平台下发 PATCH，本地记录只是幻觉；下一拍就该作废，行回到"在售"。
         """
         rows = [row()]
         session, hub, state, clock = self._session(rows, {"dry_run": True})
@@ -250,9 +249,39 @@ class TestSession(unittest.TestCase):
         session.tick()
         self.assertEqual(len(out_rows), 1)
         r = out_rows[0]
+        self.assertNotEqual(r["reason"], "hold_paused", "平台上还在售，不能说成停售")
+        self.assertTrue(r["modelEnabled"])
+        self.assertIsNone(pause_mod.PauseStore(state).get("cc/m1"),
+                          "没生效的停售记录要清掉")
+
+    def test_a_fresh_live_pause_is_respected_while_the_platform_catches_up(self):
+        """实盘 PATCH 刚发出去，平台要几秒~几十秒才反映；这段时间要认这条记录。"""
+        rows = [row()]
+        session, hub, state, clock = self._session(rows, {"dry_run": False})
+        pause_mod.PauseStore(state).put(pause_mod.PauseRecord(
+            model="cc/m1", slug="cc", uuid="cc-m1", since=clock(),
+            until=clock() + 600, ref_pct=60.0))
+        out_rows = []
+        session.on_rows = lambda rs: out_rows.extend(rs)
+        session.tick()
+        r = out_rows[0]
         self.assertEqual(r["reason"], "hold_paused")
         self.assertFalse(r["modelEnabled"])
-        self.assertIn("一直停", r["reasonText"])
+
+    def test_a_live_pause_that_never_took_effect_is_dropped(self):
+        """实盘 120 秒后平台还说在售 -> 记录作废（按平台真实状态定价）。"""
+        rows = [row()]
+        session, hub, state, clock = self._session(rows, {"dry_run": False})
+        pause_mod.PauseStore(state).put(pause_mod.PauseRecord(
+            model="cc/m1", slug="cc", uuid="cc-m1", since=clock() - 200,
+            until=clock() + 600, ref_pct=60.0))
+        out_rows = []
+        session.on_rows = lambda rs: out_rows.extend(rs)
+        session.tick()
+        r = out_rows[0]
+        self.assertNotEqual(r["reason"], "hold_paused")
+        self.assertTrue(r["modelEnabled"])
+        self.assertIsNone(pause_mod.PauseStore(state).get("cc/m1"))
 
     def test_pool_is_read_every_other_tick_and_reaches_both_sides(self):
         """「在售」= 扣自己用的 k：10 秒读一次（不是每拍），行上和控制台拿同一份数。

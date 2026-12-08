@@ -1058,8 +1058,22 @@ class Console:
                 "model_max_pct_off": res["model_max_pct_off"],
                 "global": self.cfg.get("max_pct_off")}
 
+    def _no_platform_writes(self) -> bool:
+        """演练模式（非 demo）= 一个字节都不许发给平台。
+
+        停售/恢复是平台层的开关：演练时假装改了，平台上却还在售 —— 界面就在说谎
+        （2026-12-08 用户："平台自己显示的是在售，出价台显示的停售"）。
+        """
+        return bool(self.cfg.get("dry_run", True)) and not self.demo
+
     def start_sell(self, models=None, enabled: bool = False, minutes=None) -> dict:
         """起一个后台任务做停售/恢复（一键全部是 N 次请求，同步会把浏览器挂住）。"""
+        # 演练模式**不改平台状态**：这里必须直接拒绝，而不是在本地记一条"停售"。
+        # 否则平台上明明还在售、出价台却显示停售（2026-12-08 用户报的）。
+        if self._no_platform_writes():
+            return {"started": False, "total": 0,
+                    "error": "演练模式不会向平台下发停售/恢复：那边仍是在售。"
+                             "要真的停售，先在参数页切到实盘。"}
         if self.sell_job.get("state") == "running":
             return {"started": False, "job": self.sell_job,
                     "error": "上一次停售/恢复还没做完"}
@@ -1100,6 +1114,8 @@ class Console:
         停售会顺便记一条"停售记录"（停售那一刻的市场主力价 + 到点时间）：
         停售期间引擎只读观察，等对手的自动程序把价抬回去（或到点）就自动恢复竞价。
         """
+        if self._no_platform_writes():
+            raise ValueError("演练模式不改平台状态：要停售/恢复请先切到实盘")
         rows = {r.get("model"): r for r in ((self.last or {}).get("rows") or [])}
         names = [str(m).strip() for m in (models or []) if str(m).strip()] or list(rows)
         if not names:
@@ -1779,6 +1795,18 @@ class Console:
         """
         store = pause_mod.PauseStore(self.state)
         if not store or self.job.get("state") == "running":
+            return {"resumed": []}
+        if self._no_platform_writes():
+            # 演练模式一个字节都没发给平台，这些记录全是假的（平台上一直是在售）。
+            # 留着就会让出价台一直显示"停售"，与平台自相矛盾（2026-12-08）。
+            names = store.models()
+            for name in names:
+                store.drop(name)
+            self.save_state()
+            self._update_rows(names, enabled=True)
+            self.log.warn(f"演练模式：作废 {len(names)} 条停售记录"
+                          f"（平台从未被关过，仍是在售）")
+            self.bump()
             return {"resumed": []}
         hub = self.get_hub()
         try:
