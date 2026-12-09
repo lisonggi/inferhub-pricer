@@ -1100,9 +1100,10 @@ class TestMine(ServerTestBase):
     def test_refresh_reads_balance_and_advances_the_income_rate(self):
         c = self.console
         c.mine = {"ts": 0.0, "pool": {}, "asks": {}, "error": ""}
-        c._income = {"total": 9.94, "usd": 9.94, "at": time.time() - 600.0,
-                     "source": "balance", "span": 600.0, "perSecond": 0.0001,
-                     "delta": 0.06}
+        # 多账号后收入是按账号各记一份、显示时加起来的：单账号的账号 id 是 ""（没有 key）
+        c._income_acct = {"": {"total": 9.94, "usd": 9.94, "at": time.time() - 600.0,
+                               "source": "balance", "span": 600.0, "perSecond": 0.0001,
+                               "delta": 0.06}}
         hub = FakeHub(market={}, cards=[], pool=self._pool(10.0),
                       asks={"cc": {"upstreamSlug": "cc", "providerCount": 3, "asks": []}})
         with mock.patch.object(c, "get_hub", return_value=hub):
@@ -1115,6 +1116,24 @@ class TestMine(ServerTestBase):
         self.assertAlmostEqual(st["income"]["perSecond"], 0.06 / 600.0, places=6)
         self.assertAlmostEqual(float(st["balances"]["publisherEarningsUsdc"]), 10.0, places=6)
         self.assertIsNotNone(st["mineAge"])
+
+    def test_income_only_counts_the_accounts_still_configured(self):
+        """删掉一把 key：它的余额不能再算进总量（总量 = 现在这几个账号之和）。"""
+        c = self.console
+        c._income_acct = {
+            "gone": {"total": 100.0, "perSecond": 1.0, "delta": 60.0,
+                     "span": 60.0, "at": time.time() - 60, "source": "balance"},
+            "": {"total": 9.0, "perSecond": 0.01, "delta": 0.6,
+                 "span": 60.0, "at": time.time() - 60, "source": "balance"},
+        }
+        c._account_pools = lambda merged=None: [
+            {"id": "", "pool": {"balances": {"publisherEarningsUsdc": "9.3"}}}]
+        try:
+            out = c._advance_income({}, time.time())
+        finally:
+            del c._account_pools
+        self.assertNotIn("gone", c._income_acct)
+        self.assertAlmostEqual(out["total"], 9.3, places=6)
 
     def test_accounts_bar_aggregates_the_pool(self):
         """账号池：账号数 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分（状态条读 /api/status）。"""

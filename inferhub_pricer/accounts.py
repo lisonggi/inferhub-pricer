@@ -165,6 +165,11 @@ class MultiHub:
         self._ask_hubs: Dict[str, List[int]] = {}            # slug -> 有这条 upstream 的账号
         self._owner: Dict[str, int] = {}                     # providerId -> 账号下标
         self._cards: List[dict] = []                         # 主账号目录 + 补读的 upstream
+        # 每个账号**最近一次**读到的 /publisher/pool（不额外发请求）：
+        # 界面要"总量 + 点开看每个账号"时直接用它。
+        self.last_pools: Dict[int, dict] = {}
+        # 收入口径：几个账号加起来，换账号集合就是换口径（余额没有可比性）
+        self.income_sig = "+".join(self.ids)
 
     # -- 状态条要的几个数 --------------------------------------------------
     @property
@@ -193,6 +198,14 @@ class MultiHub:
             return self.ids.index(str(acct))
         except ValueError:
             return 0
+
+    def account_pools(self) -> List[Dict[str, Any]]:
+        """每个账号最近一次读到的账号池（`pool()` 里顺手存的，不额外发请求）。
+
+        界面「点击看每个账户」用它拆出 余额 / 账号数 / 成交 —— 总量就是它们之和。
+        """
+        return [{"id": self.ids[i], "pool": self.last_pools.get(i) or {}}
+                for i in range(len(self.hubs))]
 
     # -- 市场类：只读主账号（全市场同一份）--------------------------------
     def market(self) -> dict:
@@ -232,6 +245,7 @@ class MultiHub:
                 self.log.warn(f"读第 {idx + 1} 个账号的账号池失败: {e}")
                 continue
             ok += 1
+            self.last_pools[idx] = pool
             slugs = set()
             for u in (pool.get("upstreams") or []):
                 slug = u.get("upstreamSlug")

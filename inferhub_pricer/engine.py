@@ -102,7 +102,8 @@ class Engine:
             amounts = sales.get("amount_by_model") or {}
             total = round(sum(float(v or 0.0) for v in amounts.values()), 6)
             source = "ledger"
-        out = income.advance(self.income_mark, total, now, source=source)
+        out = income.advance(self.income_mark, total, now, source=source,
+                             sig=getattr(self.hub, "income_sig", None))
         report.income_total = out.get("total")
         report.income_usd = out.get("delta")
         report.income_second = out.get("perSecond")

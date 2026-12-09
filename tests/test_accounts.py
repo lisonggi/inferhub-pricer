@@ -263,6 +263,13 @@ class TestMultiHubReads(unittest.TestCase):
         tab = self.hub.upstream_asks("cc")
         self.assertEqual(len(tab["asks"]), 2, "另一个账号的报价照常返回")
 
+    def test_pool_snapshots_are_kept_per_account_for_the_breakdown(self):
+        self.hub.pool()
+        pools = self.hub.account_pools()
+        self.assertEqual([p["id"] for p in pools], ["A", "B"])
+        self.assertEqual(pools[0]["pool"]["upstreams"][0]["total"], 10)
+        self.assertEqual(pools[1]["pool"]["upstreams"][0]["total"], 5)
+
     def test_ledger_is_merged_newest_first_without_duplicates(self):
         data = self.hub.ledger(page=1, page_size=100)
         ids = [r["id"] for r in data["rows"]]

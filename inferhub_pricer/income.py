@@ -23,7 +23,7 @@
 """
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 MIN_SPAN = 30.0          # 窗口至少这么长才算得出速率（秒）
 WINDOW = 300.0           # 用最近这几秒的读数算平均（5 分钟）
@@ -63,7 +63,7 @@ def _samples(mark: Optional[dict]) -> List[Tuple[float, float]]:
 
 def advance(mark: Optional[dict], total: Optional[float], now: float,
             source: str = "balance", window: float = WINDOW,
-            min_span: float = MIN_SPAN) -> Dict:
+            min_span: float = MIN_SPAN, sig: Optional[str] = None) -> Dict:
     """推进一次读数，返回新的观测（可以直接当下一次的 mark）。
 
     返回字段：
@@ -82,6 +82,11 @@ def advance(mark: Optional[dict], total: Optional[float], now: float,
     total = round(float(total), 6)
     if base and str(base.get("source") or "") != source:
         base = {}                                  # 换了口径就别相减
+    # 账号集合变了（加 / 删 / 换 key）：累计余额是**几个账号加起来**的，
+    # 多了一个账号余额会突然变多 —— 那不是"赚了一笔"，是口径变了，窗口重开。
+    # （单账号也一样：换 key = 换了账户，余额没有可比性）
+    if sig is not None and base and base.get("sig") not in (None, sig):
+        base = {}
     now = float(now)
 
     samples = [s for s in _samples(base) if s[0] < now]
@@ -111,6 +116,8 @@ def advance(mark: Optional[dict], total: Optional[float], now: float,
     out = {"total": total, "usd": start_total, "at": start_at, "source": source,
            "span": span, "perSecond": None, "delta": None,
            "samples": [[at, value] for at, value in keep]}
+    if sig is not None:
+        out["sig"] = sig
     if span >= float(min_span):
         delta = total - start_total
         out.update(delta=round(delta, 6),
@@ -123,6 +130,34 @@ def advance(mark: Optional[dict], total: Optional[float], now: float,
         out["span"] = float(_f(base.get("span")) or span)
         out["at"] = _f(base.get("at")) or start_at
     return out
+
+
+def combine(marks: Iterable[Optional[dict]]) -> Dict:
+    """把**每个账号**的读数合成"全部账号"的那一份（总余额 / 总速率 = 各账号之和）。
+
+    多账号时余额是几个账号加起来的，所以：
+      · 总量 = 各账号累计之和（加 / 删 key 时不会凭空多出"收入"）；
+      · 速率 / 窗口赚了多少 = 各账号之和；只要有一个账号还攒不够窗口，就是 None
+        （宁可显示 `—`，也不拿一半的账号冒充全部）。
+    """
+    items = [dict(m) for m in (marks or ()) if isinstance(m, dict) and m.get("total") is not None]
+    if not items:
+        return {}
+    total = round(sum(float(m["total"]) for m in items), 6)
+    rates = [m.get("perSecond") for m in items]
+    deltas = [m.get("delta") for m in items]
+    if any(r is None for r in rates) or any(d is None for d in deltas):
+        per: Optional[float] = None
+        delta: Optional[float] = None
+    else:
+        per = sum(float(r) for r in rates)
+        delta = round(sum(float(d) for d in deltas), 6)
+    spans = [float(m.get("span") or 0.0) for m in items]
+    ats = [float(m.get("at") or 0.0) for m in items]
+    return {"total": total, "perSecond": per, "delta": delta,
+            "span": min(spans) if spans else 0.0,
+            "at": min((a for a in ats if a), default=0.0) or None,
+            "source": "balance", "samples": []}
 
 
 def fields(mark: Optional[dict]) -> Dict:

@@ -368,7 +368,9 @@ class Console:
         self._hub_sig = None
         self._verify: tuple[float, dict] | None = None
         # 收入速率：上一次"读到余额"的时刻 + 累计值（演练 / 刷新也算一次读数）
+        # 多账号：**按账号各记一份**，显示的总量 = 各账号之和（加 / 删 key 不会凭空多出收入）
         self._income: dict = dict((self.state or {}).get("income") or {})
+        self._income_acct: dict = dict((self.state or {}).get("incomeByAccount") or {})
         self._mine_lock = threading.Lock()      # 保护 _income（ticker 和跑一轮都会推进它）
         self.mine: dict = {"ts": 0.0, "pool": {}, "asks": {}, "error": ""}
         # 挂单/决策的刷新统计：ticks = 读了几次簿，patched = 有几轮真的改了行上的市场数字。
@@ -434,6 +436,79 @@ class Console:
         if sig(old) != sig(pool):
             self.bump()
 
+    def _account_pools(self, merged: dict | None = None) -> list:
+        """每个账号最近一次读到的账号池。
+
+        多账号时 `MultiHub.pool()` 里已经顺手存了每个账号那一份（不额外发请求）；
+        单账号就退回"合并 = 主账号"。界面「点开看每个账户」用它拆明细。
+        """
+        hub = self.get_hub()
+        if hasattr(hub, "account_pools"):
+            return hub.account_pools()
+        pairs = accounts_mod.accounts(self.cfg)
+        return [{"id": pairs[0][0] if pairs else "", "pool": merged or self.mine.get("pool") or {}}]
+
+    def _advance_income(self, pool: dict, now: float) -> dict:
+        """按账号推进收入读数，返回给界面的那一份（总量 = 各账号之和）。
+
+        累计余额是**几个账号加起来**的：只用一个合并后的余额去算速率，加一把 key
+        就会凭空多出一大笔"收入"。所以每个账号各记一份窗口，显示时再加起来。
+        """
+        pools = self._account_pools(pool)
+        with self._mine_lock:
+            ids = []
+            for item in pools:
+                acct = str(item.get("id") or "")
+                ids.append(acct)
+                bal = (item.get("pool") or {}).get("balances") or {}
+                raw = bal.get("publisherEarningsUsdc")
+                try:
+                    total = float(raw) if raw not in (None, "") else None
+                except (TypeError, ValueError):
+                    total = None
+                if total is None:
+                    continue
+                self._income_acct[acct] = income_mod.advance(
+                    self._income_acct.get(acct), total, now, sig=acct)
+            # 已经从配置里删掉的 key：它的余额不该再算进总量
+            if len(self._income_acct) > len(ids):
+                self._income_acct = {k: v for k, v in self._income_acct.items() if k in ids}
+            self._income = income_mod.combine(self._income_acct.values())
+            return income_mod.fields(self._income)
+
+    def per_account(self) -> list:
+        """每个平台账号的明细（余额 / 收益 / 收入 / 账号数 / 剩余积分）。
+
+        状态条上的每个数都是这里的**总和**；点一下弹出这张表。
+        """
+        keys = {i: k for i, k in accounts_mod.accounts(self.cfg)}
+        detail = self._acct.get("per") or {}
+        out = []
+        for item in self._account_pools():
+            acct = str(item.get("id") or "")
+            pool = item.get("pool") or {}
+            bal = pool.get("balances") or {}
+            d = detail.get(acct) or {}
+
+            def num(value):
+                try:
+                    return float(value) if value not in (None, "") else None
+                except (TypeError, ValueError):
+                    return None
+
+            out.append({
+                "id": acct,
+                "masked": mask_key(keys.get(acct, "")),
+                "earnings": num(bal.get("publisherEarningsUsdc")),
+                "balance": num(bal.get("consumerBalanceUsdc")),
+                "income": income_mod.fields(self._income_acct.get(acct)),
+                "accounts": d.get("counts") or {},
+                "remaining": d.get("remaining"),
+                "limit": d.get("limit"),
+                "pct": d.get("pct"),
+            })
+        return out
+
     def _apply_session_mine(self, pool: dict, tabs: dict) -> None:
         """实时模式下"我的数据"由 session 读到，这里只负责摆到界面用的形状上。
 
@@ -446,15 +521,7 @@ class Console:
                     if isinstance(r, dict) and r.get("upstreamCatalogModelId")]
             ask_rows[slug] = {r["upstreamCatalogModelId"]: r for r in rows}
             asks[slug] = {r["upstreamCatalogModelId"]: r.get("pctOff") for r in rows}
-        raw_total = (pool.get("balances") or {}).get("publisherEarningsUsdc")
-        with self._mine_lock:
-            try:
-                total = float(raw_total) if raw_total not in (None, "") else None
-            except (TypeError, ValueError):
-                total = None
-            if total is not None:
-                self._income = income_mod.advance(self._income, total, now)
-            inc = income_mod.fields(self._income)
+        inc = self._advance_income(pool, now)
         self.mine = {"ts": now, "pool": pool, "asks": asks, "ask_rows": ask_rows,
                      "income": inc, "error": ""}
         self._patch_my_prices(asks)
@@ -660,6 +727,8 @@ class Console:
         if not self.persist:
             return                           # 同理：DEMO 的假数据不能覆盖真实 state.json
         try:
+            # 多账号的收入窗口：每个账号各一份（重启后速率不用重新攒 30 秒）
+            self.state["incomeByAccount"] = dict(self._income_acct)
             atomic_write_json(str(DATA_DIR / (self.cfg.get("state_file") or "state.json")), self.state)
         except Exception as e:  # noqa: BLE001
             self.log.warn(f"保存 state 失败: {e}")
@@ -1505,16 +1574,8 @@ class Console:
                     if isinstance(r, dict) and r.get("upstreamCatalogModelId")]
             ask_rows[slug] = {r["upstreamCatalogModelId"]: r for r in rows}
             asks[slug] = {r["upstreamCatalogModelId"]: r.get("pctOff") for r in rows}
-        raw_total = (pool.get("balances") or {}).get("publisherEarningsUsdc")
-        try:
-            total = float(raw_total) if raw_total not in (None, "") else None
-        except (TypeError, ValueError):
-            total = None
         now = time.time()
-        with self._mine_lock:
-            if total is not None:
-                self._income = income_mod.advance(self._income, total, now)
-            inc = income_mod.fields(self._income)
+        inc = self._advance_income(pool, now)
         with self.lock:
             changed = (pool != self.mine.get("pool")) or (asks != self.mine.get("asks"))
             self.mine = {"ts": now, "pool": pool, "asks": asks, "ask_rows": ask_rows,
@@ -1643,10 +1704,26 @@ class Console:
                 self.log.warn(f"读额度窗口失败（这一轮剩余积分只按单窗口算，会偏小）: "
                               f"{type(e).__name__}: {e}")
         agg = pool_mod.aggregate(rows, summary or None, now, windows=windows)
+        # 每个账号各自的计数 + 剩余积分（弹窗「点开看每个账户」用；不额外发请求）
+        per: dict = {}
+        by_acct: dict = {}
+        primary = (accounts_mod.accounts(self.cfg) or [("", "")])[0][0]
+        for r in rows:
+            if isinstance(r, dict):
+                by_acct.setdefault(str(r.get("_acct") or primary), []).append(r)
+        for acct, sub in by_acct.items():
+            one = pool_mod.aggregate(sub, None, now, windows=windows)
+            per[acct] = {
+                "counts": {k: one.get(k) for k in ("total", "onsale", "valid", "invalid",
+                                                   "drained", "cooling", "unchecked")},
+                "remaining": (one.get("remaining") or {}).get("all"),
+                "limit": (one.get("limit") or {}).get("all"),
+                "pct": (one.get("pct") or {}).get("all"),
+            }
         old = self._acct.get("agg") or {}
         changed = any(old.get(k) != agg.get(k)
                       for k in ("total", "onsale", "valid", "invalid", "drained", "remaining"))
-        self._acct = {"ts": now, "agg": agg, "error": ""}
+        self._acct = {"ts": now, "agg": agg, "per": per, "error": ""}
         if changed:
             self.bump()
         return agg
@@ -2108,6 +2185,8 @@ class Console:
             "deskPatched": self._desk.get("patched", 0),
             # 账号池：账号数量 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分
             "accounts": self._acct.get("agg") or pool_mod.empty(),
+            # 每个平台账号的明细：状态条上的余额/账号/积分/周期收入都是它们的**总和**
+            "perAccount": self.per_account(),
             "accountsAge": (round(time.time() - self._acct["ts"], 1)
                             if self._acct.get("ts") else None),
             # 平台切换器：slug / 前缀 / 模型数 / 当前卖法（多平台各认各的）

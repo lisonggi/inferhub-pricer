@@ -2,6 +2,25 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [6.8.1] - 2026-12-10
+
+### 余额 / 账号 / 积分 / 周期收入 = 各账户之和；点一下看每个账户
+
+- **收入按账号各记一份再相加**。以前是拿"合并后的余额"算速率：多加一把 key，余额
+  突然变多 → 状态条上凭空多出一大笔"收入"。现在每个账号一份滑动窗口，总量 = 各账户之和；
+  新加的账号还没攒够两笔读数时显示 `—`（不拿一半的账号冒充全部）；删掉的 key 立刻移出。
+  `income.advance(..., sig=账号)` 换账号集合就重开窗口；`income.combine()` 负责求和。
+- 账号数 / 在售 / 有效 / 失效 / 耗尽 / 剩余积分本来就是**合并后的总和**（`MultiHub.pool()`），
+  这次补上每个账号的明细：`refresh_accounts` 顺手按 `_acct` 分组聚合（不额外发请求）。
+- **点一下看每个账户**：钱包（收益 / 余额）、收入数字、「每账户」按钮 → 弹出明细表
+  （账户、收益/余额、周期收入、账号数、剩余积分），底部合计与状态条同一份读数。
+- 额度百分比仍是**按账号数加权**，不是相加（百分比相加没有意义）。
+
+判据：`tests/test_income.py::TestIncomeCombine`、`test_changing_the_account_set_restarts_the_window`、
+`tests/test_pool.py::TestAggregate::test_splitting_the_same_rows_by_account_adds_up`、
+`tests/test_server.py::TestMine::test_income_only_counts_the_accounts_still_configured`。
+测试 758 -> 765；版本 6.8.0 -> 6.8.1。
+
 ## [6.8.0] - 2026-12-10
 
 ### 多账号：`api_keys`（多把 config 类型密钥，一条决策、同时下发）

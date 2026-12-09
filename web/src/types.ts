@@ -1,5 +1,23 @@
 export type Mode = "dry" | "live"
 
+/** 一个平台账号的明细（状态条上那几个数 = 这些行加起来）。 */
+export interface PerAccount {
+  id: string
+  /** 脱敏后的 key（哪一把） */
+  masked: string
+  /** 平台累计收益（USD，null = 没读到） */
+  earnings: number | null
+  /** 消费余额（USD） */
+  balance: number | null
+  income?: { perSecond: number | null; usd: number | null; span: number; total?: number | null }
+  /** 账号数：total / onsale / valid / invalid / drained …（读到之前是空的） */
+  accounts?: Record<string, number | null>
+  /** 剩余积分（全部额度窗口加起来；null = 没读数，不能当 0） */
+  remaining?: number | null
+  limit?: number | null
+  pct?: number | null
+}
+
 export interface Status {
   ok: boolean
   version: string
@@ -11,6 +29,8 @@ export interface Status {
   keyMasked: string
   /** 配置了几个平台账号（多把 key 一起管） */
   keyCount?: number
+  /** 每个平台账号的明细：上面的余额 / 账号 / 积分 / 周期收入都是它们的**总和** */
+  perAccount?: PerAccount[]
   dryRun: boolean
   autoRun: boolean
   intervalSeconds: number
