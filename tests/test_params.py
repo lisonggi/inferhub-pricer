@@ -42,7 +42,8 @@ class TestSpecs(unittest.TestCase):
             self.assertIn(key, CORE_KEYS)
 
     def test_total_count_stays_small(self):
-        self.assertLessEqual(len(SPECS), 32)
+        # 32 -> 33：多账号（`api_keys`）是唯一新增的旋钮；别再往里加策略参数
+        self.assertLessEqual(len(SPECS), 33)
 
     def test_the_discount_range_has_both_ends(self):
         """折扣范围 = 最低折扣 + 最高折扣（用户可设），且不能设反。"""

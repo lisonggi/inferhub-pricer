@@ -223,6 +223,40 @@ class TestBasic(ServerTestBase):
         self.assertEqual(self.get("/api/config")["api_key"], before)
         self.put("/api/config", {"api_key": ""})
 
+    def test_multiple_api_keys_are_masked_and_kept(self):
+        """多账号：值只给掩码，回写掩码不会把 key 弄丢。"""
+        out = self.put("/api/config", {"api_keys": "sk-airo-firstAAAA\nsk-airo-secondBBBB"})
+        self.assertNotIn("api_keys", out["rejected"])
+        cfg = self.get("/api/config")
+        text = json.dumps(cfg, ensure_ascii=False)
+        self.assertNotIn("firstAAAA", text)
+        self.assertNotIn("secondBBBB", text)
+        self.assertEqual(len(cfg["api_keys"]), 2)
+        self.assertTrue(cfg["has_api_keys"])
+        self.assertTrue(cfg["has_key"])
+        # 把掩码列表原样回写（参数页保存整份配置时会这样）—— 不能把 key 清空
+        self.put("/api/config", {"api_keys": cfg["api_keys"]})
+        after = self.get("/api/config")
+        self.assertEqual(len(after["api_keys"]), 2)
+        self.assertEqual(len(self.console.api_keys()), 2)
+        self.put("/api/config", {"api_keys": []})
+        self.assertEqual(len(self.get("/api/config")["api_keys"]), 0)
+
+    def test_hub_is_a_multi_hub_when_there_are_several_keys(self):
+        """两把 key -> 一个 MultiHub（行情只读主账号、写入同时下发）。"""
+        from inferhub_pricer import accounts as acc_mod
+        c = object.__new__(srv.Console)
+        c.cfg = {"api_key": "sk-airo-key1", "api_keys": ["sk-airo-key2"],
+                 "base_url": "https://inferhub.dev/api",
+                 "max_requests_per_minute": 90}
+        c.demo, c.hub, c._hub_sig = False, None, None
+        c.log = self.console.log
+        hub = c.get_hub()
+        self.assertIsInstance(hub, acc_mod.MultiHub)
+        self.assertEqual(len(hub.hubs), 2)
+        self.assertEqual(hub.hubs[0].key, "sk-airo-key1")     # 主账号在最前
+        self.assertEqual(hub.limiter.per_minute, 180)          # 每个账号各自 90/分钟
+
     def test_config_whitelist_and_validation(self):
         r = self.put("/api/config", {"max_pct_off": 80, "bogus": 1})
         self.assertEqual(r["applied"], {"max_pct_off": 80.0})

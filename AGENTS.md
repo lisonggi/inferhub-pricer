@@ -442,6 +442,17 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
   账号池 ~2 + 行情 2）。平台是 **100/分钟/账号、与 MCP / 同一把 key 的其它工具共用**：
   2026-12-07 我们把"在售"改成每拍读（+10/min）就撞出整晚的 429，退避期间撮合簿旧 16~20 秒。
   **加任何轮询前先算这笔账**；429 时 `RateLimiter` 会自动把上限再降 5（最低 30）。
+- **多把 key = 多个平台账号，但只有一条决策**（`accounts.py` 的 `MultiHub`）：
+  `api_key` 是主账号，`api_keys` 是其余的（config 类型密钥，一行一个）。
+  两个账号卖同一个模型时，各自算价会互相压价（我几百个号 vs 对手几家，每让 0.1pp
+  是我自己亏几份），所以**一条决策、同时下发**到「开着这个模型」的账号。
+  读的账也要算清：`/market`、目录卡里的公开撮合簿是**全市场同一份**，只读主账号一次；
+  账号自己的数据（`/publisher/pool`、`asks`、`ledger`、`providers`、`analytics`）各读一次
+  再合并（账号数/在售/余额/成交**相加**；剩余额度按账号数加权，不能相加）。
+  每个 key 有自己的 `RateLimiter`（平台的 100/分钟是**按账号**算的）——
+  `status.apiCap` 是各账号之和，`apiPerMin` 也是之和，别拿它跟单账号的 100 比。
+  成交流水的 `id` 是**各账号各自递增**的，去重必须按 `(账号, id)`（`Ledger.last_id` 是 dict）。
+  换 key / 加账号只在参数页（secret 卡片），前端回传的是掩码列表，`validate_patch` 会忽略。
 - 实测延迟基线（同一台服务器，2026-11-28）：一轮演练 **0.9s**（旧版 3.2s），
   24 个模型全量改价 **~1s**（旧版 ~6s）。改完这一块务必重新量，别让本地 CPU 空转回来
   （踩过的坑：演练逐行 `copy.deepcopy(整份 state)`，一行 67ms，24 行就是 1.5 秒）
@@ -481,6 +492,7 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 | `inferhub_pricer/ai.py` | **AI 决策**：提示词 / OpenAI 兼容调用 / 容错解析 / 过期与退避 / `Planner` | 只产出"目标折扣"，**不许**碰护栏；失败必须返回空（回落档位），绝不抛到定价路径上 |
 | `inferhub_pricer/learning.py` | **自我学习**：每拍记「我在这个价挂了多久、出了几单」→ 各价位的实测成交速率（24 小时半衰期） | 纯事实、**不产生价格**；只记自己的成交；有上限（12 档/模型、14 天未见的整条丢掉） |
 | `inferhub_pricer/feed.py` | 读：撮合簿 / 我的报价 / 成交流水（`collect` 一次性 + 三个独立入口） | 三条读节拍不同（3s / 7s / 30s）；成交扫描只在这里 |
+| `inferhub_pricer/accounts.py` | **多账号**：`api_keys` -> `MultiHub`（行情只读一份；pool/asks/ledger/providers 合并；写入按模型分发） | 一个 MultiHub 就是一个 hub：`Engine`/`session`/`writer` 不用改；成交流水按 `(账号, id)` 去重 |
 | `inferhub_pricer/writer.py` | 写：合并 / HTTP 并发 / **状态串行**记账 / 回读校验（5 秒合并、同模型 60 秒最多重试 2 次） | 唯一写入口；`manual_ask` 也应走它 |
 | `inferhub_pricer/session.py` | 实时调度：一拍一拍地跑（`PricingSession`），`REALTIME` 策略在这里 | 没有"轮"；`Policy` 是两条路唯一的差异点 |
 | `inferhub_pricer/concurrent.py` | `gather()`：互不依赖的读一次并发打完 | 单个读失败只影响自己 |

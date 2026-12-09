@@ -9,6 +9,8 @@ export interface Status {
   dataDir?: string
   hasKey: boolean
   keyMasked: string
+  /** 配置了几个平台账号（多把 key 一起管） */
+  keyCount?: number
   dryRun: boolean
   autoRun: boolean
   intervalSeconds: number
@@ -328,6 +330,8 @@ export interface LogLine {
 
 export interface Config {
   api_key: string
+  /** 更多平台账号（config 类型密钥）：一条决策、同时下发；行情只读一次 */
+  api_keys?: string[]
   has_key: boolean
   dry_run: boolean
   auto_run: boolean

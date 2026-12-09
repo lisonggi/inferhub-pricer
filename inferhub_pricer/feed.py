@@ -104,13 +104,16 @@ def read_sales(hub, state: dict, log: Optional[Log] = None,
     store = Store(state)
     ledger = store.ledger()
     by_model, counts = ledger.by_model, ledger.counts
-    watermark, last_id0 = ledger.watermark, ledger.last_id
+    watermark, last_id0 = ledger.watermark, dict(ledger.last_id or {})
     consumed: set = set()
 
     def _seen(row) -> bool:
         rid = _i(row.get("id"))
         stamp = ts(row.get("created_at"))
-        if rid is not None and last_id0 and rid <= last_id0:
+        acct = str(row.get("_acct") or "")
+        # id 是**各账号各自递增**的：多账号时必须按账号比（单账号时 acct="" 与老数据一致）
+        last = int(last_id0.get(acct) or last_id0.get("") or 0)
+        if rid is not None and last and rid <= last:
             return True
         return stamp is not None and stamp <= watermark
 
@@ -118,9 +121,10 @@ def read_sales(hub, state: dict, log: Optional[Log] = None,
         rid = _i(row.get("id"))
         if rid is None:
             return False
-        if rid in consumed:
+        key = (str(row.get("_acct") or ""), rid)
+        if key in consumed:
             return True
-        consumed.add(rid)
+        consumed.add(key)
         return False
 
     fresh = 0
@@ -154,7 +158,8 @@ def read_sales(hub, state: dict, log: Optional[Log] = None,
             amount = _f(row.get("amount_usdc"))
             if amount is not None and str(row.get("direction") or "credit") != "credit":
                 amount = -amount
-            ledger.add(stamp, model, amount=amount, row_id=row.get("id"))
+            ledger.add(stamp, model, amount=amount, row_id=row.get("id"),
+                       acct=str(row.get("_acct") or ""))
             new_by_model[model] = new_by_model.get(model, 0) + 1
             fresh += 1
         if page == 1 and oldest is not None and newest is not None and newest > oldest:

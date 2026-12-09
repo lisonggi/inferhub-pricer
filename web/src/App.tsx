@@ -906,7 +906,12 @@ export default function App() {
           {/* 金额（收益 / 余额 / 待结）只在状态条的「钱包」里显示一处；
               「刷新收入」按钮在「收入」旁边（状态条第二行）。这里只留身份与 key */}
           <span className="num ml-auto flex items-center gap-2">
-            <span title="这把 key（脱敏）">{status?.keyMasked}</span>
+            <span title={status?.keyCount && status.keyCount > 1
+              ? `${status.keyCount} 个平台账号（主账号的 key 脱敏显示）`
+              : "这把 key（脱敏）"}>
+              {status?.keyMasked}
+              {status?.keyCount && status.keyCount > 1 ? ` · ${status.keyCount} 个账号` : ""}
+            </span>
           </span>
         </div>
       )}
