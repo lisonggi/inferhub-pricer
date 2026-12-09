@@ -2,6 +2,23 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [6.8.2] - 2026-12-09
+
+### 修多账号下实时定价每拍失败（`_LimiterShim` 缺 `remaining`）+ 收入基线
+
+线上实测（6.8.1，2 把 key）：`实时定价这一拍失败（继续）：AttributeError:
+'_LimiterShim' object has no attribute 'remaining'` —— 每 4 秒一条，界面 0 行。
+
+`session.py` 用 `hub.limiter.blocked_for() / remaining()` 判断"额度紧不紧张"；
+多账号的门面只实现了 `used() / per_minute`。现在补齐（各账号之和），并加测试
+`test_accounts.py::test_limiter_shim_has_everything_the_scheduler_calls`。
+
+顺带：状态条的收入读数改成**从每账号的 mark 重新合**（`income.combine`），不再读
+`state["income"]`（那是引擎按"合并余额"记的，换 key 时会把差额当成收入：
+线上出现过 `$132.34` 的假增量）。
+
+测试 766 -> 767；版本 6.8.1 -> 6.8.2。
+
 ## [6.8.1] - 2026-12-10
 
 ### 余额 / 账号 / 积分 / 周期收入 = 各账户之和；点一下看每个账户

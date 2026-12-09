@@ -20,12 +20,16 @@ from inferhub_pricer.api import ApiError
 
 
 class _Limiter:
-    def __init__(self, used=0):
+    def __init__(self, used=0, remaining=90):
         self.per_minute = 90
         self._used = used
+        self._remaining = remaining
 
     def used(self):
         return self._used
+
+    def remaining(self):
+        return max(0, self._remaining - self._used)
 
     def blocked_for(self):
         return 0.0
@@ -232,6 +236,21 @@ class TestMultiHubReads(unittest.TestCase):
         self.hub.market()
         self.assertEqual((self.a.calls, self.b.calls), (1, 0),
                          "行情是全市场同一份：只读主账号")
+
+    def test_limiter_shim_has_everything_the_scheduler_calls(self):
+        """`session.py` 用 `hub.limiter.blocked_for() / remaining()`；少一个整拍就失败。
+
+        2026-12-09 线上：`_LimiterShim` 少了 `remaining`，多账号时实时定价每一拍都抛
+        AttributeError，界面一行都没有。
+        """
+        lim = self.hub.limiter
+        self.assertEqual(lim.per_minute, 180)          # 每个账号各自 90/分钟
+        self.assertEqual(lim.used(), 0)
+        self.assertEqual(lim.remaining(), 180)
+        self.assertEqual(lim.blocked_for(), 0.0)
+        self.a.limiter._used = 3
+        self.assertEqual(lim.used(), 3)
+        self.assertEqual(lim.remaining(), 177)
 
     def test_catalog_uses_primary_and_adds_upstreams_only_it_lacks(self):
         self.hub.pool()                      # 先知道每个账号有哪些 upstream

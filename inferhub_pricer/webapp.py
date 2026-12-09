@@ -368,9 +368,11 @@ class Console:
         self._hub_sig = None
         self._verify: tuple[float, dict] | None = None
         # 收入速率：上一次"读到余额"的时刻 + 累计值（演练 / 刷新也算一次读数）
-        # 多账号：**按账号各记一份**，显示的总量 = 各账号之和（加 / 删 key 不会凭空多出收入）
-        self._income: dict = dict((self.state or {}).get("income") or {})
+        # 多账号：**按账号各记一份**，显示的总量 = 各账号之和（加 / 删 key 不会凭空多出收入）。
+        # `state["income"]` 是引擎整轮用的合并读数，口径是"合并余额"，不能拿来当状态条
+        # 的数（换 key 会跳一大笔），所以这里从 per-account 的 mark 重新合。
         self._income_acct: dict = dict((self.state or {}).get("incomeByAccount") or {})
+        self._income: dict = income_mod.combine(self._income_acct.values())
         self._mine_lock = threading.Lock()      # 保护 _income（ticker 和跑一轮都会推进它）
         self.mine: dict = {"ts": 0.0, "pool": {}, "asks": {}, "error": ""}
         # 挂单/决策的刷新统计：ticks = 读了几次簿，patched = 有几轮真的改了行上的市场数字。

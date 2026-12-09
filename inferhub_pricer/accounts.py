@@ -111,7 +111,12 @@ def _sum_nums(a: dict, b: dict, skip: Sequence[str] = ()) -> dict:
 
 
 class _LimiterShim:
-    """状态条要的 `limiter.used()` —— 多账号时是各账号之和。"""
+    """状态条 / 调度要的 `hub.limiter` —— 多账号时是各账号之和。
+
+    ⚠ 接口要和 `transport.RateLimiter` 对齐：`session.py` 会调 `blocked_for()` 和
+    `remaining()`（漏一个就整拍失败 —— 2026-12-09 线上：`_LimiterShim` 没有
+    `remaining`，多账号时实时定价每一拍都抛 AttributeError，界面一行都没有）。
+    """
 
     def __init__(self, hubs: Sequence[Any]):
         self.hubs = list(hubs)
@@ -133,17 +138,30 @@ class _LimiterShim:
                     pass
         return total
 
+    def remaining(self) -> int:
+        """这一分钟还能打几次（各账号之和）—— 调度用它判断"额度紧张"。"""
+        total = 0
+        for h in self.hubs:
+            lim = getattr(h, "limiter", None)
+            fn = getattr(lim, "remaining", None)
+            if callable(fn):
+                try:
+                    total += int(fn())
+                except Exception:            # noqa: BLE001
+                    pass
+        return total
+
     def blocked_for(self) -> float:
+        worst = 0.0
         for h in self.hubs:
             lim = getattr(h, "limiter", None)
             fn = getattr(lim, "blocked_for", None)
             if callable(fn):
                 try:
-                    if fn():
-                        return float(fn())
+                    worst = max(worst, float(fn()))
                 except Exception:            # noqa: BLE001
                     pass
-        return 0.0
+        return worst
 
 
 # ---------------------------------------------------------------------------
