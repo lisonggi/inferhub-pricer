@@ -1707,14 +1707,21 @@ class Console:
                               f"{type(e).__name__}: {e}")
         agg = pool_mod.aggregate(rows, summary or None, now, windows=windows)
         # 每个账号各自的计数 + 剩余积分（弹窗「点开看每个账户」用；不额外发请求）
+        # 计数要用**该账号自己的平台摘要**（/publisher/pool 的 upstreams/totals）：
+        # 账号行里的 drainedUntil 是"窗口重置时刻"，和平台判定的 routable 不一致
+        # （2026-12-09 实测：行说 11 个耗尽，平台说 11 个在售），两套口径一混，
+        # 「各账户之和」就对不上「总量」。
         per: dict = {}
         by_acct: dict = {}
         primary = (accounts_mod.accounts(self.cfg) or [("", "")])[0][0]
+        pool_by_acct = {str(p.get("id") or ""): (p.get("pool") or {})
+                        for p in self._account_pools(summary)}
         for r in rows:
             if isinstance(r, dict):
                 by_acct.setdefault(str(r.get("_acct") or primary), []).append(r)
         for acct, sub in by_acct.items():
-            one = pool_mod.aggregate(sub, None, now, windows=windows)
+            one = pool_mod.aggregate(sub, pool_by_acct.get(acct) or None, now,
+                                     windows=windows)
             per[acct] = {
                 "counts": {k: one.get(k) for k in ("total", "onsale", "valid", "invalid",
                                                    "drained", "cooling", "unchecked")},
