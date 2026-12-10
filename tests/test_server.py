@@ -223,6 +223,67 @@ class TestBasic(ServerTestBase):
         self.assertEqual(self.get("/api/config")["api_key"], before)
         self.put("/api/config", {"api_key": ""})
 
+    def test_changing_the_key_drops_the_old_account_state(self):
+        """换 key = 换账户：旧行情 / 账号池 / 收入 / 实时定价都不能继续用。
+
+        2026-12-10 线上：换了 key，状态条已经是新账户，出价台还是旧账户的行 ——
+        实时定价的 session 在启动时抓着一份 hub，`update_cfg` 只清了 self.hub。
+        """
+        c = self.console
+        saved_cfg = dict(c.cfg)
+        saved = {"demo": c.demo, "hub": c.hub, "sig": c._hub_sig, "last": c.last,
+                 "acct": c._acct, "income": c._income, "mine": c.mine,
+                 "state_income": c.state.get("income"), "live": c._live,
+                 "live_ts": c._live_ts, "session": c.session,
+                 "session_sig": c._session_sig}
+        retired = []
+        orig_retire = c.retire_stale_session
+        c.retire_stale_session = lambda: (retired.append(1), True)[1]
+        c.last = {"rows": [{"model": "cc/a"}], "ts": 1.0}
+        c._acct = {"ts": 1.0, "agg": {"total": 7}, "error": ""}
+        c._income = {"total": 9.9}
+        try:
+            c.update_cfg({"api_key": "sk-airo-newkey-9999"})
+            self.assertIsNone(c.last, "旧账户的行必须清掉")
+            self.assertEqual(c._income, {})
+            self.assertEqual((c._acct.get("agg") or {}).get("total"), 0)
+            self.assertEqual(c.cfg["api_key"], "sk-airo-newkey-9999")
+            self.assertEqual(len(retired), 1, "跑着的实时定价必须停掉（它还抓着旧 hub）")
+        finally:
+            c.retire_stale_session = orig_retire
+            c.cfg.clear()
+            c.cfg.update(saved_cfg)
+            c.demo, c.hub, c._hub_sig = saved["demo"], saved["hub"], saved["sig"]
+            c.last, c._acct, c._income = saved["last"], saved["acct"], saved["income"]
+            c.mine, c._live, c._live_ts = saved["mine"], saved["live"], saved["live_ts"]
+            c.session, c._session_sig = saved["session"], saved["session_sig"]
+            c.state["income"] = saved["state_income"]
+
+    def test_retire_stale_session_only_after_the_connection_changed(self):
+        c = self.console
+        saved_cfg = dict(c.cfg)
+        saved_session, saved_sig = c.session, c._session_sig
+
+        class S:
+            stopped = False
+
+            def stop(self):
+                self.stopped = True
+
+        s = S()
+        c.session, c._session_sig = s, c._conn_sig()
+        try:
+            self.assertFalse(c.retire_stale_session(), "没变就不该动它")
+            self.assertFalse(s.stopped)
+            c.cfg["api_key"] = "sk-airo-other1"
+            self.assertTrue(c.retire_stale_session())
+            self.assertTrue(s.stopped)
+            self.assertIsNone(c.session)
+        finally:
+            c.cfg.clear()
+            c.cfg.update(saved_cfg)
+            c.session, c._session_sig = saved_session, saved_sig
+
     def test_config_whitelist_and_validation(self):
         r = self.put("/api/config", {"max_pct_off": 80, "bogus": 1})
         self.assertEqual(r["applied"], {"max_pct_off": 80.0})

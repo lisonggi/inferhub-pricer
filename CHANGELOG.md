@@ -2,6 +2,26 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [6.7.45] - 2026-12-10
+
+### 换 key 后出价台还在用旧账户（实时定价抓着旧 hub）
+
+现象（2026-12-10 线上）：换了一把 key，状态条上的 key / 账号已经变了，出价台还是旧账户的行。
+
+原因：`update_cfg` 只清了 `self.hub`；实时定价的 `PricingSession` 在启动时就抓着一份 hub，
+`_session_loop` 只看"开 / 关"，**不会因为换 key 重建** —— 于是行情、挂单、改价全还打在旧账户上。
+
+改法：
+
+- `_conn_sig()`（key / base_url / 限速 / 传输 / 证书）统一给 hub 与 session 用；
+  `retire_stale_session()` 在指纹变了时停掉旧 session，下一拍用新 hub 重建。
+- 换 key 时同时清掉账户级缓存：行（`last`）、账号池（`_acct`）、收入（`_income` /
+  `state["income"]`）、`mine`、`_live`，并立刻停掉旧 session（不再等下一拍）。
+
+判据：`tests/test_server.py::TestBasic::test_changing_the_key_drops_the_old_account_state` /
+`::test_retire_stale_session_only_after_the_connection_changed`。
+测试 733 -> 735；版本 6.7.44 -> 6.7.45。
+
 ## [6.7.44] - 2026-12-08
 
 ### 引擎不再替用户"重新上架"平台已停用的模型（"全部停售"永远被自己打回来）

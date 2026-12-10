@@ -391,6 +391,7 @@ class Console:
         self.timeline = timeline_mod.Timeline(
             [Path(log_path + ".1"), Path(log_path)] if log_path else [])
         self.session = None                  # 实时定价（realtime_repricing 打开时才有）
+        self._session_sig = self._conn_sig()  # 这拍 session 用的连接指纹（换 key 要对不上）
         # AI 决策的记忆：整个控制台共用一份（实时一拍与手动跑一轮看到同一批目标价）
         self.planner = ai_mod.Planner(self.cfg, self.log)
         self.ai_job: dict = {"state": "idle"}
@@ -496,9 +497,11 @@ class Console:
         """盯住开关：打开就起实时定价，关掉就停。切换在拍边界生效（先收尾再交接）。"""
         while True:
             try:
+                self.retire_stale_session()      # 换了 key / 限速：先停掉旧的，再用新 hub 重建
                 if self._realtime():
                     if self.session is None:
                         self.session = self._make_session()
+                        self._session_sig = self._conn_sig()
                         self.session.start()
                         self.log.info("实时定价已启动：撮合簿一变就给每个模型重算"
                                       + ("（演练模式：只算不下发）"
@@ -629,7 +632,19 @@ class Console:
             self.hub = None
             self._hub_sig = None
             self._verify = None
-            self.log.info("已填入真实 API key，退出 DEMO 模式")
+            # 换 key = 换了**账户**：上一家的行情 / 挂单 / 账号池 / 收入全都不适用。
+            # 2026-12-10 线上：状态条已经是新 key，出价台却还是旧账户的行与价格。
+            self.last = None
+            self.mine = {"ts": 0.0, "pool": {}, "asks": {}, "error": ""}
+            self._acct = {"ts": 0.0, "agg": pool_mod.empty(0.0), "error": ""}
+            self._income = {}
+            self.state["income"] = {}
+            self._live, self._live_ts = {}, 0.0
+            try:
+                self.retire_stale_session()   # 跑着的实时定价还抓着旧 hub，立刻停掉
+            except Exception as e:            # noqa: BLE001
+                self.log.warn(f"停掉旧连接上的实时定价失败（稍后自动重建）: {e}")
+            self.log.info("已填入真实 API key：账户变了，行情 / 账号池 / 收入按新账户重读")
         self._write_cfg()
         self._wake.set()
         self.bump()
@@ -684,15 +699,24 @@ class Console:
                     "lines": [r for r in self.records if r.get("seq", 0) > since_seq]}
 
     # ---------- hub / key ----------
+    def _conn_sig(self) -> tuple:
+        """「怎么连平台」的指纹：变了就必须重建 hub **并重启实时定价**。
+
+        2026-12-10 线上：用户换了一把 key，状态条上的 key/账号都变了，但出价台还是旧账户的
+        那一套 —— 实时定价的 `PricingSession` 在启动时就抓着一份 hub，`update_cfg` 只清了
+        `self.hub`，跑着的 session 还在用旧 key 读行情、改价。
+        """
+        return (self.cfg.get("api_key"), self.cfg.get("base_url"),
+                int(self.cfg.get("max_requests_per_minute") or 90),
+                str(self.cfg.get("transport") or "auto"),
+                bool(self.cfg.get("insecure_tls")))
+
     def get_hub(self):
         if self.demo and self.hub is not None:
             return self.hub
         # 配置里任何会影响"怎么连"的项变了都要重建 hub（尤其是限速：
         # 以前只比 api_key / base_url，用户在界面上把限速从 25 调到 90 根本不生效）
-        sig = (self.cfg.get("api_key"), self.cfg.get("base_url"),
-               int(self.cfg.get("max_requests_per_minute") or 90),
-               str(self.cfg.get("transport") or "auto"),
-               bool(self.cfg.get("insecure_tls")))
+        sig = self._conn_sig()
         if self.hub is None or sig != self._hub_sig:
             self.hub = Hub(
                 self.cfg.get("base_url") or "https://inferhub.dev/api",
@@ -703,6 +727,20 @@ class Console:
                 insecure_tls=bool(self.cfg.get("insecure_tls", False)))
             self._hub_sig = sig
         return self.hub
+
+    def retire_stale_session(self) -> bool:
+        """连接指纹变了就停掉实时定价（下一拍由 `_session_loop` 用新 hub 重建）。
+
+        返回 True = 刚刚停掉了一个还在用旧 key 的 session。
+        """
+        sig = self._conn_sig()
+        if self.session is None or sig == self._session_sig:
+            return False
+        self.session.stop()
+        self.session = None
+        self._session_sig = sig
+        self.log.warn("连接参数变了（换了 key / 限速 / 传输方式）：实时定价已停，按新配置重建")
+        return True
 
     def verify_key(self, force: bool = False) -> dict:
         if self.demo:
