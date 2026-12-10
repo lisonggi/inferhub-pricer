@@ -161,7 +161,7 @@ export const api = {
   // ---- 账号管理 ----
   accounts: (slug = "") =>
     req<AccountList>(`/api/accounts${slug ? `?slug=${encodeURIComponent(slug)}` : ""}`),
-  accountAdd: (p: { slug: string; keys: string; labelPrefix?: string; acct?: string }) =>
+  accountAdd: (p: { slug: string; keys: string; labelPrefix?: string }) =>
     req<{ created: number; failed: number }>("/api/accounts/add", {
       method: "POST",
       body: JSON.stringify(p),
@@ -197,8 +197,6 @@ export interface ProviderAccount {
   id: string
   name: string
   upstreamSlug: string
-  /** 这个号属于哪个平台账号（多把 key 时才有；空 = 主账号） */
-  acct?: string
   enabled: boolean
   status: string | null
   /** 已用 %（按**全部额度窗口**算；没有读数时退回平台报的单窗口值） */

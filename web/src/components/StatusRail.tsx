@@ -28,8 +28,6 @@ interface Props {
   onMode: (live: boolean) => void
   onTheme: (t: Theme) => void
   onAccounts: () => void
-  /** 点钱包 / 收入 / 账号池这几个数：弹出「每个账户」明细（总量 = 各账户之和） */
-  onAccountsDetail?: () => void
   /** 真的去市场读一遍，同时把我的挂单 / 余额 / 收入重新拉一遍（不写价） */
   onRefresh: () => void
   /** 只读一遍余额 / 收益 / 我的报价（不跑市场、不改价）：按钮就长在「收入」旁边 */
@@ -161,11 +159,9 @@ function fmtSpan(seconds: number): string {
  * 钱包：收益（平台累计）+ 余额（消费）。合成一个元素而不是两个 Counter ——
  * 状态条本来就挤，两个"标签+数字"要多占一格。
  */
-function WalletBadge({ balances, mineAge, onOpen }: {
+function WalletBadge({ balances, mineAge }: {
   balances?: Record<string, string>
   mineAge?: number | null
-  /** 点一下看每个账户的余额明细（总量 = 各账户之和） */
-  onOpen?: () => void
 }) {
   const earn = Number(balances?.publisherEarningsUsdc ?? balances?.publisher_earnings ?? 0)
   const cash = Number(balances?.consumerBalanceUsdc ?? balances?.consumer_balance ?? 0)
@@ -174,14 +170,11 @@ function WalletBadge({ balances, mineAge, onOpen }: {
     ? `，${Math.max(0, mineAge).toFixed(0)} 秒前读到`
     : ""
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      disabled={!onOpen}
-      className="flex items-baseline gap-1 disabled:cursor-default"
+    <span
+      className="flex items-baseline gap-1"
       title={`平台累计收益 $${fmtUsd(earn)}；消费余额 $${fmtUsd(cash)}${
         pending ? `；待结 $${fmtUsd(pending)}` : ""
-      }（后台每 6 秒读一次${age}${onOpen ? "；点一下看每个账户" : ""}）`}
+      }（后台每 6 秒读一次${age}）`}
     >
       <span className="text-[10px] uppercase tracking-wide text-muted-foreground">钱包</span>
       <AnimatedNumber
@@ -195,7 +188,7 @@ function WalletBadge({ balances, mineAge, onOpen }: {
       {pending > 0 && (
         <span className="text-[10px] text-muted-foreground">· 待结 ${fmtFixed(pending, 6)}</span>
       )}
-    </button>
+    </span>
   )
 }
 
@@ -206,14 +199,12 @@ function WalletBadge({ balances, mineAge, onOpen }: {
  * （后台 6 秒一次 / 用户点一下「刷新收入」）就重算一遍，6 秒级的抖动被摊平。
  * 单位可切 秒 / 分 / 时；「刷新收入」按钮就在旁边 —— 同类的东西放一起。
  */
-function IncomeMeter({ perSecond, usd, span, onRefresh, busy, onOpen }: {
+function IncomeMeter({ perSecond, usd, span, onRefresh, busy }: {
   perSecond?: number | null
   usd?: number | null
   span?: number
   onRefresh?: () => void
   busy?: boolean
-  /** 点收入数字看每个账户的收入明细（总量 = 各账户之和） */
-  onOpen?: () => void
 }) {
   const [unit, pick] = useIncomeUnit()
   const found = INCOME_UNITS.find(([k]) => k === unit) ?? INCOME_UNITS[0]
@@ -265,23 +256,15 @@ function IncomeMeter({ perSecond, usd, span, onRefresh, busy, onOpen }: {
       }
     >
       <span className="text-[10px] uppercase tracking-wide text-muted-foreground">收入</span>
-      <button
-        type="button"
-        onClick={onOpen}
-        disabled={!onOpen}
-        title={onOpen ? "点一下看每个账户的收入" : undefined}
-        className="disabled:cursor-default"
-      >
-        <AnimatedNumber
-          value={rate}
-          format={(v) => `$${fmtFixed(v, dp)}`}
-          className={cn(
-            // 固定宽度：数字滚动/位数变化时，后面的「/ 秒」「刷新收入」不会跟着左右跳
-            "num inline-block min-w-[9ch] text-[13px] font-semibold",
-            trend === "rise" ? "text-rise" : trend === "fall" ? "text-fall" : "brass"
-          )}
-        />
-      </button>
+      <AnimatedNumber
+        value={rate}
+        format={(v) => `$${fmtFixed(v, dp)}`}
+        className={cn(
+          // 固定宽度：数字滚动/位数变化时，后面的「/ 秒」「刷新收入」不会跟着左右跳
+          "num inline-block min-w-[9ch] text-[13px] font-semibold",
+          trend === "rise" ? "text-rise" : trend === "fall" ? "text-fall" : "brass"
+        )}
+      />
       <span className="text-[10px] text-muted-foreground">/ {label}</span>
       <span className="ml-0.5 flex overflow-hidden rounded-sm border border-border"
             role="group" aria-label="收入速率的单位">
@@ -615,15 +598,13 @@ export function StatusRail(props: Props) {
             tone={(sum?.mismatch ?? 0) > 0 ? "down" : "up"}
             title={`回读校验通过 ${sum?.verified ?? 0} 个${sum?.mismatch ? `，不一致 ${sum.mismatch} 个` : ""}`}
           />
-          <WalletBadge balances={status?.balances} mineAge={status?.mineAge}
-                       onOpen={props.onAccountsDetail} />
+          <WalletBadge balances={status?.balances} mineAge={status?.mineAge} />
           <IncomeMeter
             perSecond={status?.income?.perSecond ?? sum?.incomePerSecond}
             usd={status?.income?.usd ?? sum?.incomeUsd}
             span={status?.income?.span ?? sum?.incomeSpan}
             onRefresh={props.onRefreshIncome}
             busy={props.incomeBusy}
-            onOpen={props.onAccountsDetail}
           />
           {halted > 0 && (
             <Counter

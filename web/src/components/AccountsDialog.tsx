@@ -39,8 +39,6 @@ export function AccountsDialog({
   const [picked, setPicked] = useState<Set<string>>(new Set())
   /** 新增到哪个平台：选了平台就用它，否则用下拉框选 */
   const [target, setTarget] = useState(slug || slugs[0] || "")
-  /** 新增到哪个平台账号（多把 key 时才有）："" = 主账号 */
-  const [acct, setAcct] = useState("")
   const addTo = slug || target || slugs[0] || ""
 
   const slugKey = slugs.join(",")
@@ -49,10 +47,6 @@ export function AccountsDialog({
     else if (!target) setTarget(slugs[0] || "")
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slug, slugKey])
-
-  /** 平台账号（多把 key）：从账号行里认出来，>1 才显示 */
-  const accts = Array.from(new Set(rows.map((r) => r.acct).filter(Boolean))) as string[]
-  const multi = accts.length > 1
 
   const load = useCallback(async () => {
     try {
@@ -88,7 +82,7 @@ export function AccountsDialog({
     if (!keys.trim() || !addTo) return
     setBusy(true)
     try {
-      const out = await api.accountAdd({ slug: addTo, keys, acct: acct || undefined })
+      const out = await api.accountAdd({ slug: addTo, keys })
       toast.success(`已加到 ${addTo}：新增 ${out.created} 个，失败 ${out.failed} 个`)
       setKeys("")
       await load()
@@ -187,7 +181,6 @@ export function AccountsDialog({
                 <TableHead className="w-8" />
                 <TableHead>账号</TableHead>
                 {!slug && <TableHead>平台</TableHead>}
-                {multi && <TableHead>账户</TableHead>}
                 <TableHead>状态</TableHead>
                 <TableHead>剩余</TableHead>
                 <TableHead>已用</TableHead>
@@ -208,9 +201,6 @@ export function AccountsDialog({
                   <TableCell className="max-w-[240px] truncate text-xs">{a.name}</TableCell>
                   {!slug && (
                     <TableCell className="text-xs text-muted-foreground">{a.upstreamSlug}</TableCell>
-                  )}
-                  {multi && (
-                    <TableCell className="num text-[10px] text-muted-foreground">{a.acct || "—"}</TableCell>
                   )}
                   <TableCell>
                     {a.drained ? (
@@ -244,7 +234,7 @@ export function AccountsDialog({
               ))}
               {rows.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={(slug ? 6 : 7) + (multi ? 1 : 0)} className="py-6 text-center text-xs text-muted-foreground">
+                  <TableCell colSpan={slug ? 6 : 7} className="py-6 text-center text-xs text-muted-foreground">
                     没有账号
                   </TableCell>
                 </TableRow>
@@ -274,22 +264,6 @@ export function AccountsDialog({
               </label>
             )}
             {slug && <span className="text-[11px] text-muted-foreground">加到 {slug}</span>}
-            {multi && (
-              <label className="flex items-center gap-1 text-[11px] text-muted-foreground">
-                账户
-                <select
-                  value={acct}
-                  onChange={(e) => setAcct(e.target.value)}
-                  className="rounded-sm border border-input bg-background px-1 py-[2px] text-[11px]"
-                  aria-label="新增到哪个账户"
-                >
-                  <option value="">主账号</option>
-                  {accts.map((a) => (
-                    <option key={a} value={a}>{a}</option>
-                  ))}
-                </select>
-              </label>
-            )}
           </div>
           <textarea
             value={keys}

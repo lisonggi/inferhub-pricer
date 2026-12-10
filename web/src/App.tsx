@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Loader2, RefreshCw } from "lucide-react"
 import { toast } from "sonner"
 
-import { AccountBreakdown } from "@/components/AccountBreakdown"
 import { AccountsDialog } from "@/components/AccountsDialog"
 import { DeskTable } from "@/components/DeskTable"
 import { Inspector } from "@/components/Inspector"
@@ -67,8 +66,6 @@ export default function App() {
   const [priceRow, setPriceRow] = useState<Row | null>(null)
   const [rangeModels, setRangeModels] = useState<string[] | null>(null)
   const [accountsOpen, setAccountsOpen] = useState(false)
-  /** 「每个账户」明细（状态条上的余额 / 账号 / 积分 / 周期收入都是它的合计） */
-  const [breakdownOpen, setBreakdownOpen] = useState(false)
   const [confirmLive, setConfirmLive] = useState(false)
   /**
    * 当前只看哪个平台（"" = 全部）。
@@ -859,7 +856,6 @@ export default function App() {
         onMode={(live) => void toggleMode(live)}
         onTheme={setTheme}
         onAccounts={() => setAccountsOpen(true)}
-        onAccountsDetail={() => setBreakdownOpen(true)}
         strategy={platformInfo?.strategy ?? cfg?.strategy ?? "steady"}
         strategies={
           schema?.fields?.find((f) => f.key === "strategy")?.options?.map((o) => ({
@@ -897,8 +893,7 @@ export default function App() {
       {account && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-3 py-1 text-[11px] text-muted-foreground">
           <PoolBar pool={status?.accounts} slug={platform}
-                   busy={poolBusy} onClearInvalid={clearInvalid}
-                   onDetail={() => setBreakdownOpen(true)} />
+                   busy={poolBusy} onClearInvalid={clearInvalid} />
           {status?.accounts?.total ? (
             <span aria-hidden="true" className="h-3 w-px bg-border" />
           ) : null}
@@ -911,12 +906,7 @@ export default function App() {
           {/* 金额（收益 / 余额 / 待结）只在状态条的「钱包」里显示一处；
               「刷新收入」按钮在「收入」旁边（状态条第二行）。这里只留身份与 key */}
           <span className="num ml-auto flex items-center gap-2">
-            <span title={status?.keyCount && status.keyCount > 1
-              ? `${status.keyCount} 个平台账号（主账号的 key 脱敏显示）`
-              : "这把 key（脱敏）"}>
-              {status?.keyMasked}
-              {status?.keyCount && status.keyCount > 1 ? ` · ${status.keyCount} 个账号` : ""}
-            </span>
+            <span title="这把 key（脱敏）">{status?.keyMasked}</span>
           </span>
         </div>
       )}
@@ -1049,13 +1039,6 @@ export default function App() {
         onOpenChange={setAccountsOpen}
         slug={platform}
         slugs={platforms.map((p) => p.slug)}
-      />
-
-      <AccountBreakdown
-        open={breakdownOpen}
-        onOpenChange={setBreakdownOpen}
-        accounts={status?.perAccount}
-        status={status}
       />
 
       <Dialog open={confirmLive} onOpenChange={setConfirmLive}>

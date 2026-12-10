@@ -35,7 +35,6 @@ from typing import Optional
 
 from .__about__ import __version__ as VERSION
 from .api import PUBLIC_CATALOG_URL, ApiError, Hub, get_public_json, is_not_served
-from . import accounts as accounts_mod
 from . import income as income_mod
 from . import analysis as analysis_mod
 from . import timeline as timeline_mod
@@ -368,11 +367,7 @@ class Console:
         self._hub_sig = None
         self._verify: tuple[float, dict] | None = None
         # 收入速率：上一次"读到余额"的时刻 + 累计值（演练 / 刷新也算一次读数）
-        # 多账号：**按账号各记一份**，显示的总量 = 各账号之和（加 / 删 key 不会凭空多出收入）。
-        # `state["income"]` 是引擎整轮用的合并读数，口径是"合并余额"，不能拿来当状态条
-        # 的数（换 key 会跳一大笔），所以这里从 per-account 的 mark 重新合。
-        self._income_acct: dict = dict((self.state or {}).get("incomeByAccount") or {})
-        self._income: dict = income_mod.combine(self._income_acct.values())
+        self._income: dict = dict((self.state or {}).get("income") or {})
         self._mine_lock = threading.Lock()      # 保护 _income（ticker 和跑一轮都会推进它）
         self.mine: dict = {"ts": 0.0, "pool": {}, "asks": {}, "error": ""}
         # 挂单/决策的刷新统计：ticks = 读了几次簿，patched = 有几轮真的改了行上的市场数字。
@@ -407,7 +402,7 @@ class Console:
     # ---------- 实时定价：一个开关，两条路 ----------
     def _realtime(self) -> bool:
         return (bool(self.cfg.get("realtime_repricing"))
-                and self.has_keys() and not self.demo)
+                and bool(self.cfg.get("api_key")) and not self.demo)
 
     def _make_session(self):
         from .session import PricingSession
@@ -438,79 +433,6 @@ class Console:
         if sig(old) != sig(pool):
             self.bump()
 
-    def _account_pools(self, merged: dict | None = None) -> list:
-        """每个账号最近一次读到的账号池。
-
-        多账号时 `MultiHub.pool()` 里已经顺手存了每个账号那一份（不额外发请求）；
-        单账号就退回"合并 = 主账号"。界面「点开看每个账户」用它拆明细。
-        """
-        hub = self.get_hub()
-        if hasattr(hub, "account_pools"):
-            return hub.account_pools()
-        pairs = accounts_mod.accounts(self.cfg)
-        return [{"id": pairs[0][0] if pairs else "", "pool": merged or self.mine.get("pool") or {}}]
-
-    def _advance_income(self, pool: dict, now: float) -> dict:
-        """按账号推进收入读数，返回给界面的那一份（总量 = 各账号之和）。
-
-        累计余额是**几个账号加起来**的：只用一个合并后的余额去算速率，加一把 key
-        就会凭空多出一大笔"收入"。所以每个账号各记一份窗口，显示时再加起来。
-        """
-        pools = self._account_pools(pool)
-        with self._mine_lock:
-            ids = []
-            for item in pools:
-                acct = str(item.get("id") or "")
-                ids.append(acct)
-                bal = (item.get("pool") or {}).get("balances") or {}
-                raw = bal.get("publisherEarningsUsdc")
-                try:
-                    total = float(raw) if raw not in (None, "") else None
-                except (TypeError, ValueError):
-                    total = None
-                if total is None:
-                    continue
-                self._income_acct[acct] = income_mod.advance(
-                    self._income_acct.get(acct), total, now, sig=acct)
-            # 已经从配置里删掉的 key：它的余额不该再算进总量
-            if len(self._income_acct) > len(ids):
-                self._income_acct = {k: v for k, v in self._income_acct.items() if k in ids}
-            self._income = income_mod.combine(self._income_acct.values())
-            return income_mod.fields(self._income)
-
-    def per_account(self) -> list:
-        """每个平台账号的明细（余额 / 收益 / 收入 / 账号数 / 剩余积分）。
-
-        状态条上的每个数都是这里的**总和**；点一下弹出这张表。
-        """
-        keys = {i: k for i, k in accounts_mod.accounts(self.cfg)}
-        detail = self._acct.get("per") or {}
-        out = []
-        for item in self._account_pools():
-            acct = str(item.get("id") or "")
-            pool = item.get("pool") or {}
-            bal = pool.get("balances") or {}
-            d = detail.get(acct) or {}
-
-            def num(value):
-                try:
-                    return float(value) if value not in (None, "") else None
-                except (TypeError, ValueError):
-                    return None
-
-            out.append({
-                "id": acct,
-                "masked": mask_key(keys.get(acct, "")),
-                "earnings": num(bal.get("publisherEarningsUsdc")),
-                "balance": num(bal.get("consumerBalanceUsdc")),
-                "income": income_mod.fields(self._income_acct.get(acct)),
-                "accounts": d.get("counts") or {},
-                "remaining": d.get("remaining"),
-                "limit": d.get("limit"),
-                "pct": d.get("pct"),
-            })
-        return out
-
     def _apply_session_mine(self, pool: dict, tabs: dict) -> None:
         """实时模式下"我的数据"由 session 读到，这里只负责摆到界面用的形状上。
 
@@ -523,7 +445,15 @@ class Console:
                     if isinstance(r, dict) and r.get("upstreamCatalogModelId")]
             ask_rows[slug] = {r["upstreamCatalogModelId"]: r for r in rows}
             asks[slug] = {r["upstreamCatalogModelId"]: r.get("pctOff") for r in rows}
-        inc = self._advance_income(pool, now)
+        raw_total = (pool.get("balances") or {}).get("publisherEarningsUsdc")
+        with self._mine_lock:
+            try:
+                total = float(raw_total) if raw_total not in (None, "") else None
+            except (TypeError, ValueError):
+                total = None
+            if total is not None:
+                self._income = income_mod.advance(self._income, total, now)
+            inc = income_mod.fields(self._income)
         self.mine = {"ts": now, "pool": pool, "asks": asks, "ask_rows": ask_rows,
                      "income": inc, "error": ""}
         self._patch_my_prices(asks)
@@ -655,14 +585,9 @@ class Console:
                 out.pop(spec.key, None)
         for spec in SPECS:                 # 密钥一律只给掩码（回写时 validate_patch 会忽略）
             if spec.secret:
-                if spec.kind == "list":
-                    items = [str(x) for x in (self.cfg.get(spec.key) or []) if str(x or "").strip()]
-                    out[spec.key] = [mask_key(k) for k in items]
-                    out["has_" + spec.key] = bool(items)
-                else:
-                    out[spec.key] = mask_key(self.cfg.get(spec.key))
-                    out["has_" + spec.key] = bool(self.cfg.get(spec.key))
-        out["has_key"] = self.has_keys()     # 老前端用的别名，别删
+                out[spec.key] = mask_key(self.cfg.get(spec.key))
+                out["has_" + spec.key] = bool(self.cfg.get(spec.key))
+        out["has_key"] = bool(self.cfg.get("api_key"))     # 老前端用的别名，别删
         return out
 
     def update_cfg(self, patch: dict) -> dict:
@@ -698,15 +623,13 @@ class Console:
         if "upstream_strategy" in result.applied \
                 and dict(result.applied["upstream_strategy"]) != before_per:
             Store(self.state).bump_strategy_rev()
-        if result.applied.get("api_key") or "api_keys" in result.applied:
-            if self.has_keys():
-                self.demo = False             # 一旦填入真实 key 就退出 DEMO
-                self.persist = True           # 真实账号的配置该落盘了
-                self.hub = None
-                self._hub_sig = None
-                self._verify = None
-                self.log.info(f"已填入真实 API key（{len(self.api_keys())} 个账号），"
-                              f"退出 DEMO 模式")
+        if result.applied.get("api_key"):
+            self.demo = False                 # 一旦填入真实 key 就退出 DEMO
+            self.persist = True               # 真实账号的配置该落盘了
+            self.hub = None
+            self._hub_sig = None
+            self._verify = None
+            self.log.info("已填入真实 API key，退出 DEMO 模式")
         self._write_cfg()
         self._wake.set()
         self.bump()
@@ -718,8 +641,6 @@ class Console:
         disk = {k: v for k, v in self.cfg.items() if not k.startswith("_")}
         if not disk.get("api_key"):
             disk.pop("api_key", None)
-        if not disk.get("api_keys"):
-            disk.pop("api_keys", None)
         try:
             atomic_write_json(str(self.config_path), disk)
         except Exception as e:  # noqa: BLE001
@@ -729,8 +650,6 @@ class Console:
         if not self.persist:
             return                           # 同理：DEMO 的假数据不能覆盖真实 state.json
         try:
-            # 多账号的收入窗口：每个账号各一份（重启后速率不用重新攒 30 秒）
-            self.state["incomeByAccount"] = dict(self._income_acct)
             atomic_write_json(str(DATA_DIR / (self.cfg.get("state_file") or "state.json")), self.state)
         except Exception as e:  # noqa: BLE001
             self.log.warn(f"保存 state 失败: {e}")
@@ -765,81 +684,47 @@ class Console:
                     "lines": [r for r in self.records if r.get("seq", 0) > since_seq]}
 
     # ---------- hub / key ----------
-    def api_keys(self) -> list:
-        """配置里的全部平台 key（`api_key` = 主账号，`api_keys` = 其余），去重。"""
-        return accounts_mod.keys_of(self.cfg)
-
-    def has_keys(self) -> bool:
-        return bool(self.api_keys())
-
     def get_hub(self):
         if self.demo and self.hub is not None:
             return self.hub
-        keys = self.api_keys()
         # 配置里任何会影响"怎么连"的项变了都要重建 hub（尤其是限速：
         # 以前只比 api_key / base_url，用户在界面上把限速从 25 调到 90 根本不生效）
-        sig = (tuple(keys), self.cfg.get("base_url"),
+        sig = (self.cfg.get("api_key"), self.cfg.get("base_url"),
                int(self.cfg.get("max_requests_per_minute") or 90),
                str(self.cfg.get("transport") or "auto"),
                bool(self.cfg.get("insecure_tls")))
         if self.hub is None or sig != self._hub_sig:
-            base = self.cfg.get("base_url") or "https://inferhub.dev/api"
-            rate = int(self.cfg.get("max_requests_per_minute") or 90)
-            hubs = [Hub(base, key, RateLimiter(rate), self.log,
-                        transport=self.cfg.get("transport", "auto"),
-                        insecure_tls=bool(self.cfg.get("insecure_tls", False)))
-                    for key in keys]
-            if len(hubs) <= 1:
-                self.hub = hubs[0] if hubs else Hub(
-                    base, "", RateLimiter(rate), self.log,
-                    transport=self.cfg.get("transport", "auto"),
-                    insecure_tls=bool(self.cfg.get("insecure_tls", False)))
-            else:
-                # 多账号：一条决策、同时下发；行情只读主账号一份（见 accounts.py）
-                pairs = accounts_mod.accounts(self.cfg)
-                self.hub = accounts_mod.MultiHub(
-                    hubs, [i for i, _ in pairs], self.log)
-                self.log.info(f"多账号：{len(hubs)} 把 key 一起管（"
-                              f"{'、'.join(i for i, _ in pairs)}）；"
-                              f"行情读一次，改价同时下发")
+            self.hub = Hub(
+                self.cfg.get("base_url") or "https://inferhub.dev/api",
+                self.cfg.get("api_key"),
+                RateLimiter(int(self.cfg.get("max_requests_per_minute") or 90)),
+                self.log,
+                transport=self.cfg.get("transport", "auto"),
+                insecure_tls=bool(self.cfg.get("insecure_tls", False)))
             self._hub_sig = sig
         return self.hub
 
     def verify_key(self, force: bool = False) -> dict:
         if self.demo:
             return {"ok": True, "demo": True, "email": "demo@local", "roles": ["publisher"]}
-        if not self.has_keys():
+        if not self.cfg.get("api_key"):
             raise RuntimeError("还没有配置 API key")
         if not force and self._verify and time.time() - self._verify[0] < 120:
             return self._verify[1]
-        hub = self.get_hub()
-        keys = self.api_keys()
-        out: list = []
-        first: dict = {}
-        for idx, key in enumerate(keys):
-            one = hub
-            if hasattr(hub, "hubs"):
-                one = hub.hubs[idx]
-            try:
-                me = one.me() or {}
-            except ApiError as e:
-                if e.status in (401, 403):
-                    self._verify = None
-                    raise RuntimeError(
-                        f"第 {idx + 1} 把 API key 无效或权限不足"
-                        f"（HTTP {e.status} {e.code}）：{e.message}") from None
-                raise
-            info = {"ok": True, "id": me.get("id"), "email": me.get("email"),
-                    "displayName": me.get("displayName"), "status": me.get("status"),
-                    "roles": me.get("roles") or [], "balances": me.get("balances") or {},
-                    "keyMasked": mask_key(key)}
-            out.append(info)
-            if not first:
-                first = info
-        if len(out) > 1:
-            first = dict(first, accounts=out, ok=True)
-        self._verify = (time.time(), first)
-        return first
+        try:
+            me = self.get_hub().me()
+        except ApiError as e:
+            if e.status in (401, 403):
+                self._verify = None
+                raise RuntimeError(f"API key 无效或权限不足（HTTP {e.status} {e.code}）：{e.message}") from None
+            raise
+        info = {
+            "ok": True, "id": me.get("id"), "email": me.get("email"),
+            "displayName": me.get("displayName"), "status": me.get("status"),
+            "roles": me.get("roles") or [], "balances": me.get("balances") or {},
+        }
+        self._verify = (time.time(), info)
+        return info
 
     # ---------- 公开行情 ----------
     def _my_positions(self) -> dict:
@@ -885,7 +770,7 @@ class Console:
     # ---------- 让平台重新检查账号 ----------
     def recheck(self, slug: str = "", target: str = "recoverable") -> dict:
         """账号/token/额度更新后，必须让平台重新探测，否则平台侧不生效。"""
-        if not self.has_keys() and not self.demo:
+        if not self.cfg.get("api_key") and not self.demo:
             raise RuntimeError("还没有配置 API key")
         self.verify_key()
         with self.lock:
@@ -927,7 +812,6 @@ class Console:
                 "id": r.get("id"),
                 "name": r.get("displayName") or r.get("label") or "",
                 "upstreamSlug": r.get("upstreamSlug"),
-                "acct": r.get("_acct") or "",
                 "enabled": bool(r.get("enabled")),
                 "status": r.get("apiKeyCheckStatus"),
                 "usedPct": used_pct,
@@ -943,22 +827,11 @@ class Console:
             })
         return {"accounts": out, "total": len(out)}
 
-    def account_add(self, slug: str, keys: str, label_prefix: str = "",
-                    acct: Optional[str] = None) -> dict:
-        """批量加账号（换行分隔的 key / access token / refresh token）。
-
-        `acct` = 加到哪个平台账号（多把 key 时用；不给 = 主账号）。
-        """
+    def account_add(self, slug: str, keys: str, label_prefix: str = "") -> dict:
+        """批量加账号（换行分隔的 key / access token / refresh token）。"""
         if not slug or not (keys or "").strip():
             raise RuntimeError("需要 upstreamSlug 和至少一行 key")
-        hub = self.get_hub()
-        if hasattr(hub, "add_providers"):
-            try:
-                out = hub.add_providers(slug, keys, label_prefix, acct=acct)
-            except TypeError:                # 单账号 Hub 没有 acct 参数
-                out = hub.add_providers(slug, keys, label_prefix)
-        else:
-            out = hub.add_providers(slug, keys, label_prefix)
+        out = self.get_hub().add_providers(slug, keys, label_prefix)
         self.log.info(f"新增账号：成功 {out.get('created')} / 失败 {out.get('failed')}")
         self.bump()
         return out
@@ -1366,7 +1239,7 @@ class Console:
     # ---------- 跑一轮 ----------
     def run(self, live_requested: bool = False, force_dry: bool = False) -> dict:
         live = bool(live_requested) and not force_dry and not bool(self.cfg.get("dry_run", True))
-        if not self.has_keys() and not self.demo:
+        if not self.cfg.get("api_key") and not self.demo:
             raise RuntimeError("还没有配置 API key")
         self.verify_key()
         with self.lock:
@@ -1424,7 +1297,7 @@ class Console:
         self.bump()
 
     def start_run(self, live_requested: bool = False, force_dry: bool = False) -> dict:
-        if not self.has_keys() and not self.demo:
+        if not self.cfg.get("api_key") and not self.demo:
             raise RuntimeError("还没有配置 API key")
         with self._job_lock:
             if self.job.get("state") == "running":
@@ -1453,7 +1326,7 @@ class Console:
 
     # ---------- 手动改价 ----------
     def manual_ask(self, slug: str, uuid: str, pct_off: float, force: bool = False) -> dict:
-        if not self.has_keys() and not self.demo:
+        if not self.cfg.get("api_key") and not self.demo:
             raise RuntimeError("还没有配置 API key")
         if not slug or not uuid:
             raise RuntimeError("缺少 slug / uuid")
@@ -1576,8 +1449,16 @@ class Console:
                     if isinstance(r, dict) and r.get("upstreamCatalogModelId")]
             ask_rows[slug] = {r["upstreamCatalogModelId"]: r for r in rows}
             asks[slug] = {r["upstreamCatalogModelId"]: r.get("pctOff") for r in rows}
+        raw_total = (pool.get("balances") or {}).get("publisherEarningsUsdc")
+        try:
+            total = float(raw_total) if raw_total not in (None, "") else None
+        except (TypeError, ValueError):
+            total = None
         now = time.time()
-        inc = self._advance_income(pool, now)
+        with self._mine_lock:
+            if total is not None:
+                self._income = income_mod.advance(self._income, total, now)
+            inc = income_mod.fields(self._income)
         with self.lock:
             changed = (pool != self.mine.get("pool")) or (asks != self.mine.get("asks"))
             self.mine = {"ts": now, "pool": pool, "asks": asks, "ask_rows": ask_rows,
@@ -1684,7 +1565,7 @@ class Console:
         cached = self._acct.get("agg") or pool_mod.empty(now)
         if not force and self._acct.get("ts") and now - float(self._acct["ts"]) < ACCOUNTS_TTL:
             return cached
-        if not self.has_keys() and self.hub is None:
+        if not self.cfg.get("api_key") and self.hub is None:
             return cached
         summary = summary if summary is not None else (self.mine.get("pool") or {})
         hub = self.get_hub()
@@ -1706,33 +1587,10 @@ class Console:
                 self.log.warn(f"读额度窗口失败（这一轮剩余积分只按单窗口算，会偏小）: "
                               f"{type(e).__name__}: {e}")
         agg = pool_mod.aggregate(rows, summary or None, now, windows=windows)
-        # 每个账号各自的计数 + 剩余积分（弹窗「点开看每个账户」用；不额外发请求）
-        # 计数要用**该账号自己的平台摘要**（/publisher/pool 的 upstreams/totals）：
-        # 账号行里的 drainedUntil 是"窗口重置时刻"，和平台判定的 routable 不一致
-        # （2026-12-09 实测：行说 11 个耗尽，平台说 11 个在售），两套口径一混，
-        # 「各账户之和」就对不上「总量」。
-        per: dict = {}
-        by_acct: dict = {}
-        primary = (accounts_mod.accounts(self.cfg) or [("", "")])[0][0]
-        pool_by_acct = {str(p.get("id") or ""): (p.get("pool") or {})
-                        for p in self._account_pools(summary)}
-        for r in rows:
-            if isinstance(r, dict):
-                by_acct.setdefault(str(r.get("_acct") or primary), []).append(r)
-        for acct, sub in by_acct.items():
-            one = pool_mod.aggregate(sub, pool_by_acct.get(acct) or None, now,
-                                     windows=windows)
-            per[acct] = {
-                "counts": {k: one.get(k) for k in ("total", "onsale", "valid", "invalid",
-                                                   "drained", "cooling", "unchecked")},
-                "remaining": (one.get("remaining") or {}).get("all"),
-                "limit": (one.get("limit") or {}).get("all"),
-                "pct": (one.get("pct") or {}).get("all"),
-            }
         old = self._acct.get("agg") or {}
         changed = any(old.get(k) != agg.get(k)
                       for k in ("total", "onsale", "valid", "invalid", "drained", "remaining"))
-        self._acct = {"ts": now, "agg": agg, "per": per, "error": ""}
+        self._acct = {"ts": now, "agg": agg, "error": ""}
         if changed:
             self.bump()
         return agg
@@ -1780,7 +1638,7 @@ class Console:
                 self._desk_stop.wait(2.0)
                 continue
             cfg = dict(self.cfg)
-            if self.demo or not self.has_keys():
+            if self.demo or not cfg.get("api_key"):
                 self._desk_stop.wait(10.0)
                 continue
             try:
@@ -1903,7 +1761,7 @@ class Console:
                     continue
                 interval = max(60, int(self.cfg.get("interval_seconds") or 300))
                 backoff = interval * min(2 ** max(0, self._fail_streak - 1), 8) if self._fail_streak else interval
-                if (self.cfg.get("auto_run") and self.has_keys()
+                if (self.cfg.get("auto_run") and self.cfg.get("api_key")
                         and time.time() - self._last_attempt >= backoff
                         and self.job.get("state") != "running"):
                     self.start_run(live_requested=not bool(self.cfg.get("dry_run", True)))
@@ -2138,7 +1996,7 @@ class Console:
         last = self.last or {}
         interval = max(60, int(self.cfg.get("interval_seconds") or 300))
         realtime = self._realtime()
-        auto = (not realtime) and bool(self.cfg.get("auto_run")) and self.has_keys()
+        auto = (not realtime) and bool(self.cfg.get("auto_run")) and bool(self.cfg.get("api_key"))
         running = self.job.get("state") == "running"
         next_in = None
         next_at = None
@@ -2161,22 +2019,20 @@ class Console:
             "rev": self.rev,
             "configPath": str(self.config_path.resolve()),
             "dataDir": str(DATA_DIR.resolve()),
-            "hasKey": self.has_keys() or self.demo,
-            "keyMasked": mask_key(self.api_keys()[0] if self.api_keys() else ""),
-            "keyCount": len(self.api_keys()),
+            "hasKey": bool(self.cfg.get("api_key")) or self.demo,
+            "keyMasked": mask_key(self.cfg.get("api_key")),
             "dryRun": bool(self.cfg.get("dry_run", True)),
             "autoRun": bool(self.cfg.get("auto_run")),
             "intervalSeconds": interval,
             "realtime": realtime,
             "realtimeStats": session_stats,
             # 平台调用量 / 每分钟节奏 / 429 次数：排查"数据变慢"先看这三个数
-            # （多账号时是各账号之和；限速上限也是各账号之和）
-            "apiCalls": getattr(self.get_hub(), "calls", 0) if self.has_keys() else 0,
+            "apiCalls": getattr(self.get_hub(), "calls", 0) if self.cfg.get("api_key") else 0,
             "apiPerMin": (getattr(getattr(self.get_hub(), "limiter", None), "used", lambda: 0)()
-                          if self.has_keys() else 0),
+                          if self.cfg.get("api_key") else 0),
             "apiCap": (getattr(getattr(self.get_hub(), "limiter", None), "per_minute", 0)
-                       if self.has_keys() else 0),
-            "rateLimited": getattr(self.get_hub(), "rate_limited", 0) if self.has_keys() else 0,
+                       if self.cfg.get("api_key") else 0),
+            "rateLimited": getattr(self.get_hub(), "rate_limited", 0) if self.cfg.get("api_key") else 0,
             "nextRunIn": next_in,
             "nextRunAt": next_at,
             "lastRunAt": last.get("ts"),
@@ -2194,8 +2050,6 @@ class Console:
             "deskPatched": self._desk.get("patched", 0),
             # 账号池：账号数量 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分
             "accounts": self._acct.get("agg") or pool_mod.empty(),
-            # 每个平台账号的明细：状态条上的余额/账号/积分/周期收入都是它们的**总和**
-            "perAccount": self.per_account(),
             "accountsAge": (round(time.time() - self._acct["ts"], 1)
                             if self._acct.get("ts") else None),
             # 平台切换器：slug / 前缀 / 模型数 / 当前卖法（多平台各认各的）
@@ -2370,8 +2224,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/accounts/add":
                 return self._json(CONSOLE.account_add(str(body.get("slug") or ""),
                                                       str(body.get("keys") or ""),
-                                                      str(body.get("labelPrefix") or ""),
-                                                      acct=body.get("acct")))
+                                                      str(body.get("labelPrefix") or "")))
             if path == "/api/accounts/update":
                 return self._json(CONSOLE.account_update(
                     str(body.get("id") or ""),

@@ -16,7 +16,6 @@
   "ai_api_key": "",
   "ai_thinking": "default",
   "api_key": "",
-  "api_keys": [],
   "base_url": "https://inferhub.dev/api",
   "only_models": [],
   "exclude_models": [],

@@ -217,7 +217,7 @@ class Ledger:
                  counts: Optional[Dict[str, int]] = None,
                  recent: Optional[List[list]] = None,
                  watermark: float = 0.0,
-                 last_id: Optional[Dict[str, int]] = None,
+                 last_id: int = 0,
                  amounts: Optional[Dict[str, float]] = None,
                  since: float = 0.0) -> None:
         self.by_model: Dict[str, float] = dict(by_model or {})
@@ -227,18 +227,14 @@ class Ledger:
         # 平台每条流水都有一个递增的 id —— 这才是**精确**的去重键。
         # 按页码翻页时新成交会把旧行往下挤，同一行可能被两页各读到一次；
         # 记下"已消费的最大 id"，重复读到就不会重复计数。
-        #
-        # 多账号（多把 key）时 id 是**各账号各自递增**的，不能混着比 —— 所以按账号分开记：
-        # {"": 老版本单账号的 id, "<账号 id>": 该账号的 id}。
-        self.last_id: Dict[str, int] = {str(k): int(v or 0)
-                                        for k, v in dict(last_id or {}).items()}
+        self.last_id: int = int(last_id or 0)
         # 每个模型累计给我赚了多少（USD）。平台没有"按模型的收入"接口，
         # 只能从流水里逐行累加 —— 所以口径是"自本机开始记录流水起"。
         self.amounts: Dict[str, float] = dict(amounts or {})
         self.since: float = float(since or 0.0)
 
     def add(self, ts: float, model: str, amount: Optional[float] = None,
-            row_id=None, acct: str = "") -> None:
+            row_id=None) -> None:
         """记一笔成交：最后一次成交时间取 max，笔数 +1，水位/id 抬高，收入累加。"""
         self.by_model[model] = max(float(self.by_model.get(model, 0.0)), float(ts))
         self.counts[model] = int(self.counts.get(model, 0)) + 1
@@ -246,8 +242,7 @@ class Ledger:
         self.watermark = max(self.watermark, float(ts))
         rid = _i(row_id)
         if rid is not None:
-            key = str(acct or "")
-            self.last_id[key] = max(int(self.last_id.get(key, 0)), int(rid))
+            self.last_id = max(self.last_id, int(rid))
         if amount:
             self.amounts[model] = round(float(self.amounts.get(model, 0.0)) + float(amount), 6)
             if not self.since:
@@ -282,15 +277,9 @@ class Ledger:
         counts = {str(k): int(_i(v) or 0) for k, v in _dict(d.get("sales_count")).items()}
         recent = [[float(t), str(m)] for t, m in (d.get("sales_recent") or [])
                   if isinstance(t, (int, float)) and m]
-        # 老版本的 sales_last_id 是一个整数（单账号）：当成默认账号的 id
-        raw_id = d.get("sales_last_id")
-        if isinstance(raw_id, dict):
-            last_id = {str(k): int(_i(v) or 0) for k, v in raw_id.items()}
-        else:
-            last_id = {"": int(_i(raw_id) or 0)} if raw_id else {}
         return cls(by_model=by_model, counts=counts, recent=recent,
                    watermark=float(_f(d.get("sales_watermark")) or 0.0),
-                   last_id=last_id,
+                   last_id=int(_i(d.get("sales_last_id")) or 0),
                    amounts={str(k): float(v)
                             for k, v in _dict(d.get("sales_amounts")).items()
                             if _f(v) is not None},

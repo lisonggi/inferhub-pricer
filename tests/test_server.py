@@ -223,40 +223,6 @@ class TestBasic(ServerTestBase):
         self.assertEqual(self.get("/api/config")["api_key"], before)
         self.put("/api/config", {"api_key": ""})
 
-    def test_multiple_api_keys_are_masked_and_kept(self):
-        """多账号：值只给掩码，回写掩码不会把 key 弄丢。"""
-        out = self.put("/api/config", {"api_keys": "sk-airo-firstAAAA\nsk-airo-secondBBBB"})
-        self.assertNotIn("api_keys", out["rejected"])
-        cfg = self.get("/api/config")
-        text = json.dumps(cfg, ensure_ascii=False)
-        self.assertNotIn("firstAAAA", text)
-        self.assertNotIn("secondBBBB", text)
-        self.assertEqual(len(cfg["api_keys"]), 2)
-        self.assertTrue(cfg["has_api_keys"])
-        self.assertTrue(cfg["has_key"])
-        # 把掩码列表原样回写（参数页保存整份配置时会这样）—— 不能把 key 清空
-        self.put("/api/config", {"api_keys": cfg["api_keys"]})
-        after = self.get("/api/config")
-        self.assertEqual(len(after["api_keys"]), 2)
-        self.assertEqual(len(self.console.api_keys()), 2)
-        self.put("/api/config", {"api_keys": []})
-        self.assertEqual(len(self.get("/api/config")["api_keys"]), 0)
-
-    def test_hub_is_a_multi_hub_when_there_are_several_keys(self):
-        """两把 key -> 一个 MultiHub（行情只读主账号、写入同时下发）。"""
-        from inferhub_pricer import accounts as acc_mod
-        c = object.__new__(srv.Console)
-        c.cfg = {"api_key": "sk-airo-key1", "api_keys": ["sk-airo-key2"],
-                 "base_url": "https://inferhub.dev/api",
-                 "max_requests_per_minute": 90}
-        c.demo, c.hub, c._hub_sig = False, None, None
-        c.log = self.console.log
-        hub = c.get_hub()
-        self.assertIsInstance(hub, acc_mod.MultiHub)
-        self.assertEqual(len(hub.hubs), 2)
-        self.assertEqual(hub.hubs[0].key, "sk-airo-key1")     # 主账号在最前
-        self.assertEqual(hub.limiter.per_minute, 180)          # 每个账号各自 90/分钟
-
     def test_config_whitelist_and_validation(self):
         r = self.put("/api/config", {"max_pct_off": 80, "bogus": 1})
         self.assertEqual(r["applied"], {"max_pct_off": 80.0})
@@ -1100,10 +1066,9 @@ class TestMine(ServerTestBase):
     def test_refresh_reads_balance_and_advances_the_income_rate(self):
         c = self.console
         c.mine = {"ts": 0.0, "pool": {}, "asks": {}, "error": ""}
-        # 多账号后收入是按账号各记一份、显示时加起来的：单账号的账号 id 是 ""（没有 key）
-        c._income_acct = {"": {"total": 9.94, "usd": 9.94, "at": time.time() - 600.0,
-                               "source": "balance", "span": 600.0, "perSecond": 0.0001,
-                               "delta": 0.06}}
+        c._income = {"total": 9.94, "usd": 9.94, "at": time.time() - 600.0,
+                     "source": "balance", "span": 600.0, "perSecond": 0.0001,
+                     "delta": 0.06}
         hub = FakeHub(market={}, cards=[], pool=self._pool(10.0),
                       asks={"cc": {"upstreamSlug": "cc", "providerCount": 3, "asks": []}})
         with mock.patch.object(c, "get_hub", return_value=hub):
@@ -1116,24 +1081,6 @@ class TestMine(ServerTestBase):
         self.assertAlmostEqual(st["income"]["perSecond"], 0.06 / 600.0, places=6)
         self.assertAlmostEqual(float(st["balances"]["publisherEarningsUsdc"]), 10.0, places=6)
         self.assertIsNotNone(st["mineAge"])
-
-    def test_income_only_counts_the_accounts_still_configured(self):
-        """删掉一把 key：它的余额不能再算进总量（总量 = 现在这几个账号之和）。"""
-        c = self.console
-        c._income_acct = {
-            "gone": {"total": 100.0, "perSecond": 1.0, "delta": 60.0,
-                     "span": 60.0, "at": time.time() - 60, "source": "balance"},
-            "": {"total": 9.0, "perSecond": 0.01, "delta": 0.6,
-                 "span": 60.0, "at": time.time() - 60, "source": "balance"},
-        }
-        c._account_pools = lambda merged=None: [
-            {"id": "", "pool": {"balances": {"publisherEarningsUsdc": "9.3"}}}]
-        try:
-            out = c._advance_income({}, time.time())
-        finally:
-            del c._account_pools
-        self.assertNotIn("gone", c._income_acct)
-        self.assertAlmostEqual(out["total"], 9.3, places=6)
 
     def test_accounts_bar_aggregates_the_pool(self):
         """账号池：账号数 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分（状态条读 /api/status）。"""

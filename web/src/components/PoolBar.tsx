@@ -167,15 +167,12 @@ export function PoolBar({
   slug,
   busy,
   onClearInvalid,
-  onDetail,
 }: {
   pool?: PoolSummary
   /** 只看这个平台（"" = 全部平台，按平台分组显示） */
   slug?: string
   busy?: boolean
   onClearInvalid: () => void
-  /** 点「每账户」看每个平台账号的明细（总量 = 各账户之和） */
-  onDetail?: () => void
 }) {
   if (!pool || !pool.total) return null
   const r = (k: PoolCat) => pool.remaining[k]
@@ -217,16 +214,6 @@ export function PoolBar({
           )}
           清除失效{mine.invalid ? ` ${mine.invalid}` : ""}
         </button>
-        {onDetail && (
-          <button
-            type="button"
-            onClick={onDetail}
-            className="rounded-sm border border-border px-1 py-[1px] text-[10px] text-muted-foreground hover:border-primary/60 hover:text-primary"
-            title="这里是在售/有效/耗尽与剩余积分的合计；点一下看每个账户"
-          >
-            每账户
-          </button>
-        )}
       </span>
     )
   }
@@ -293,16 +280,6 @@ export function PoolBar({
         )}
         清除失效{invalid ? ` ${invalid}` : ""}
       </button>
-      {onDetail && (
-        <button
-          type="button"
-          onClick={onDetail}
-          className="rounded-sm border border-border px-1 py-[1px] text-[10px] text-muted-foreground hover:border-primary/60 hover:text-primary"
-          title="这里是在售/有效/耗尽与剩余积分的合计；点一下看每个账户"
-        >
-          每账户
-        </button>
-      )}
     </span>
   )
 }

@@ -39,19 +39,6 @@ class TestClassify(unittest.TestCase):
 
 
 class TestAggregate(unittest.TestCase):
-    def test_splitting_the_same_rows_by_account_adds_up(self):
-        """弹窗按账号拆开算，合起来必须等于全池（否则"总量 = 各账户之和"是假的）。"""
-        a = [acc(limit=1000, used=200), acc(limit=500, used=0)]
-        b = [acc(limit=800, used=800, drained="x"), acc(status="failed", limit=300, used=0)]
-        whole = pool.aggregate(a + b, None, now=1.0)
-        pa = pool.aggregate(a, None, now=1.0)
-        pb = pool.aggregate(b, None, now=1.0)
-        for key in ("total", "onsale", "valid", "invalid", "drained"):
-            self.assertEqual(whole[key], pa[key] + pb[key], key)
-        self.assertEqual(whole["remaining"]["all"],
-                         pa["remaining"]["all"] + pb["remaining"]["all"])
-        self.assertEqual(whole["limit"]["all"], pa["limit"]["all"] + pb["limit"]["all"])
-
     def test_counts_and_remaining_per_category(self):
         rows = [
             acc(limit=1000, used=200),                       # 在售 / 有效

@@ -206,10 +206,6 @@ export function SettingsPanel({ cfg, schema, dirty, saving, onChange, onSave, on
           const has = !!(cfg as unknown as Record<string, unknown>)[`has_${f.key}`]
           const draft = keys[f.key] ?? ""
           const isAi = f.key.startsWith("ai_")
-          const isList = f.kind === "list"
-          const listCount = isList && Array.isArray((cfg as unknown as Record<string, unknown>)[f.key])
-            ? ((cfg as unknown as Record<string, unknown>)[f.key] as unknown[]).length
-            : 0
           return (
             <div key={f.key} className="rounded-sm border border-border bg-card p-2.5">
               <div className="flex items-center gap-1.5 text-[11px] font-medium">
@@ -218,29 +214,16 @@ export function SettingsPanel({ cfg, schema, dirty, saving, onChange, onSave, on
               </div>
               <p className="mt-1 text-[10px] leading-snug text-muted-foreground">{f.hint}</p>
               <div className="mt-2 flex gap-1">
-                {isList ? (
-                  <textarea
-                    value={draft}
-                    onChange={(e) => setKeys((m) => ({ ...m, [f.key]: e.target.value }))}
-                    rows={3}
-                    placeholder={has ? "已配置；粘贴新的可整体替换（一行一个）" : "一行一个 config 类型密钥"}
-                    autoComplete="off"
-                    spellCheck={false}
-                    className="num w-full rounded-sm border border-input bg-background px-1.5 py-1 text-[11px] focus-visible:border-primary"
-                    aria-label={f.label}
-                  />
-                ) : (
-                  <input
-                    type="password"
-                    value={draft}
-                    onChange={(e) => setKeys((m) => ({ ...m, [f.key]: e.target.value }))}
-                    placeholder={has ? "已配置（粘贴新的可替换）" : "粘贴 key"}
-                    autoComplete="off"
-                    spellCheck={false}
-                    className="num h-7 w-full rounded-sm border border-input bg-background px-1.5 text-[11px] focus-visible:border-primary"
-                    aria-label={f.label}
-                  />
-                )}
+                <input
+                  type="password"
+                  value={draft}
+                  onChange={(e) => setKeys((m) => ({ ...m, [f.key]: e.target.value }))}
+                  placeholder={has ? "已配置（粘贴新的可替换）" : "粘贴 key"}
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="num h-7 w-full rounded-sm border border-input bg-background px-1.5 text-[11px] focus-visible:border-primary"
+                  aria-label={f.label}
+                />
                 <Button
                   size="sm"
                   className="h-7 px-2 text-[11px]"
@@ -255,7 +238,7 @@ export function SettingsPanel({ cfg, schema, dirty, saving, onChange, onSave, on
               </div>
               <div className="mt-1.5 flex items-center gap-2 text-[10px] text-muted-foreground">
                 <span className={has ? "text-up" : "text-warning"}>
-                  {has ? (isList ? `已配置 ${listCount} 把` : "已配置") : "未配置"}
+                  {has ? "已配置" : "未配置"}
                 </span>
                 {isAi ? (
                   <button

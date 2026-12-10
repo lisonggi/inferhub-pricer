@@ -14,7 +14,6 @@
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import random
 import threading
@@ -162,11 +161,6 @@ class Hub:
         raise last_err or ApiError(0, "unknown", "request failed")
 
     # -- 业务端点 -----------------------------------------------------------
-    @property
-    def income_sig(self) -> str:
-        """收入口径的指纹：换 key = 换账户，累计余额没有可比性（见 `income.advance`）。"""
-        return hashlib.sha1(str(self.key or "").encode("utf-8")).hexdigest()[:8]
-
     def market(self) -> dict:
         """{modelKey: {minAskIn, minAskOut, maxAskIn, maxAskOut, lastRate}}"""
         data = self.request("GET", "/market", auth=False) or {}

@@ -124,10 +124,6 @@ SPECS: Tuple[Spec, ...] = (
     # ================= 高级：连接与运维 =================
     Spec("api_key", "", STR, "advanced", "API Key",
          "config 类型密钥：能读价、能改价，但不能花钱/提现", secret=True),
-    Spec("api_keys", [], LIST, "advanced", "更多 API Key",
-         "一行一个（或逗号分隔）config 类型密钥：多个平台账号一起管 —— "
-         "价格同一条决策、同时下发，行情/撮合簿只读一次。留空 = 只有上面那一把",
-         secret=True),
     Spec("base_url", "https://inferhub.dev/api", STR, "advanced", "管理 API 地址",
          "官方管理 API 基址"),
     Spec("only_models", [], LIST, "advanced", "只管理这些模型",
@@ -389,15 +385,6 @@ def validate_patch(patch: Optional[dict], base: Optional[dict] = None) -> PatchR
         if spec.secret and isinstance(value, str) and "****" in value:
             continue
         try:
-            if spec.secret and spec.kind == LIST:
-                # 前端回传的是**掩码列表**：把掩码项丢掉，只收真 key。
-                # 整份都是掩码 = 原样回传（参数页保存整份配置），忽略这个键，
-                # 绝不能把已有的 key 清空；真要清空就传空列表/空字符串。
-                items = _coerce(spec, value)
-                real = [x for x in items if "****" not in str(x)]
-                if items and not real:
-                    continue
-                value = real
             applied[key] = _coerce(spec, value)
         except (TypeError, ValueError) as e:
             errors.append(str(e) or f"{key} 取值非法")

@@ -18,7 +18,6 @@ import time
 from typing import List, Optional
 
 from .api import ApiError, Hub
-from . import accounts
 from . import control, estimate, sensing
 from .control import HOLD, SET, SKIP, Reason
 from .engine import Engine
@@ -186,25 +185,15 @@ def main(argv: Optional[list] = None) -> int:
     live = bool(args.live) and not args.dry_run and not bool(cfg.get("dry_run", True))
     if args.live and not live:
         print("⚠ config 里 dry_run=true，仍然只做只读演练；要真下单请把 dry_run 改成 false")
-    if not accounts.keys_of(cfg):
-        raise SystemExit("缺少 API key：在 config.json 填 api_key（或 api_keys），"
-                         "或设置环境变量 INFERHUB_API_KEY\n"
+    if not cfg.get("api_key"):
+        raise SystemExit("缺少 API key：在 config.json 填 api_key，或设置环境变量 INFERHUB_API_KEY\n"
                          "建议用 kind=config 的密钥（可读价、可改价，但不能花钱、不能提现）")
 
     log = Log(cfg.get("log_file") or "pricing.log.jsonl")
-    base = cfg.get("base_url") or DEFAULT_BASE
-    rate = int(cfg.get("max_requests_per_minute") or 90)
-    keys = accounts.keys_of(cfg)
-    hubs = [Hub(base, key, RateLimiter(rate), log,
-                transport=cfg.get("transport", "auto"),
-                insecure_tls=bool(cfg.get("insecure_tls", False)))
-            for key in keys]
-    if len(hubs) > 1:
-        pairs = accounts.accounts(cfg)
-        hub = accounts.MultiHub(hubs, [i for i, _ in pairs], log)
-        print(f"多账号：{len(hubs)} 把 key 一起管（{'、'.join(i for i, _ in pairs)}）")
-    else:
-        hub = hubs[0]
+    hub = Hub(cfg.get("base_url") or DEFAULT_BASE, cfg["api_key"],
+              RateLimiter(int(cfg.get("max_requests_per_minute") or 90)), log,
+              transport=cfg.get("transport", "auto"),
+              insecure_tls=bool(cfg.get("insecure_tls", False)))
     state_path = cfg.get("state_file") or "state.json"
     state = read_json(state_path, {}) or {}
 

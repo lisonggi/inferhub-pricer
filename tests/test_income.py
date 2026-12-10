@@ -127,57 +127,6 @@ class TestIncomeAdvance(unittest.TestCase):
         self.assertAlmostEqual(f["usd"], 0.06, places=6)
         self.assertEqual(f["total"], 7.06)
 
-    def test_changing_the_account_set_restarts_the_window(self):
-        """加 / 换 key = 换了账户：余额没有可比性，不能把"多出来的余额"当收入。
-
-        多账号时余额是几个账号加起来的 —— 新加一把 key，合并余额会突然涨，
-        以前的实现会把它算成"这一窗口赚了 $N"。
-        """
-        m = income.advance({}, 10.0, 1000.0, sig="A")
-        m = income.advance(m, 10.5, 1600.0, sig="A")
-        self.assertAlmostEqual(m["delta"], 0.5, places=6)
-        jumped = income.advance(m, 40.5, 1605.0, sig="A+B")     # 多了一个账号
-        self.assertIsNone(jumped["perSecond"], "换了账号集合，旧窗口不能继续用")
-        self.assertIsNone(jumped["delta"])
-        self.assertEqual(jumped["total"], 40.5)
-        later = income.advance(jumped, 40.8, 1660.0, sig="A+B")
-        self.assertAlmostEqual(later["delta"], 0.3, places=6)
-
-    def test_legacy_mark_without_a_signature_is_not_reset(self):
-        m = income.advance({}, 10.0, 1000.0)                     # 老 state：没有 sig
-        m = income.advance(m, 10.2, 1600.0, sig="A")
-        self.assertIsNotNone(m["perSecond"], "升级上来不该把已有的窗口丢掉")
-
-
-class TestIncomeCombine(unittest.TestCase):
-    """多账号：显示的总额 / 速率 = 各账号之和。"""
-
-    def _mark(self, total, per, delta, span, at):
-        return {"total": total, "perSecond": per, "delta": delta,
-                "span": span, "at": at, "source": "balance"}
-
-    def test_totals_and_rates_are_sums(self):
-        a = self._mark(10.0, 0.01, 0.6, 60.0, 1000.0)
-        b = self._mark(30.0, 0.02, 1.2, 60.0, 1000.0)
-        out = income.combine([a, b])
-        self.assertEqual(out["total"], 40.0)
-        self.assertAlmostEqual(out["perSecond"], 0.03, places=9)
-        self.assertAlmostEqual(out["delta"], 1.8, places=6)
-        f = income.fields(out)
-        self.assertEqual(f["total"], 40.0)
-
-    def test_a_new_account_without_a_rate_makes_the_total_rate_unknown(self):
-        a = self._mark(10.0, 0.01, 0.6, 60.0, 1000.0)
-        b = self._mark(30.0, None, None, 0.0, 1000.0)      # 刚加进来，还没攒够
-        out = income.combine([a, b])
-        self.assertEqual(out["total"], 40.0, "余额还是总和")
-        self.assertIsNone(out["perSecond"], "宁可显示 —，也不拿一半的账号冒充全部")
-        self.assertIsNone(out["delta"])
-
-    def test_empty_is_empty(self):
-        self.assertEqual(income.combine([]), {})
-        self.assertEqual(income.combine([{}, None]), {})
-
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
