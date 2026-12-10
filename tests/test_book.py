@@ -363,6 +363,32 @@ class TestStaleBook(unittest.TestCase):
         self.assertEqual(f.sellers, K + 18 + 100 - K, "全簿也扣掉我 44 家")
 
 
+class TestStaleMemoryNeverEatsOpponents(unittest.TestCase):
+    """2026-12-10 线上 `cbcn/glm-5.2`：我在 50%（0.7）的 85 家 = 全部在售号，
+    对手在 80%（0.28）50 家。
+
+    80% 正好是我最后一次写过的价 —— `drop_my_stale` 把 50 家对手当成"我的陈旧挂单"
+    整档抹掉，界面上就变成"对手 0 家 / 没对手"（那一拍 `removed_mine=85,
+    stale_dropped=1`，135 - 85 - 50 = 0）。
+
+    我的那一块已经被 `minus_me` 认出来扣掉了，就不该再猜第二档是我。
+    """
+
+    def test_an_opponent_tier_that_matches_an_old_price_survives(self):
+        official, my_pct, k, total = 1.4, 50.0, 85, 90
+        my_price = round(price_of(official, my_pct), 8)
+        book = [[0.28, 50], [my_price, k]]          # 0.28 = 80%（我上一轮的价，现在是对手）
+        row = {"officialInputPerMtok": str(official), "pctOff": str(my_pct),
+               "askInputPerMtok": str(my_price), "enabled": True}
+        f = sensing.build(row, {"pricePointsIn": book}, {}, "cbcn/glm-5.2",
+                          my_live=k, my_total=total,
+                          also_mine=(80.0,), mine_age=1800.0, sales={})
+        self.assertEqual(f.removed, k, "我这一块按在售数扣掉")
+        self.assertEqual(f.sellers, 50, "剩下的 50 家是对手，不是我的陈旧挂单")
+        self.assertAlmostEqual(pct_of(official, f.ref_price), 80.0, places=1)
+        self.assertEqual(f.stale, 0)
+
+
 class TestBookNotUpdated(unittest.TestCase):
     """簿里"我那一档"和在售账号数对不上时，怎么扣才不亏钱。
 

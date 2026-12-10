@@ -246,10 +246,18 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
         mine_published=published)
     # 我的写入还没生效时（额度抽干 / 冷却），簿里某一档其实是我自己 —— 按
     # "最近写过的价 + 家数不超过我的账号总数"认出来并剔掉，否则它会变成主力价。
-    rival, stale_mine = market_mod.drop_my_stale(
-        rival, current=my_ask,
-        recent=(price_of(official, p) for p in also_mine if p is not None),
-        my_total=my_total)
+    #
+    # 只在**一档都没认出来**时猜：`minus_me` 已经把我这一块扣掉了（removed > 0），
+    # 剩下的档就是对手。否则对手里只要有人站在我上一轮的价上（跟价机器人很常见），
+    # 就会连着被当成"我的陈旧挂单"整档抹掉 —— 2026-12-10 线上 `cbcn/glm-5.2`：
+    # 我在 50%（0.7）扣掉 85 家之后，80%（0.28）那 50 家正好等于我上一轮写过的价，
+    # 也被剔掉，界面显示"对手 0 家 / 没对手"。
+    stale_mine = 0
+    if not removed:
+        rival, stale_mine = market_mod.drop_my_stale(
+            rival, current=my_ask,
+            recent=(price_of(official, p) for p in also_mine if p is not None),
+            my_total=my_total)
     # 剔掉接不了单的死挂单（额度抽干 / 冷却）。平台自己报了"最便宜的活跃价"，
     # 簿里比它便宜 1pp 以上的档是死挂单 —— 但只允许它剔"零星的一小撮"：
     # 剔之前后主力价如果挪了 2.5pp 以上，说明这个字段说的不是这本簿（抽风），整体不剔。

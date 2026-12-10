@@ -602,6 +602,7 @@ class Console:
                       "upstream_strategy", "max_pct_off", "min_pct_off",
                       "interval_seconds", "ai_enabled", "max_requests_per_minute")
         before = {k: self.cfg.get(k) for k in audit_keys}
+        before_key = self.cfg.get("api_key")
         self.cfg.update(result.applied)
         changed = {k: (before.get(k), result.applied[k]) for k in audit_keys
                    if k in result.applied and before.get(k) != result.applied[k]}
@@ -626,7 +627,7 @@ class Console:
         if "upstream_strategy" in result.applied \
                 and dict(result.applied["upstream_strategy"]) != before_per:
             Store(self.state).bump_strategy_rev()
-        if result.applied.get("api_key"):
+        if result.applied.get("api_key") and result.applied["api_key"] != before_key:
             self.demo = False                 # 一旦填入真实 key 就退出 DEMO
             self.persist = True               # 真实账号的配置该落盘了
             self.hub = None
@@ -640,6 +641,7 @@ class Console:
             self._income = {}
             self.state["income"] = {}
             self._live, self._live_ts = {}, 0.0
+            self._forget_old_account()
             try:
                 self.retire_stale_session()   # 跑着的实时定价还抓着旧 hub，立刻停掉
             except Exception as e:            # noqa: BLE001
@@ -727,6 +729,26 @@ class Console:
                 insecure_tls=bool(self.cfg.get("insecure_tls", False)))
             self._hub_sig = sig
         return self.hub
+
+    def _forget_old_account(self) -> None:
+        """换 key = 换账户：上一家的跨轮记忆一律作废。
+
+        2026-12-10 线上：换了两把 key 里的另一把之后，`state["models"]` 还是旧账户
+        最后写过的价 —— `drop_my_stale` 把对手站在我旧价上的那一档当成"我的陈旧挂单"
+        整档抹掉（`cbcn/glm-5.2` 显示"对手 0 家"），回读校验还会把平台上的新价判成
+        "被改回去了"、按旧账户的价重新下发。
+
+        清掉的是**只对上一个账户成立**的：每模型记住的价 / 停售记录 / 自我学习 /
+        成交流水水位 / AI 目标。卖法、折扣范围、手动锁（用户亲手定的价）是"你的意图"，
+        与账户无关，保留。
+        """
+        for key in ("models", "paused", "learning", "supply", "ai"):
+            self.state.pop(key, None)
+        try:
+            self.planner.reset()
+        except Exception as e:                # noqa: BLE001
+            self.log.warn(f"清空 AI 目标失败（下一轮会重问）: {e}")
+        self.log.info("换了 API key（账户变了）：上一家的价格记忆 / 停售 / 学习 / 成交水位已清空")
 
     def retire_stale_session(self) -> bool:
         """连接指纹变了就停掉实时定价（下一拍由 `_session_loop` 用新 hub 重建）。

@@ -228,6 +228,8 @@ class TestBasic(ServerTestBase):
 
         2026-12-10 线上：换了 key，状态条已经是新账户，出价台还是旧账户的行 ——
         实时定价的 session 在启动时抓着一份 hub，`update_cfg` 只清了 self.hub。
+        同一件事的第二半：`state["models"]` 里还留着旧账户写过的价，
+        `drop_my_stale` 于是把对手站在我旧价上的那一档整档抹掉（"对手 0 家"）。
         """
         c = self.console
         saved_cfg = dict(c.cfg)
@@ -236,12 +238,16 @@ class TestBasic(ServerTestBase):
                  "state_income": c.state.get("income"), "live": c._live,
                  "live_ts": c._live_ts, "session": c.session,
                  "session_sig": c._session_sig}
+        scoped = ("models", "paused", "learning", "supply", "ai")
+        saved_state = {k: c.state.get(k) for k in scoped}
         retired = []
         orig_retire = c.retire_stale_session
         c.retire_stale_session = lambda: (retired.append(1), True)[1]
         c.last = {"rows": [{"model": "cc/a"}], "ts": 1.0}
         c._acct = {"ts": 1.0, "agg": {"total": 7}, "error": ""}
         c._income = {"total": 9.9}
+        for key in scoped:
+            c.state[key] = {"cc/old": {"pct_off": 80.0}}
         try:
             c.update_cfg({"api_key": "sk-airo-newkey-9999"})
             self.assertIsNone(c.last, "旧账户的行必须清掉")
@@ -249,6 +255,8 @@ class TestBasic(ServerTestBase):
             self.assertEqual((c._acct.get("agg") or {}).get("total"), 0)
             self.assertEqual(c.cfg["api_key"], "sk-airo-newkey-9999")
             self.assertEqual(len(retired), 1, "跑着的实时定价必须停掉（它还抓着旧 hub）")
+            for key in scoped:
+                self.assertNotIn(key, c.state, f"旧账户的 {key} 记忆不能留给新账户")
         finally:
             c.retire_stale_session = orig_retire
             c.cfg.clear()
@@ -258,6 +266,32 @@ class TestBasic(ServerTestBase):
             c.mine, c._live, c._live_ts = saved["mine"], saved["live"], saved["live_ts"]
             c.session, c._session_sig = saved["session"], saved["session_sig"]
             c.state["income"] = saved["state_income"]
+            for key in scoped:
+                if saved_state[key] is None:
+                    c.state.pop(key, None)
+                else:
+                    c.state[key] = saved_state[key]
+
+    def test_saving_the_same_key_keeps_the_memory(self):
+        """参数页整份回写会把没变的 api_key 一起带上 —— 那不是换账户，不许清记忆。"""
+        c = self.console
+        saved_cfg = dict(c.cfg)
+        scoped = ("models", "paused", "learning", "supply", "ai")
+        saved_state = {k: c.state.get(k) for k in scoped}
+        key = c.cfg.get("api_key") or "sk-airo-same0"
+        c.cfg["api_key"] = key
+        c.state["models"] = {"cc/keep": {"pct_off": 70.0}}
+        try:
+            c.update_cfg({"api_key": key})
+            self.assertEqual(c.state.get("models"), {"cc/keep": {"pct_off": 70.0}})
+        finally:
+            c.cfg.clear()
+            c.cfg.update(saved_cfg)
+            for k in scoped:
+                if saved_state[k] is None:
+                    c.state.pop(k, None)
+                else:
+                    c.state[k] = saved_state[k]
 
     def test_retire_stale_session_only_after_the_connection_changed(self):
         c = self.console

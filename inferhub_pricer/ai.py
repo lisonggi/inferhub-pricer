@@ -661,6 +661,17 @@ class Planner:
             self._restored = True
         self.load(panel)
 
+    def reset(self) -> None:
+        """换账户时清空：上一家的 AI 目标 / 行情指纹不能拿来给新账户定价。"""
+        with self._lock:
+            self._targets = {}
+            self._at = 0.0
+            self._err = ""
+            self._tried = 0.0
+            self._fps = {}
+            self._known = {}
+            self._restored = True
+
     def panel(self) -> dict:
         with self._lock:
             return {"at": self._at, "model": str(self.cfg.get("ai_model") or ""),

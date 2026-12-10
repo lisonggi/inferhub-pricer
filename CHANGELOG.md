@@ -2,6 +2,33 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [6.7.46] - 2026-12-10
+
+### 「对手 0 家」：`drop_my_stale` 抹掉了站在我旧价上的对手 + 换 key 没清旧账户记忆
+
+现象（2026-12-10 线上 `cbcn/glm-5.2`）：官方 1.4，我在 50%（0.7），界面显示"卖家 0 / 没对手"，
+策略一直是 `hold_no_competition`。簿里其实是 `0.28×50 + 0.7×85`。
+
+原因（两处叠加）：
+
+1. `minus_me` 已经在现价那一档扣掉了我的 85 家（= 在售数），剩下的 `0.28×50` 是对手；
+   `drop_my_stale` 又把这一档当成"我上一轮写过但还没发布的价"整档剔掉 —— `0.28` 正好是
+   （上一个账户）最后一次写的 80%。135 − 85 − 50 = 0。
+2. 换 key 时只清了行情 / 账号池 / 收入，`state["models"]` 里旧账户的 `pct_off` / `prev_pcts`
+   还在 —— 于是回读校验把平台上的新价判成"被改回去了"，按旧账户的价重新下发。
+
+改法：
+
+- `sensing.build`：`drop_my_stale` 只在 `minus_me` **一档都没认出来**（`removed == 0`）时才做。
+  已经扣掉我这一块时，剩下的档就是对手；对手站在我旧价上很常见（跟价机器人）。
+- `Console._forget_old_account()`：换 key 时清掉 `state["models"] / paused / learning /
+  supply(成交水位) / ai`，并 `Planner.reset()`；卖法 / 折扣范围 / 手动锁保留（那是你的意图）。
+  整份配置回写里没变的 key 不算换账户，不清。
+
+判据：`tests/test_book.py::TestStaleMemoryNeverEatsOpponents`、
+`tests/test_server.py::TestBasic::test_changing_the_key_drops_the_old_account_state` /
+`::test_saving_the_same_key_keeps_the_memory`。测试 735 -> 737；版本 6.7.45 -> 6.7.46。
+
 ## [6.7.45] - 2026-12-10
 
 ### 换 key 后出价台还在用旧账户（实时定价抓着旧 hub）
