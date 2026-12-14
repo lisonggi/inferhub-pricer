@@ -261,6 +261,32 @@ class TestDropMyStale(unittest.TestCase):
                                       my_total=None)
         self.assertEqual((kept, dropped), (self.BOOK, 0))
 
+    def test_opponent_cluster_at_a_recent_price_is_not_my_stale_tier(self):
+        """线上 2026-12-15：我 359 个号；85.0% 有 97 家对手，被 recent 里的 85% 误删。
+
+        簿里 85%（97 家）是真实对手，我的旧块是 71.4%（358 家 ≈ 359）。
+        给了 my_block=359 后，97 远小于我这一整块（<50%），绝不能当我的旧挂单删掉。
+        """
+        tiers = ((0.02235, 20), (0.0225, 97), (0.0429, 358),
+                 (0.04305, 68), (0.0445, 3684), (0.075, 4))
+        kept, dropped = drop_my_stale(
+            tiers, current=0.04425,
+            recent=(0.0225, 0.04425, 0.0429),
+            my_total=573, my_block=359)
+        self.assertEqual(dropped, 1)
+        self.assertIn((0.0225, 97), kept, "85% 那档 97 家对手不能被当成我的旧挂单")
+        self.assertNotIn((0.0429, 358), kept, "71.4% 那档 358 家 ≈ 我 359 个号，才是我的旧挂单")
+
+    def test_only_the_closest_candidate_is_dropped(self):
+        """最多只丢一档：两个候选都像我这份挂单时，挑家数最接近的那一档。"""
+        tiers = ((0.02, 100), (0.03, 95), (0.04, 20))
+        kept, dropped = drop_my_stale(
+            tiers, current=0.05, recent=(0.03, 0.02),
+            my_total=120, my_block=100)
+        self.assertEqual(dropped, 1)
+        self.assertNotIn((0.02, 100), kept)
+        self.assertEqual(kept, ((0.03, 95), (0.04, 20)))
+
     def test_empty(self):
         v = view([], 10.0)
         self.assertIsNone(v.floor)

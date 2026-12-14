@@ -365,18 +365,22 @@ def _mad_outlier(tiers: Tiers, floor: float) -> str:
 
 def drop_my_stale(tiers: Sequence[Tuple[float, int]], current=None,
                   recent: Iterable[Optional[float]] = (),
-                  my_total=None) -> Tuple[Tiers, int]:
+                  my_total=None, my_block: Optional[int] = None
+                  ) -> Tuple[Tiers, int]:
     """我的写入还没生效时，簿里某一档其实是我自己。返回 (剩下的簿, 丢了几个价位)。
 
     什么时候会发生（2026-11-22 实测）：额度抽干 / 冷却中，平台**不发布**我的新价 ——
     `asks` 返回我刚写的 81.1%，撮合簿里却还是**上一轮**的 81.4%（82 家，正好是我全部账号）。
     只按价格"扣自己"永远对不上，于是那一档就成了市场主力价，策略跟自己的影子同价。
 
-    认出"那一档是我"的两个条件（都要满足）：
-
+    认出"那一档是我"的条件（都要满足）：
         1. 我的**现价不在簿里**（现价在簿里 = 正常情况，交给 `minus_me` 按家数扣）
-        2. 某一档的价 = 我最近写过的价，且**家数不超过我的账号总数**
-           （家数比我还多 -> 那档里肯定有别人，不能整档当自己）
+        2. 某一档的价 = 我最近写过的价，且家数不超过我的账号总数
+        3. 给了 `my_block`（我在售账号数）时，那一档的家数至少要有我这份挂单的一半 ——
+           「家数 <= 我的账号总数」太宽了：对手在 85% 的聚集档只有 97 家（我 359 个号）
+           也会被当成我的旧挂单整档抹掉，主力价就掉到下一个零星档（2026-12-15 线上
+           `deepseek-v4.1-flash`：85%（97 家）被误删 → 71.3%（68 家）成了主力）
+    4. **最多只丢一档**，挑家数最接近我这份挂单的那一档（我的挂单只占一个价位）
 
     方向是保守的：只可能把主力价往贵的一侧推，绝不会让我们更便宜。
     """
@@ -391,16 +395,40 @@ def drop_my_stale(tiers: Sequence[Tuple[float, int]], current=None,
         return tuple(units), 0
     if current is not None and any(close_price(p, current) for p, _ in units):
         return tuple(units), 0        # 现价在簿里：正常路径，不猜
-    dropped = 0
-    for price in recent or ():
+    try:
+        block = int(my_block or 0)
+    except (TypeError, ValueError):
+        block = 0
+    floor_units = max(1, int(math.ceil(block * 0.5))) if block > 0 else 0
+    reference = block if block > 0 else cap
+
+    best = None      # (距离, 顺序, 下标)
+    seen: list = []
+    for order, price in enumerate(recent or ()):
         if price is None:
             continue
+        try:
+            target = float(price)
+        except (TypeError, ValueError):
+            continue
+        if any(close_price(target, s) for s in seen):
+            continue
+        seen.append(target)
         for i, (p, count) in enumerate(units):
-            if close_price(p, price) and count <= cap:
-                units.pop(i)
-                dropped += 1
-                break
-    return tuple(units), dropped
+            if not close_price(p, target):
+                continue
+            if count > cap:
+                break                # 比我的账号总数还多 -> 里面肯定有别人
+            if floor_units and count < floor_units:
+                break                # 远小于我这一整块 -> 是对手，不是我的旧挂单
+            key = (abs(count - reference), order, i)
+            if best is None or key < best:
+                best = key
+            break
+    if best is None:
+        return tuple(units), 0
+    units.pop(best[2])
+    return tuple(units), 1
 
 
 def _median(values: Sequence[float]) -> float:
@@ -433,7 +461,7 @@ def drop_stale(tiers: Sequence[Tuple[float, int]], official=None,
     所以：字段只用来解释"便宜的零星死挂单"，永远不能把一本有分量的簿剔空。
     方向也是保守的（只可能把主力价往贵的一侧推一点点）。
 
-    我自己的死挂单走 `drop_my_stale`（判据是"价 = 我最近写过的价，家数 ≤ 我的账号数"），
+    我自己的死挂单走 `drop_my_stale`（判据是"价 = 我最近写过的价，家数 ≤ 我的账号数 且 ≥ 我整块的一半，最多一档"），
     比这个字段可靠得多。
     """
     units = [(float(p), int(c)) for p, c in (tiers or ()) if p and int(c or 0) > 0]

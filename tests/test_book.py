@@ -538,5 +538,34 @@ class TestBookLagOneStep(unittest.TestCase):
         self.assertAlmostEqual(pct_of(self.OFFICIAL, f.ref_price), 67.8, places=1)
 
 
+class TestMainPriceAfterStaleDrop(unittest.TestCase):
+    """2026-12-15 线上：85% 的 97 家对手被 drop_my_stale 误删 -> 71.3%（68 家）成了主力。
+
+    簿（官方价 0.15）：
+        85.1% 20 / 85.0% 97 / 71.4% 358（我的旧块）/ 71.3% 68 / 70.3% 3684 / 50% 4
+    我刚写 85.0，平台簿还没刷新；现价 70.5 不在簿里 -> removed==0 -> 才轮到 drop_my_stale。
+    正确：只丢 71.4%（≈ 我 359 个号），85.0 的 97 家留下来，且 >= 家数门槛 30 -> 主力 85%。
+    """
+    OFFICIAL = 0.15
+
+    def test_real_opponent_tier_survives_and_becomes_the_reference(self):
+        prices = [(price_of(self.OFFICIAL, p), c) for p, c in (
+            (85.1, 20), (85.0, 97), (71.4, 358), (71.3, 68),
+            (70.3, 3684), (50.0, 4))]
+        book = [[round(p, 8), c] for p, c in prices]
+        row = {"officialInputPerMtok": str(self.OFFICIAL), "pctOff": "70.5",
+               "askInputPerMtok": str(round(price_of(self.OFFICIAL, 70.5), 8)),
+               "enabled": True}
+        facts = sensing.build(
+            row, {"pricePointsIn": book}, {}, "cbcn/deepseek-v4.1-flash",
+            my_live=359, my_total=573,
+            also_mine=(85.0, 70.5, 71.4), sales={},
+            ref_min_units=30)
+        self.assertIsNotNone(facts)
+        self.assertAlmostEqual(pct_of(self.OFFICIAL, facts.ref_price), 85.0, places=1)
+        self.assertEqual(facts.ref_units, 97, "85.0% 那档 97 家对手必须留下来当主力")
+        self.assertAlmostEqual(facts.rival_floor_pct, 85.1, places=1)   # 20 家那档还在
+
+
 if __name__ == "__main__":
     unittest.main()

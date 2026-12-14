@@ -2,6 +2,36 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [7.2.1] - 2026-12-15
+
+### 修 `drop_my_stale` 误删对手档：85% 的 97 家对手被当成我的旧挂单
+
+现象（用户截图 + 线上日志）：`deepseek-v4.1-flash` 簿里 85.1%(20) / 85.0%(97) /
+71.4%(358) / 71.3%(68) / 70.3%(3684) / 50%(4)；引擎却把 **71.3%（68 家）当主力价**，
+一直对齐它，而 85% 明明有 97 家对手。
+
+根因：我在售 359 个号，刚把价写到 85.0（平台簿还没刷新）；现价 70.5 不在簿里 ->
+`minus_me` removed=0 -> 走 `drop_my_stale`。旧逻辑把 recent 里**所有** `家数<=账号总数(573)`
+且价匹配的档都删：
+- 85.0%（97 家）是对手，但 97<=573，被误删；
+- 71.4%（358 家）才是我上一轮的旧块，删掉没错。
+剩下 85.1%(20) 不够 `ref_min_units=30`，71.3%(68) 反而成了主力价。
+（旧逻辑一档都没匹配到时只删 1 档，但这里两个都匹配，结果连删两档。）
+
+改法：
+- `market.drop_my_stale` 增加 `my_block`（在售账号数）：候选档家数必须 **≥ 我整块的 50%**
+  （`ceil(my_block * 0.5)`），且**最多只丢一档** —— 在候选里挑家数最接近我整块的那档。
+- `sensing.build` 传入 `my_block=market.my_units(my_live, my_total)`。
+- 文档同步（core-logic / AGENTS）。
+
+判据：
+- `tests/test_market.py::TestDropMyStale::test_opponent_cluster_at_a_recent_price_is_not_my_stale_tier`
+- `tests/test_market.py::TestDropMyStale::test_only_the_closest_candidate_is_dropped`
+- `tests/test_book.py::TestMainPriceAfterStaleDrop::test_real_opponent_tier_survives_and_becomes_the_reference`
+测试 681 -> 684。
+
+---
+
 ## [7.2.0] - 2026-12-15
 
 ### 主力价识别门槛可配置：占我的百分比 或 绝对家数（满足其一）
