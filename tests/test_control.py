@@ -304,6 +304,14 @@ class TestBounds(unittest.TestCase):
         self.assertEqual(d.action, SET)
         self.assertAlmostEqual(d.target_pct_off, 95.0, places=6)
 
+    def test_most_expensive_bound_is_not_labelled_capped(self):
+        """顶到最低折扣 / 平台最贵价那一端不叫「封顶」（那是最高折扣那一端）。"""
+        d = run(make_facts(my_pct=50.0, book=((5.0, 30),)), S("ref", "raise", "tier"))
+        self.assertEqual(d.action, HOLD)
+        self.assertEqual(d.reason, Reason.HOLD_AT_CEILING)
+        self.assertFalse(d.capped)
+        self.assertEqual(state_label(d.reason), "最贵价")
+
     def test_per_model_max_pct_off_is_respected(self):
         kw = dict(my_pct=98.0, book=((0.15, 300), (0.2, 10)))
         blocked = run(make_facts(**kw), P())

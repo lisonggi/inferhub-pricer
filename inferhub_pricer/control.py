@@ -106,6 +106,7 @@ class Reason(str, Enum):
     HOLD_MANUAL = "hold_manual"             # 这个价是用户手动定的，锁定期内不覆盖
     HOLD_NO_CHANGE = "hold_no_change"       # 兜底：不需要动（不再用于"已对齐"）
     HOLD_AT_THRESHOLD = "hold_at_threshold"
+    HOLD_AT_CEILING = "hold_at_ceiling"      # 顶到最低折扣 / 平台允许的最贵价（不是「封顶」）
     # 安全层熔断：三种情况分开，用户一看就懂
     HOLD_HALTED = "hold_halted"        # 连续同方向改价太多次 -> 熔断休息
     HOLD_BUDGET = "hold_budget"        # 今天的让价额度用完了
@@ -138,6 +139,7 @@ REASON_TEXT = {
     Reason.HOLD_MANUAL: "这个价是你手动定的：锁定期内引擎不覆盖",
     Reason.HOLD_NO_CHANGE: "不需要动",
     Reason.HOLD_AT_THRESHOLD: "已经到最高折扣，不能再让",
+    Reason.HOLD_AT_CEILING: "已经是你允许的最贵价（最低折扣 / 平台最贵价）：想更贵就得先把它调低",
     Reason.HOLD_WRITE_REJECTED: "平台没接受上一次的价（回读对不上）：先停一会儿不重复下发",
     # 安全层熔断
     Reason.HOLD_HALTED: "系统自己熔断了：连续多轮往同一个方向改价，休息一下",
@@ -165,6 +167,7 @@ REASON_KIND = {
     Reason.HOLD_PAUSED: "paused",
     # 想动但被最高折扣挡住
     Reason.HOLD_AT_THRESHOLD: "capped",
+    Reason.HOLD_AT_CEILING: "capped",
     # 其余：没参与 / 不需要动
     Reason.SKIP_NOT_LISTED: "info",
     Reason.SKIP_NO_OFFICIAL_PRICE: "info",
@@ -187,6 +190,7 @@ SHORT_LABEL = {
     Reason.HOLD_STALE_DATA: "数据过期",       # 当轮判断：这一轮不动
     Reason.HOLD_PAUSED: "停售",
     Reason.HOLD_AT_THRESHOLD: "封顶",
+    Reason.HOLD_AT_CEILING: "最贵价",
     Reason.HOLD_AT_TARGET: "已对齐",          # 这就是你要的卖法，不动
     Reason.HOLD_MANUAL: "手动锁",             # 你定的价，锁定期内不覆盖
     Reason.HOLD_WRITE_REJECTED: "没生效",
@@ -204,6 +208,7 @@ STATE_LABEL = {
     Reason.HOLD_MANUAL: "手动锁",
     Reason.HOLD_AT_TARGET: "已对齐",
     Reason.HOLD_AT_THRESHOLD: "封顶",
+    Reason.HOLD_AT_CEILING: "最贵价",
     Reason.HOLD_HALTED: "熔断",
     Reason.HOLD_BUDGET: "今日不再让",
     Reason.HOLD_ABSURD: "价格异常",
@@ -634,8 +639,8 @@ def _emit(base: Decision, target_pct: float, bounds: Bounds,
                            f"：最高折扣 {fmt(bounds.hi, 1)}%）")
         else:
             text_, why_ = (f"已经在这个价上了（{fmt(my_pct, 1)}%），不用动", "")
-        return replace(_hold(base, Reason.HOLD_AT_THRESHOLD if (capped or at_lo)
-                             else Reason.HOLD_AT_TARGET,
+        return replace(_hold(base, Reason.HOLD_AT_CEILING if at_lo else
+                             (Reason.HOLD_AT_THRESHOLD if capped else Reason.HOLD_AT_TARGET),
                              note, why_, text=text_),
                        capped=(capped and not at_lo),
                        range_clamped=capped or at_lo or base.range_clamped)
