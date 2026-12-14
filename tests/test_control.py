@@ -22,20 +22,34 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from inferhub_pricer.control import (HOLD, SET, SKIP, Reason, decide,   # noqa: E402
-                                     anchor_pct, state_label, strategy_of)
+                                     anchor_pct, combo_of, state_label,
+                                     strategy_label)
 from inferhub_pricer.params import resolve                              # noqa: E402
 from inferhub_pricer.price import PCT_MAX, PCT_MIN                      # noqa: E402
 from tests.facts import make_est, make_facts                            # noqa: E402
 
 OFF = 10.0            # 官方 input 价 $10/Mtok；pctOff 80 => $2.00（一格 0.1pp = $0.01）
 
+# 旧五档 → 新组合（只用于让老测试继续可读；新代码不再有这五个名字）
+LEGACY = {"shy": ("high", "raise", "pct"),
+          "steady": ("ref", "match", "pct"),
+          "fast": ("ref", "cut", "pct"),
+          "clear": ("low", "cut", "pct"),
+          "push": ("low", "cut", "pct")}
+
 
 def P(**kw) -> dict:
     return resolve(kw, "cc/m1")
 
 
-def S(mode: str, **kw) -> dict:
-    return resolve({"strategy": mode, **kw}, "cc/m1")
+def S(mode: str = "ref", action: str = "", unit: str = "pct", **kw) -> dict:
+    if not action and mode in LEGACY:
+        target, action, unit = LEGACY[mode]
+    else:
+        target = mode
+        action = action or "match"
+    return resolve({"strategy_target": target, "strategy_action": action,
+                    "strategy_unit": unit, **kw}, "cc/m1")
 
 
 def run(facts, params=None, est=None):
@@ -44,60 +58,67 @@ def run(facts, params=None, est=None):
 
 
 class TestStrategyLadder(unittest.TestCase):
-    """五个档位 = 五个落点。同一份市场，只换档位，目标价必须单调往便宜里走。"""
+    """目标 × 策略 × 幅度：同一份市场，只换组合，落点必须可解释、可单调。"""
 
-    def test_the_ladder_is_monotone(self):
+    def test_combo_anchors_are_ordered(self):
         ref, floor = 94.3, 94.3
-        anchors = [anchor_pct(m, ref, floor) for m in ("shy", "steady", "fast", "push")]
-        self.assertEqual(anchors, [94.0, 94.3, 94.4, 94.6])
-        self.assertEqual(anchors, sorted(anchors), "档位越高必须越便宜")
-        self.assertAlmostEqual(anchor_pct("clear", ref, floor), 94.4)   # 压过全场最低一格
+        raise_ = anchor_pct("ref", "raise", "pct", ref, floor)
+        match = anchor_pct("ref", "match", "pct", ref, floor)
+        cut = anchor_pct("ref", "cut", "pct", ref, floor)
+        self.assertEqual((raise_, match, cut), (94.2, 94.3, 94.4))
+        self.assertEqual([raise_, match, cut], sorted([raise_, match, cut]))
 
-    def test_bad_value_falls_back_to_steady(self):
-        self.assertEqual(strategy_of({}), "steady")
-        self.assertEqual(strategy_of({"strategy": "nonsense"}), "steady")
+    def test_bad_value_falls_back_to_the_default_combo(self):
+        self.assertEqual(combo_of({}), ("ref", "match", "pct"))
+        self.assertEqual(combo_of({"strategy_target": "nonsense",
+                                   "strategy_action": "nope",
+                                   "strategy_unit": "x"}), ("ref", "match", "pct"))
+        self.assertEqual(strategy_label({"strategy_target": "low",
+                                         "strategy_action": "cut",
+                                         "strategy_unit": "tier"}),
+                         "最低价·压价·挡位")
 
-    def test_steady_matches_the_market_bulk(self):
-        """稳价：我比主力贵 -> 跟到主力价（一分不多让）。"""
+    def test_match_follows_the_market_bulk(self):
+        """主力价·同价：我比主力贵 -> 跟到主力价（一分不多让）。"""
         d = run(make_facts(my_pct=78.0, book=((2.0, 30),)))
         self.assertEqual((d.action, d.reason), (SET, Reason.MATCH))
         self.assertAlmostEqual(d.target_pct_off, 80.0, places=6)       # $2.00
         self.assertAlmostEqual(d.anchor_pct_off, 80.0, places=6)
 
-    def test_steady_holds_when_already_there(self):
+    def test_match_holds_when_already_there(self):
         d = run(make_facts(my_pct=80.0, book=((2.0, 30),)))
         self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_AT_TARGET))
         self.assertIsNone(d.target_pct_off)
-        # 不再是那句"价格合适，不用动"：必须说清是哪个档位、锚点在哪一格
-        self.assertIn("稳价", d.reason_text)
+        self.assertIn("主力价", d.reason_text)
         self.assertIn("80", d.reason_text)
 
-    def test_steady_raises_back_to_the_bulk(self):
-        """稳价：我比主力便宜 -> 抬回主力价（不白送利润）。"""
+    def test_match_raises_back_to_the_bulk(self):
+        """主力价·同价：我比主力便宜 -> 抬回主力价（不白送利润）。"""
         d = run(make_facts(my_pct=85.0, book=((2.0, 30),)))
         self.assertEqual((d.action, d.reason), (SET, Reason.RAISE_MARKET))
         self.assertAlmostEqual(d.target_pct_off, 80.0, places=6)
         self.assertAlmostEqual(d.delta_pp, 5.0, places=6)              # 抬价 -> 正数
 
-    def test_fast_undercuts_one_tick(self):
+    def test_cut_undercuts_one_tick(self):
         d = run(make_facts(my_pct=78.0, book=((2.0, 30),)), S("fast"))
         self.assertEqual((d.action, d.reason), (SET, Reason.UNDERCUT))
         self.assertAlmostEqual(d.target_pct_off, 80.1, places=6)       # $1.99
 
-    def test_push_undercuts_three_ticks(self):
-        d = run(make_facts(my_pct=78.0, book=((2.0, 30),)), S("push"))
+    def test_cut_by_tier_falls_back_when_there_is_no_cheaper_tier(self):
+        d = run(make_facts(my_pct=78.0, book=((1.8, 5), (2.0, 30))),
+                S("ref", "cut", "tier"))
         self.assertEqual(d.reason, Reason.UNDERCUT)
-        self.assertAlmostEqual(d.target_pct_off, 80.3, places=6)
+        self.assertAlmostEqual(d.target_pct_off, 82.1, places=6)       # 没有更便宜的档 -> 一格
 
-    def test_shy_stays_above_the_bulk(self):
-        """惜售：挂得比主力贵（宁可不出单，也不贱卖）。"""
+    def test_raise_stays_above_the_bulk(self):
+        """让价（更贵）：挂得比目标价贵一格（宁可不出单，也不贱卖）。"""
         d = run(make_facts(my_pct=78.0, book=((2.0, 30),)), S("shy"))
         self.assertEqual((d.action, d.reason), (SET, Reason.UNDERCUT))
-        self.assertAlmostEqual(d.target_pct_off, 79.7, places=6)       # $2.03
-        self.assertGreater(d.target_price, 2.0, "惜售必须比主力贵")
+        self.assertAlmostEqual(d.target_pct_off, 79.9, places=6)       # $2.01
+        self.assertGreater(d.target_price, 2.0, "让价必须比目标价贵")
 
-    def test_clear_undercuts_the_cheapest_seller(self):
-        """清仓：压过全场最低一格（簿里最低 1.8，目标 1.78）。"""
+    def test_low_target_cuts_below_the_cheapest_seller(self):
+        """目标=最低价 + 压价：压过全场最低一格（簿里最低 1.8，目标 1.78）。"""
         d = run(make_facts(my_pct=78.0, book=((1.8, 5), (2.0, 30))), S("clear"))
         self.assertEqual(d.reason, Reason.UNDERCUT)
         self.assertAlmostEqual(d.target_pct_off, 82.1, places=6)
@@ -315,7 +336,9 @@ class TestInvariants(unittest.TestCase):
             floor = round(official * rnd.uniform(0.02, 0.6), 8)
             rival = rnd.choice([1, 12, 300])
             my_live = rnd.choice([None, 1, 5, 71])
-            p = P(strategy=rnd.choice(["shy", "steady", "fast", "push", "clear"]),
+            p = P(strategy_target=rnd.choice(["high", "ref", "low"]),
+                  strategy_action=rnd.choice(["raise", "match", "cut"]),
+                  strategy_unit=rnd.choice(["pct", "tier"]),
                   max_pct_off=rnd.choice([92.0, 98.0, 99.9]),
                   min_price_pct_of_official=rnd.choice([0.1, 1.0, 5.0]),
                   suspicious_price_pct_of_official=rnd.choice([0.0, 0.5, 3.0]))
@@ -324,7 +347,7 @@ class TestInvariants(unittest.TestCase):
             if f is None:
                 continue
             d = decide(f, make_est(), p)
-            self.assertIn(d.strategy, ("shy", "steady", "fast", "push", "clear"))
+            self.assertIn("·", d.strategy)
             if d.action != SET:
                 continue
             t = d.target_pct_off
@@ -351,7 +374,7 @@ class TestNotes(unittest.TestCase):
 
     def test_explains_the_ladder_and_the_anchor(self):
         d = run(make_facts(my_pct=75.0, book=((2.0, 20),)), S("fast"))
-        self.assertIn("「抢单」档", d.note)
+        self.assertIn("「主力价·压价·折扣」", d.note)
         self.assertIn("锚点", d.note)
 
 
@@ -366,7 +389,7 @@ class TestStateGates(unittest.TestCase):
         self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_MANUAL))
         self.assertIn("手动", d.reason_text)
         self.assertEqual(state_label(d.reason), "手动锁")
-        self.assertIn("抢单", d.note)          # 说明里要写清档位本来想挂哪一格
+        self.assertIn("主力价·压价·折扣", d.note)   # 说明里要写清组合本来想挂哪一格
 
     def test_manual_lock_lets_go_when_it_expires(self):
         f = make_facts(my_pct=90.0, book=((2.0, 30),))
@@ -382,39 +405,35 @@ class TestStateGates(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
-class TestGearLandsOnRealTiers(unittest.TestCase):
-    """档位落在市场**真实存在**的价位上（2026-12-01 用户要求）。
-
-    以前是 ref ± 0.1/0.3pp，市场上没有那个价 —— 我们孤零零站在两档中间。
-    现在是"就近取一个真实档位"：抢单 = 比主力便宜的第一个真实档，惜售 = 比主力贵的
-    第一个真实档；没有真实档位可贴时才退回原来的小偏移。
-    """
+class TestComboLandsOnRealTiers(unittest.TestCase):
+    """组合落在市场**真实存在**的价位上；幅度=挡位 时取相邻真实档。"""
 
     LADDER = (80.0, 88.0, 90.0, 95.0)      # 真实价位（折扣 %，升序 = 从贵到便宜）
 
-    def test_gears_take_the_nearest_real_tier(self):
-        self.assertEqual(anchor_pct("steady", 90.0, 95.0, self.LADDER), 90.0)
-        self.assertEqual(anchor_pct("shy", 90.0, 95.0, self.LADDER), 88.0)
-        self.assertEqual(anchor_pct("fast", 90.0, 95.0, self.LADDER), 95.0)
-        self.assertEqual(anchor_pct("push", 90.0, 95.0, self.LADDER), 95.0)
-        self.assertEqual(anchor_pct("clear", 90.0, 95.0, self.LADDER), 95.1)
+    def test_targets_pick_high_ref_low(self):
+        self.assertEqual(anchor_pct("high", "match", "pct", 90.0, 95.0, self.LADDER), 80.0)
+        self.assertEqual(anchor_pct("ref", "match", "pct", 90.0, 95.0, self.LADDER), 90.0)
+        self.assertEqual(anchor_pct("low", "match", "pct", 90.0, 95.0, self.LADDER), 95.0)
 
-    def test_second_cheaper_tier_is_the_push_gear(self):
-        ladder = (80.0, 88.0, 90.0, 92.0, 95.0)
-        self.assertEqual(anchor_pct("fast", 90.0, 95.0, ladder), 92.0)
-        self.assertEqual(anchor_pct("push", 90.0, 95.0, ladder), 95.0)
+    def test_action_by_pct_is_one_tick(self):
+        self.assertEqual(anchor_pct("ref", "raise", "pct", 90.0, 95.0, self.LADDER), 89.9)
+        self.assertEqual(anchor_pct("ref", "match", "pct", 90.0, 95.0, self.LADDER), 90.0)
+        self.assertEqual(anchor_pct("ref", "cut", "pct", 90.0, 95.0, self.LADDER), 90.1)
 
-    def test_falls_back_to_the_old_offsets_without_neighbours(self):
-        """单档市场（没有邻居档可贴）：还是老行为，一格/三格。"""
+    def test_action_by_tier_is_the_neighbouring_real_tier(self):
+        self.assertEqual(anchor_pct("ref", "raise", "tier", 90.0, 95.0, self.LADDER), 88.0)
+        self.assertEqual(anchor_pct("ref", "cut", "tier", 90.0, 95.0, self.LADDER), 95.0)
+
+    def test_falls_back_to_one_tick_without_neighbours(self):
+        """单档市场（没有邻居档可贴）：退回 0.1pp。"""
         ladder = (90.0,)
-        self.assertEqual(anchor_pct("fast", 90.0, 90.0, ladder), 90.1)
-        self.assertEqual(anchor_pct("push", 90.0, 90.0, ladder), 90.3)
-        self.assertEqual(anchor_pct("shy", 90.0, 90.0, ladder), 89.7)
+        self.assertEqual(anchor_pct("ref", "cut", "tier", 90.0, 90.0, ladder), 90.1)
+        self.assertEqual(anchor_pct("ref", "raise", "tier", 90.0, 90.0, ladder), 89.9)
 
     def test_range_filters_out_the_tiers_i_do_not_want(self):
         """折扣范围之外的档位不参与选择：比最高折扣还便宜的档不能落。"""
         d = run(make_facts(my_pct=70.0, book=((0.8, 30), (1.0, 30), (1.2, 30))),
-                S("fast", min_pct_off=50.0, max_pct_off=90.0))
+                S("low", "cut", "pct", min_pct_off=50.0, max_pct_off=90.0))
         # 92% 那档比允许的最便宜位置 90% 还便宜 -> 落到 90%（封顶），不去碰它
         self.assertAlmostEqual(d.target_pct_off, 90.0, places=1)
         self.assertTrue(d.capped)

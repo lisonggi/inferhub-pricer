@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button"
 import { cn, fmtFixed, fmtUsd, timeAgo } from "@/lib/utils"
 import { useNow } from "@/lib/use-now"
 import { resolveTheme, type Theme } from "@/lib/theme"
-import type { PlatformInfo, Snapshot, Status } from "@/types"
+import type { PlatformInfo, Snapshot, Status, StrategyCombo } from "@/types"
 
 export type View = "desk" | "book" | "analysis" | "settings"
 
@@ -33,14 +33,9 @@ interface Props {
   /** 只读一遍余额 / 收益 / 我的报价（不跑市场、不改价）：按钮就长在「收入」旁边 */
   onRefreshIncome?: () => void
   incomeBusy?: boolean
-  /** 当前档位（shy / steady / fast / push / clear）—— 已经按选中的平台解析过 */
-  strategy?: string
-  /** 档位选项（来自 /api/schema，别在前端再抄一份词） */
-  strategies?: { value: string; label: string }[]
-  onStrategy?: (v: string) => void
-  /** AI 决策状态（开关就长在卖法旁边：AI 接管时卖法只是备用） */
-  ai?: Status["ai"]
-  onToggleAi?: (v: boolean) => void
+  /** 当前策略组合（目标 × 策略 × 幅度）—— 已经按选中的平台解析过 */
+  strategy?: StrategyCombo
+  onStrategy?: (combo: StrategyCombo) => void
   /** 我能挂单的平台（多平台时才有切换器） */
   platforms?: PlatformInfo[]
   /** 当前只看哪个平台；"" = 全部 */
@@ -308,7 +303,6 @@ function IncomeMeter({ perSecond, usd, span, onRefresh, busy }: {
 
 export function StatusRail(props: Props) {
   const { status, snap, busy, theme, view, onView } = props
-  const ai = props.ai
   const live = !!status && status.dryRun === false
   const running = busy || !!status?.running || status?.job === "running"
   const sum = snap?.summary ?? status?.lastSummary ?? null
@@ -381,8 +375,8 @@ export function StatusRail(props: Props) {
                   role="radio"
                   aria-checked={on}
                   onClick={() => props.onPlatform?.(p.slug)}
-                  title={`只看 ${p.slug}：${p.models} 个模型（前缀 ${p.prefix}）；当前卖法「${
-                    p.strategy
+                  title={`只看 ${p.slug}：${p.models} 个模型（前缀 ${p.prefix}）；当前策略「${
+                    p.strategyLabel ?? p.strategy
                   }」${p.strategyOwn ? "（单独设的）" : "（跟全局）"}`}
                   className={cn(
                     "px-1.5 py-[2px] text-[11px] transition-colors",
@@ -398,77 +392,66 @@ export function StatusRail(props: Props) {
           </div>
         )}
 
-        {/* AI 开关 + 卖法（档位）：AI 接管时，卖法退成"备用方案" */}
-        <div className="flex items-center gap-1">
-          {ai && (
-            <button
-              type="button"
-              role="switch"
-              aria-checked={!!ai.enabled}
-              disabled={!ai.usable}
-              onClick={() => props.onToggleAi?.(!ai.enabled)}
-              title={
-                !ai.usable
-                  ? `AI 还不能用：${ai.reason || "去参数页填 key / 模型 / 接口"}`
-                  : ai.enabled
-                    ? `AI 正在接管定价（${ai.model}）：点一下关掉，回到卖法档位`
-                    : "打开 = 交给大模型定价，卖法只作备用（AI 失效时自动用它）"
+        {/* 策略组合：目标 × 策略 × 幅度（三选一；改了立刻生效） */}
+        {props.strategy && (
+          <div
+            className="flex items-center gap-1 rounded-sm border border-border px-1 py-0.5"
+            aria-label="策略组合"
+            title={
+              props.platform
+                ? `只改 ${props.platform} 的策略：另一个平台的价一动不动`
+                : "改全局默认策略（没单独设过的平台跟着它）；手动价不会被解锁"
+            }
+          >
+            <span className="text-[10px] text-muted-foreground">目标</span>
+            <select
+              value={props.strategy.strategy_target}
+              onChange={(e) =>
+                props.onStrategy?.({
+                  ...props.strategy!,
+                  strategy_target: e.target.value as StrategyCombo["strategy_target"],
+                })
               }
-              className={cn(
-                "rounded-sm border px-1.5 py-[2px] text-[11px] transition-colors",
-                ai.enabled
-                  ? "border-primary/60 bg-primary/15 text-primary brass"
-                  : ai.usable
-                    ? "border-border text-muted-foreground hover:border-primary/40 hover:text-foreground"
-                    : "cursor-not-allowed border-border/50 text-muted-foreground/40"
-              )}
+              className="rounded-sm border border-border bg-background px-1 py-[1px] text-[11px]"
+              aria-label="目标"
             >
-              AI
-            </button>
-          )}
-          {props.strategies && props.strategies.length > 0 && (
-            <div
-              className={cn(
-                "flex items-center gap-0.5 rounded-sm border border-border p-0.5 transition-opacity",
-                ai?.enabled && "opacity-60"        // 备用方案：能改，但不是现在说了算的那个
-              )}
-              role="radiogroup"
-              aria-label="卖法（档位）"
-              title={
-                ai?.enabled
-                  ? "AI 接管中：卖法只是**备用**（AI 失效 / 没给出目标时才用它）"
-                  : props.platform
-                    ? `只改 ${props.platform} 的卖法：另一个平台的价一动不动`
-                    : "改全局默认卖法（没单独设过的平台跟着它）"
+              <option value="high">最高价</option>
+              <option value="ref">主力价</option>
+              <option value="low">最低价</option>
+            </select>
+            <span className="text-[10px] text-muted-foreground">策略</span>
+            <select
+              value={props.strategy.strategy_action}
+              onChange={(e) =>
+                props.onStrategy?.({
+                  ...props.strategy!,
+                  strategy_action: e.target.value as StrategyCombo["strategy_action"],
+                })
               }
+              className="rounded-sm border border-border bg-background px-1 py-[1px] text-[11px]"
+              aria-label="策略"
             >
-              {props.strategies.map((s) => {
-                const name = s.label.split(" —— ")[0]
-                const on = (props.strategy ?? "steady") === s.value
-                return (
-                  <button
-                    key={s.value}
-                    type="button"
-                    role="radio"
-                    aria-checked={on}
-                    onClick={() => props.onStrategy?.(s.value)}
-                    title={s.label}
-                    className={cn(
-                      "px-1.5 py-[2px] text-[11px] transition-colors",
-                      on
-                        ? ai?.enabled
-                          ? "bg-muted text-foreground"          // 备用档位：选中但不高亮
-                          : "bg-primary/15 text-primary brass"
-                        : "text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    {name}
-                  </button>
-                )
-              })}
-            </div>
-          )}
-        </div>
+              <option value="raise">让价</option>
+              <option value="match">同价</option>
+              <option value="cut">压价</option>
+            </select>
+            <span className="text-[10px] text-muted-foreground">幅度</span>
+            <select
+              value={props.strategy.strategy_unit}
+              onChange={(e) =>
+                props.onStrategy?.({
+                  ...props.strategy!,
+                  strategy_unit: e.target.value as StrategyCombo["strategy_unit"],
+                })
+              }
+              className="rounded-sm border border-border bg-background px-1 py-[1px] text-[11px]"
+              aria-label="幅度"
+            >
+              <option value="pct">折扣</option>
+              <option value="tier">挡位</option>
+            </select>
+          </div>
+        )}
 
         {/* 自动 + 倒计时 / 实时 */}
         {status?.realtime ? (

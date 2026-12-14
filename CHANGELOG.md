@@ -2,6 +2,41 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [7.0.0] - 2026-12-14
+
+### 定价重写：手动 > 范围 > 策略；策略改为「目标 × 策略 × 幅度」；整层移除 AI
+
+用户要求**全自动、智能精准、设置越少越好**，并把定价意图收成一套组合。本次是行为不兼容的大版本。
+
+**优先级（用户定死）：手动 > 范围 > 策略。**
+- **手动价**最高优先：有效期内（**倒计时 / 到某个时刻 / 永久**）连折扣范围都不夹它，只按自己的有效期结束或点「解锁」。
+- **折扣范围**只夹**策略**算出来的落点。
+- 手动价仍守平台硬边界 50~99.9，但不再被 `max_pct_off` / `min_pct_off` 拦截。
+
+**策略改为三维组合**（`strategy_target` × `strategy_action` × `strategy_unit`）：
+- 目标：`high` 最高价 / `ref` 主力价 / `low` 最低价（按**价格**理解）。
+- 策略：`raise` 让价（**更贵**一格）/ `match` 同价 / `cut` 压价（**更便宜**一格）。
+- 幅度：`pct` 固定 0.1pp / `tier` 市场相邻真实档（单档市场退回 0.1pp）。
+
+⚠ **让价 = 更贵**是用户拍板的定义（和"让利=降价"的日常说法相反）。
+
+**换策略不再解锁手动价**（旧行为是换档位立刻解锁）。手动 > 策略：要提前恢复策略，行上点「解锁」。
+
+**AI 决策整层移除**：删除 `ai.py` / `Planner` / `ai_enabled` / `ai_prompt` / `ai_*` 参数 /
+`/api/ai*` 接口 / 前端 AI 开关与「立即决策」。定价只有手动价和策略组合两个来源。
+
+**新增 SOCKS5 代理**：参数 `proxy_url`（`socks5://user:pass@host:port`，也认 `socks5h://`），
+所有平台管理 API / 公开行情请求都走它；留空 = 直连。它只改变"怎么连"，不改变定价。
+
+**兼容性**：旧配置的 `strategy = shy|steady|fast|push|clear` 会**自动迁移**成
+`high:raise:pct` / `ref:match:pct` / `ref:cut:pct` / `ref:cut:pct` / `low:cut:pct`；
+旧 `ai_*` 键由 `prune()` 丢弃。新 UI 不再暴露五档。
+
+判据：`tests/test_control.py` / `tests/test_params.py` / `tests/test_state_machine.py` /
+`tests/test_server.py` / `tests/test_book.py`。测试 737 -> 662（删掉 AI 那批，组合测试归并）。
+
+---
+
 ## [6.7.46] - 2026-12-10
 
 ### 「对手 0 家」：`drop_my_stale` 抹掉了站在我旧价上的对手 + 换 key 没清旧账户记忆

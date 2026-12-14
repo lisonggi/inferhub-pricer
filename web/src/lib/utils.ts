@@ -100,7 +100,7 @@ export function fmtTime(ts: number | string | null | undefined): string {
  *   2. 引擎按上游打的那几行以 `[slug] ` 开头 -> 看 slug；
  *   3. 句子里出现 `前缀/模型名`（例如 "cbcn/kimi-k3: 冷却中…"）-> 只看**已知前缀**的
  *      那种 token（`60/60`、`1/2` 这种数字不会被误判成模型）；
- *   4. 都没有的是**全局行**（启动 / 成交流水 / 限速 / 卖法汇总）—— 和平台无关，保留。
+ *   4. 都没有的是**全局行**（启动 / 成交流水 / 限速 / 策略汇总）—— 和平台无关，保留。
  *      否则切到某个平台之后，连"跑了一轮"都看不见。
  */
 export function logMatchesPlatform(

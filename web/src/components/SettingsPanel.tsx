@@ -7,7 +7,6 @@ import { useMemo, useState } from "react"
 import { Check, KeyRound, RotateCcw } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { api } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import type { Config, Schema, SchemaField } from "@/types"
 
@@ -25,8 +24,6 @@ interface Props {
 export function SettingsPanel({ cfg, schema, dirty, saving, onChange, onSave, onReset, onSetKey }: Props) {
   const [group, setGroup] = useState<string | null>(null)
   const [keys, setKeys] = useState<Record<string, string>>({})
-  const [testing, setTesting] = useState(false)
-  const [tested, setTested] = useState<{ ok: boolean; text: string } | null>(null)
   // 数字字段的"正在打的字"：允许中间态（空、半截、越界），越界时给提示而不是吞掉
   const [draft, setDraft] = useState<Record<string, string>>({})
 
@@ -205,7 +202,6 @@ export function SettingsPanel({ cfg, schema, dirty, saving, onChange, onSave, on
         {secrets.map((f) => {
           const has = !!(cfg as unknown as Record<string, unknown>)[`has_${f.key}`]
           const draft = keys[f.key] ?? ""
-          const isAi = f.key.startsWith("ai_")
           return (
             <div key={f.key} className="rounded-sm border border-border bg-card p-2.5">
               <div className="flex items-center gap-1.5 text-[11px] font-medium">
@@ -240,37 +236,8 @@ export function SettingsPanel({ cfg, schema, dirty, saving, onChange, onSave, on
                 <span className={has ? "text-up" : "text-warning"}>
                   {has ? "已配置" : "未配置"}
                 </span>
-                {isAi ? (
-                  <button
-                    type="button"
-                    className="underline hover:text-foreground disabled:opacity-50"
-                    disabled={!has || testing}
-                    onClick={() => {
-                      setTesting(true)
-                      setTested(null)
-                      api
-                        .aiTest()
-                        .then((r) =>
-                          setTested({
-                            ok: r.ok,
-                            text: r.ok ? `通 · ${r.model} · ${r.ms}ms` : r.error || "失败",
-                          })
-                        )
-                        .catch((e) => setTested({ ok: false, text: (e as Error).message }))
-                        .finally(() => setTesting(false))
-                    }}
-                  >
-                    {testing ? "测试中…" : "测一下"}
-                  </button>
-                ) : (
-                  <span>dashboard → API Keys → kind 选 config</span>
-                )}
+                <span>dashboard → API Keys → kind 选 config</span>
               </div>
-              {isAi && tested && (
-                <p className={cn("mt-1 text-[10px]", tested.ok ? "text-up" : "text-destructive")}>
-                  {tested.text}
-                </p>
-              )}
             </div>
           )
         })}

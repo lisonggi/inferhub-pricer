@@ -10,12 +10,12 @@
       ③ 我太贵了（我在最便宜）  -> 也该往下靠一点
 
 只看撮合簿分不清 ① 和 ③；只看"我有没有成交"分不清 ② 和 ③。
-所以把"我在每个价位上的实测速率"记下来，喂给 AI（也给人看）。
+所以把"我在每个价位上的实测速率"记下来（给人看，也用于"卖不卖得动"的判断）。
 
 三条规矩：
 
 · **只记自己的成交**：平台没有"别人成交了什么价"的明细，这是唯一可靠的口径。
-· **纯事实**：这里只产出数字，绝不产生价格。价格仍然只由 AI 目标 / 卖法档位决定。
+· **纯事实**：这里只产出数字，绝不产生价格。价格仍然只由手动价 / 策略组合决定。
 · **会忘**：按 24 小时半衰期衰减，只留离当前价最近的若干个档，state 不会越滚越大。
 """
 from __future__ import annotations
@@ -120,7 +120,7 @@ def describe(rec: dict, now: float, limit: int = 5) -> str:
     """给大模型看的一行：「★82.0:875单/h(0.2h) 80.0:232单/h(0.8h)」。
 
     按折扣排好（便宜的在前面），★ 标出**我自己卖出过的最高速率** —— 它就是
-    "我在这个模型上属于第一梯队"的样子，AI 拿当前速率和它比。
+    "我在这个模型上属于第一梯队"的样子，当前速率和它比就能判断。
     小时数一起给：0.02h 的一单不算证据。
     """
     items = rows(rec, now)
@@ -129,7 +129,7 @@ def describe(rec: dict, now: float, limit: int = 5) -> str:
     picked = sorted(items, key=lambda r: -r["pct"])[:limit]
     best = max(items, key=lambda r: r["rate"])
     if best["rate"] > 0 and best["pct"] not in [r["pct"] for r in picked]:
-        picked.append(best)                 # 最好的那一档必须让 AI 看到
+        picked.append(best)                 # 最好的那一档必须被看到
     parts = []
     for r in sorted(picked, key=lambda r: r["pct"]):
         star = "★" if best["rate"] > 0 and abs(r["pct"] - best["pct"]) < 1e-9 else ""

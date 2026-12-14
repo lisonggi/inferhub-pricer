@@ -22,7 +22,6 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import control, estimate, pause as pause_mod, rowview, safety, sensing
-from . import ai as ai_mod
 from . import learning as learning_mod
 from . import market as market_mod
 from .api import is_not_served
@@ -30,8 +29,8 @@ from .control import HOLD, SET, Decision, Reason
 from .intent import WriteIntent
 from .ladder import build_ladder
 from .log import Log
-from .params import (effective_max_pct, effective_min_pct, model_selected, resolve,
-                     upstream_strategy)
+from .params import (effective_max_pct, effective_min_pct, global_combo, model_selected,
+                     resolve, upstream_strategy)
 from .price import fmt, pct_of, price_of
 from .sensing import f as _f, parse_price_points
 from .store import Store
@@ -86,8 +85,6 @@ class ModelResult:
     max_pct_off_source: str = "global"
     min_pct_off: Optional[float] = None
     min_pct_off_source: str = "global"
-    ai_pct_off: Optional[float] = None
-    ai_note: str = ""
     learned: str = ""        # 自我学习：这个模型在各个价位上的实测成交
     my_units: int = 0        # 这一拍从簿里扣掉了几家（按在售数扣；那一档装不下时整档当我的）
     onsale_units: Optional[int] = None   # 这个模型此刻在售（能接单）的账号数 = 挂单数的上限
@@ -118,6 +115,7 @@ class ModelResult:
     anchor_pct_off: Optional[float] = None
     strategy_label: str = ""
     manual_until: Optional[float] = None
+    manual_permanent: bool = False
 
     def row(self) -> dict:
         return rowview.project(self)
@@ -226,27 +224,18 @@ class Context:
     now: float
     tick: Tick
     policy: Policy
-    # 这一拍要不要**同步**等大模型（整轮模式等；实时模式一拍 3 秒，绝不等）
-    ai_wait: bool = False
 
 
 class Pricing:
     """决策 + 写意图。只依赖注入进来的 hub / cfg / state / log，自己无状态。"""
 
     def __init__(self, hub, cfg: dict, state: Optional[dict] = None,
-                 log: Optional[Log] = None, planner=None):
+                 log: Optional[Log] = None):
         self.hub = hub
         self.cfg = cfg
         self.state = state if state is not None else {}
         self.log = log or Log(None, verbose=False)
         self._resume_at: Dict[str, float] = {}
-        # 唯一的例外状态：AI 决策的行情卡片与上一次的目标（跨拍复用，见 ai.py）。
-        # 除此之外这里仍然无状态 —— 决策只看当拍事实。
-        # planner 由调用方传进来时**整个控制台共用一份**（实时/整轮看到同一个 AI 目标）。
-        self._ai = planner or ai_mod.Planner(self.cfg, self.log)
-        self._ai_cards: Dict[str, dict] = {}
-        self._ai_tick = None
-        self._ai_saved_at = 0.0
 
     # -- 停售 --------------------------------------------------------------
     def resume(self, rec, model_key: str, slug: Optional[str], uuid: Optional[str],
@@ -317,88 +306,8 @@ class Pricing:
             ctx.tick.notified[key] = ctx.now
         self.notify(text)
 
-    # -- AI 决策 -----------------------------------------------------------
-    def _maybe_ai(self, ctx) -> None:
-        """一拍只问一次大模型；实时模式在后台问，绝不占定价那一拍的预算。
-
-        卡片是**上一拍**算出来的那批数（每个模型一行），所以第一拍没有卡片 = 不问，
-        第二拍开始才有 AI 目标。这样就不用为了喂模型把感知算两遍。
-        """
-        if ctx.tick is self._ai_tick:
-            return
-        self._ai_tick = ctx.tick
-        on, _why = ai_mod.configured(self.cfg)
-        if not on:
-            return
-        self._ai.restore(Store(self.state).ai_panel())
-        self._ai.observe(self._ai_cards)
-        if not self._ai_cards:
-            return
-        self._ai.refresh(self._ai_cards, ctx.now, wait=ctx.ai_wait)
-        st = self._ai.status()
-        if st["at"] and st["at"] != self._ai_saved_at:
-            self._ai_saved_at = float(st["at"])
-            Store(self.state).put_ai_panel(self._ai.panel())
-
-    def _ai_card(self, facts, p: dict, mine_age: Optional[float] = None,
-                 now: Optional[float] = None, hist: str = "") -> dict:
-        """喂给大模型的一行：市场全貌 + 我自己的位置 + 成交。
-
-        大模型只有看到"对手簿长什么样、我在第几层、我卖了多少、挂了多久"，
-        才分得清是"市场本来就没人买"还是"我太贵 / 我被压住了"。
-        """
-        off = float(facts.official or 0.0)
-
-        def pc(price):
-            if not price or off <= 0:
-                return None
-            return round(100.0 * (1.0 - float(price) / off), 1)
-
-        tiers = []
-        for price, count in (facts.clean_book or ()):
-            pct = pc(price)
-            if pct is None or not count:
-                continue
-            tiers.append((pct, int(count)))
-        cheapest = sorted(tiers, key=lambda t: -t[0])[:5]      # 最便宜的 5 档
-        my_pct = facts.my_pct
-        below = sum(c for pct, c in tiers
-                    if my_pct is not None and pct > float(my_pct) + 1e-9)
-        at_mine = sum(c for pct, c in tiers
-                      if my_pct is not None and abs(pct - float(my_pct)) <= 1e-9)
-        lo, _ = effective_min_pct(self.cfg, facts.model)
-        hi, _ = effective_max_pct(self.cfg, facts.model)
-        # 我的挂单量：簿里我那一整块 = 在售账号数（decision 扣自己用的就是这个口径）。
-        # 没有它，"30 分钟成交 3 笔"看起来像"卖得动"—— 但 3 笔 / 241 个号其实是没量。
-        mine = int(facts.my_block or facts.removed or 0)
-        sales = int(facts.my_sales or 0)
-        per100 = round(100.0 * sales / mine, 1) if mine > 0 else None
-        win = float(facts.my_window or 1800.0)
-        per_hour = round(sales * 3600.0 / win, 1) if win > 0 else None
-        # 比我便宜的那批"有没有分量"：一两家零星的根本吃不下需求，跟着他们让价只是白送利润
-        # （AGENTS §2.2 的不对称亏损）。规则只有一份：`ai.press_label()`。
-        pressed = ai_mod.press_label(below, mine)
-        return {"model": facts.model, "my": my_pct,
-                "myAge": int(mine_age) if mine_age else None,
-                "rivalsAtMine": at_mine,                  # 和我同一档的**对手**家数
-                "mine": mine,                             # 我在这一档挂了多少个号
-                "per100": per100,                         # 每 100 个号 30 分钟成交几笔
-                "perHour": per_hour,                      # 折成"单/小时"（和我的实测同一把尺）
-                "win": int(win),                          # 成交窗口多长（秒）
-                "ref": pc(facts.ref_price), "refUnits": int(facts.ref_units or 0),
-                "floor": pc(facts.floor), "floorUnits": int(facts.floor_units or 0),
-                "below": below,                           # 比我便宜的对手家数
-                "pressed": pressed,                       # 压住 / 零星 / ""（没人比我便宜）
-                "sellers": int(facts.sellers or 0),
-                "book": " > ".join(f"{pct:.1f}×{c}" for pct, c in cheapest),
-                "sales": sales, "lastSaleAgo": facts.last_sale_ago,
-                "hist": hist,                             # 我自己在这个价位的实测成交
-                "lo": lo, "hi": hi,
-                "strategy": control.STRATEGY_LABEL.get(control.strategy_of(p), "")}
-
     # -- 单个模型 ----------------------------------------------------------
     def evaluate(self, row: dict, ctx: Context) -> Optional[ModelResult]:
-        self._maybe_ai(ctx)
         upid, uuid = row.get("upstreamModelId"), row.get("upstreamCatalogModelId")
         if not upid or not uuid:
             return None
@@ -429,10 +338,12 @@ class Pricing:
                                 upid=upid, card=card, now=now)
 
         p = resolve(self.cfg, model_key)
-        # 每个平台可以各设各的档位：这个平台单独设过就用它的（slug = 这一行所属 upstream）
+        # 每个平台可以各设各的组合：这个平台单独设过就用它的（slug = 这一行所属 upstream）
         per_up = upstream_strategy(self.cfg, ctx.slug)
         if per_up:
-            p["strategy"] = per_up
+            p.update(per_up)
+        else:
+            p.update(global_combo(self.cfg))
         cap_pct, cap_src = effective_max_pct(self.cfg, model_key)
         sales = ctx.sales or {}
 
@@ -455,6 +366,8 @@ class Pricing:
         if lock is not None:
             facts.manual_pct = lock.pct_off
             facts.manual_until = lock.until
+            facts.manual_active = True
+            facts.manual_permanent = bool(lock.permanent)
 
         ctx.tick.examined += 1
 
@@ -471,20 +384,8 @@ class Pricing:
                 pass
 
         est = self._estimate(ctx, facts, model_key)
-        ai_t = self._ai.target(model_key, now) if ai_mod.configured(self.cfg)[0] else None
-        d = control.decide(facts, est, p,
-                           ai=(ai_t.pct_off, ai_t.why) if ai_t is not None else None)
+        d = control.decide(facts, est, p)
         d.reason_text = d.reason_text or control.text_for(d.reason)
-        ai_on = ai_mod.configured(self.cfg)[0]
-        if d.ai_pct_off is not None and d.ai_note:
-            d.reason_text = f"{d.reason_text}（AI 理由：{d.ai_note}）"
-        elif (ai_on and not facts.not_priced
-              and d.reason not in (Reason.SKIP_NOT_LISTED, Reason.SKIP_NO_OFFICIAL_PRICE)):
-            # AI 开着但这一行没有目标（没问到 / 过期了）：说清这一行现在是谁在定价，
-            # 别让用户以为"AI 开着却按档位跑"是 bug。
-            d.reason_text = f"{d.reason_text}（AI 没有这一行的目标 · 按卖法）"
-        if not facts.not_priced and ai_mod.configured(self.cfg)[0]:
-            self._ai_cards[model_key] = self._ai_card(facts, p, mine_age, now, hist)
 
         blocked = ""
         if not ctx.live:
@@ -500,20 +401,19 @@ class Pricing:
                           or facts.market_flag in ("dump", "outlier"))
         result.action_label = control.short_label(d.reason, d.capped)
         result.anchor_pct_off = d.anchor_pct_off
-        result.strategy_label = control.STRATEGY_LABEL.get(d.strategy, "")
+        result.strategy_label = d.strategy
         result.last_sale_ago = facts.last_sale_ago
         result.farm_sales = int((sales.get("window_by_model") or {}).get(model_key) or 0)
         result.income_total = (sales.get("amount_by_model") or {}).get(model_key)
         result.sales_rate = est.rate
-        result.manual_until = facts.manual_until or None
+        result.manual_until = (facts.manual_until or None) if facts.manual_active else None
+        result.manual_permanent = bool(facts.manual_permanent)
         result.ref_price = facts.ref_price
         result.ref_units = int(facts.ref_units or 0)
         result.thin_units = int(facts.thin_units or 0)
         result.max_pct_off = cap_pct
         result.max_pct_off_source = cap_src
         result.min_pct_off, result.min_pct_off_source = effective_min_pct(self.cfg, model_key)
-        result.ai_pct_off = d.ai_pct_off
-        result.ai_note = d.ai_note
         result.learned = hist
         result.my_units = int(facts.removed or 0)
         # 在售 = 平台判定的 routable（此刻能接单的我的账号数）：扣自己用的就是它

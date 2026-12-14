@@ -27,16 +27,19 @@ import { applyTheme, getTheme, watchSystemTheme, type Theme } from "@/lib/theme"
 import { cn, fmtUsd, logMatchesPlatform, timeAgo } from "@/lib/utils"
 import { Analysis } from "@/pages/Analysis"
 import type {
-  AccountInfo, Config, LogLine, MarketSnapshot, Row, Schema, Snapshot, Status,
+  AccountInfo, Config, LogLine, ManualValidity, MarketSnapshot, Row, Schema, Snapshot,
+  Status, StrategyCombo,
 } from "@/types"
+
+const TARGET_TEXT: Record<string, string> = { high: "最高价", ref: "主力价", low: "最低价" }
+const ACTION_TEXT: Record<string, string> = { raise: "让价", match: "同价", cut: "压价" }
+const UNIT_TEXT: Record<string, string> = { pct: "折扣", tier: "挡位" }
 
 /**
  * 只挑出**真的改过**的键。
  *
- * 为什么不能把整份配置发回去：AI 开关、折扣范围、每个平台的卖法都由**别的入口**
+ * 为什么不能把整份配置发回去：折扣范围、每个平台的策略组合都由**别的入口**
  * 直接写配置，浏览器里的这份不一定是最新的；整份回写会把它们悄悄覆盖掉。
- * 线上真事（2026-12-01）：AI 开着，去参数页点了一次「保存」—— 浏览器里那份
- * `ai_enabled` 还是旧的 false，于是保存把 AI 关掉了，界面上也不会有任何提示。
  */
 function changedCfg(before: Partial<Config> | null, after: Partial<Config> | null): Partial<Config> {
   const out: Partial<Config> = {}
@@ -71,7 +74,7 @@ export default function App() {
    * 当前只看哪个平台（"" = 全部）。
    *
    * 我是多平台账号（codebuddy-cn 156 个号、opencode-go 1 个）：两个平台的对手簿、
-   * 账号池、卖法都各算各的，混在一张表里既看不清也会让人以为"我的数量"是两边之和。
+   * 账号池、策略都各算各的，混在一张表里既看不清也会让人以为"我的数量"是两边之和。
    * 选中的平台记在 localStorage，刷新页面还在。
    */
   const [platform, setPlatform] = useState<string>(() => localStorage.getItem("ih_platform") ?? "")
@@ -537,7 +540,7 @@ export default function App() {
           {
             description: out.freed
               ? "下一轮就会自动恢复改价"
-              : "防砸价 / 让价额度用完 / 价格异常 都不是熔断：它们是这一轮被拒绝，下一轮会自己重判",
+              : "防砸价 / 压价额度用完 / 价格异常 都不是熔断：它们是这一轮被拒绝，下一轮会自己重判",
           }
         )
       } catch (e) {
@@ -548,50 +551,13 @@ export default function App() {
     [refreshLive]
   )
 
-  const toggleAi = useCallback(async (v: boolean) => {
-    try {
-      await api.saveConfig({ ai_enabled: v })
-      setStatus(await api.status())
-      // 浏览器里的那份配置也要跟上：否则它一直带着旧的 ai_enabled，
-      // 之后在参数页点一次「保存」就会把 AI 悄悄关掉（2026-12-01 线上）。
-      // 用户正在编辑参数时不动它的草稿。
-      if (!dirtyRef.current) {
-        const cf = await api.config().catch(() => null)
-        if (cf) {
-          setCfg(cf)
-          setOrig(cf)
-        }
-      }
-      toast[v ? "success" : "info"](
-        v ? "AI 已接管定价（卖法退成备用）" : "已关掉 AI：按卖法档位定价"
-      )
-    } catch (e) {
-      toast.error("切换失败", { description: (e as Error).message })
-    }
-  }, [])
-
-  const aiDecide = useCallback(
-    async (models: string[]) => {
-      try {
-        const out = await api.aiDecide(models)
-        toast.info(
-          models.length ? `${models.length} 个模型已交给大模型` : `全部 ${out.models.length} 个模型已交给大模型`,
-          { description: "出价后下一拍自动应用；大模型慢了会自动回落档位" }
-        )
-      } catch (e) {
-        toast.error("立即决策失败", { description: (e as Error).message })
-      }
-    },
-    []
-  )
-
   const unlockManual = useCallback(
     async (models: string[]) => {
       try {
         const out = await api.manualUnlock(models)
         toast.success(
-          out.freed ? `已解除 ${out.freed} 个模型的手动锁` : "当前没有处于手动锁的模型",
-          { description: out.freed ? "下一轮就按档位重新定价" : "手动锁 15 分钟会自动过期" }
+          out.freed ? `已解除 ${out.freed} 个模型的手动价` : "当前没有处于手动价的模型",
+          { description: out.freed ? "下一轮就按策略重新定价" : "手动价到期会自动恢复策略" }
         )
       } catch (e) {
         toast.error("解除失败", { description: (e as Error).message })
@@ -715,12 +681,28 @@ export default function App() {
   }, [])
 
   const submitAsk = useCallback(
-    async (pctOff: number, force: boolean) => {
+    async (pctOff: number, validity: ManualValidity) => {
       if (!priceRow) return
       try {
-        const out = await api.ask({ slug: priceRow.slug, uuid: priceRow.uuid, pctOff, force })
-        if (out.applied) toast.success(`${priceRow.model} 已设为折扣 ${out.pctOff}%`)
-        else toast.info("已模拟（演练模式未下发）", { description: "切到实盘或勾选强制下发才会真正改价" })
+        const out = await api.ask({
+          slug: priceRow.slug,
+          uuid: priceRow.uuid,
+          pctOff,
+          mode: validity.mode,
+          minutes: validity.minutes,
+          until: validity.until,
+        })
+        if (out.applied) {
+          const how =
+            out.permanent
+              ? "永久有效"
+              : out.until
+                ? `有效到 ${new Date(out.until * 1000).toLocaleString()}`
+                : "已下发"
+          toast.success(`${priceRow.model} 已设为折扣 ${out.pctOff}%（${how}）`)
+        } else {
+          toast.info("已模拟（演练模式未下发）", { description: "切到实盘才会真正改价" })
+        }
         setPriceRow(null)
         setSnap(await api.snapshot())
       } catch (e) {
@@ -739,7 +721,7 @@ export default function App() {
     return out
   }, [cfg])
 
-  // ---- 平台（upstream）：切换器 / 过滤 / 各自的卖法 ----
+  // ---- 平台（upstream）：切换器 / 过滤 / 各自的策略 ----
   const platforms = status?.upstreams ?? []
   const platformInfo = useMemo(
     () => platforms.find((p) => p.slug === platform) ?? null,
@@ -797,35 +779,36 @@ export default function App() {
     [rows, pickedModel]
   )
 
-  /** 换卖法：选了平台 = 只改这个平台（另一个平台一动不动） */
+  /** 换策略组合：选了平台 = 只改这个平台（另一个平台一动不动） */
   const setStrategy = useCallback(
-    async (v: string) => {
-      const opt = schema?.fields
-        ?.find((f) => f.key === "strategy")
-        ?.options?.find((o) => o.value === v)
-      const name = opt?.label?.split(" —— ")[0] ?? v
+    async (combo: StrategyCombo) => {
+      const name = `${TARGET_TEXT[combo.strategy_target] ?? combo.strategy_target}·${
+        ACTION_TEXT[combo.strategy_action] ?? combo.strategy_action
+      }·${UNIT_TEXT[combo.strategy_unit] ?? combo.strategy_unit}`
       try {
-        const out = await api.setStrategy(v, platform)
+        await api.setStrategy(
+          {
+            target: combo.strategy_target,
+            action: combo.strategy_action,
+            unit: combo.strategy_unit,
+          },
+          platform
+        )
         const cf = await api.config().catch(() => null)
         if (cf) {
           setCfg(cf)
           setOrig(cf)
         }
         await refreshStatus()
-        toast.success(
-          `「${platform || "全部平台"}」卖法已切到「${name}」`,
-          {
-            description: out.unlocked
-              ? `这个平台的 ${out.unlocked} 个手动价已解锁，下一拍按新档位对齐`
-              : "下一拍按新档位对齐；另一个平台的价不动",
-          }
-        )
+        toast.success(`「${platform || "全部平台"}」策略已切到「${name}」`, {
+          description: "下一拍按新组合对齐；手动价不会被解锁，另一个平台的价不动",
+        })
         await refreshLive(true)
       } catch (e) {
         toast.error("切换失败", { description: (e as Error).message })
       }
     },
-    [platform, refreshStatus, refreshLive, schema]
+    [platform, refreshStatus, refreshLive]
   )
   /** 每个平台此刻的账号数 / 在售数（同一个平台的所有模型共用：挂单价是 upstream 级的） */
   const usableBySlug = useMemo(() => {
@@ -856,16 +839,12 @@ export default function App() {
         onMode={(live) => void toggleMode(live)}
         onTheme={setTheme}
         onAccounts={() => setAccountsOpen(true)}
-        strategy={platformInfo?.strategy ?? cfg?.strategy ?? "steady"}
-        strategies={
-          schema?.fields?.find((f) => f.key === "strategy")?.options?.map((o) => ({
-            value: o.value,
-            label: o.label,
-          })) ?? []
-        }
-        onStrategy={(v) => void setStrategy(v)}
-        ai={status?.ai}
-        onToggleAi={(v) => void toggleAi(v)}
+        strategy={platformInfo?.strategy ?? {
+          strategy_target: cfg?.strategy_target ?? "ref",
+          strategy_action: cfg?.strategy_action ?? "match",
+          strategy_unit: cfg?.strategy_unit ?? "pct",
+        }}
+        onStrategy={(combo) => void setStrategy(combo)}
         platforms={platforms}
         platform={platform}
         onPlatform={setPlatform}
@@ -929,10 +908,8 @@ export default function App() {
                 onOpenRange={setRangeModels}
                 onClearHalt={clearHalt}
                 onUnlockManual={unlockManual}
-                onAiDecide={aiDecide}
                 onSetSell={setSell}
                 sellJob={status?.sell}
-                ai={status?.ai}
                 deskTs={status?.deskTs ?? null}
         />
               <div className="max-h-[60dvh] overflow-y-auto border-t border-border xl:hidden">
@@ -946,7 +923,6 @@ export default function App() {
                   onClearHalt={clearHalt}
                   onUnlockManual={unlockManual}
                   onClearCap={clearCaps}
-                  aiOn={!!status?.ai?.enabled}
                 />
               </div>
             </>
@@ -993,7 +969,6 @@ export default function App() {
               onUnlockManual={unlockManual}
               onClearCap={clearCaps}
               lateAfter={Math.max(120, (status?.intervalSeconds ?? 300) * 1.5)}
-              aiOn={!!status?.ai?.enabled}
               usable={selectedRow ? usableBySlug[selectedRow.slug] : undefined}
             />
           </div>

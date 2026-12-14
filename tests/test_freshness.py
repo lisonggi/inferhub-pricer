@@ -182,8 +182,8 @@ class TestCapacityFullNoLongerDriftsThePrice(unittest.TestCase):
         fast = ih.Engine(self._hub(94.2), cfg(strategy="fast"), {}, LOG).run(live=False).rows[0]
         self.assertAlmostEqual(fast.target_pct_off, 94.4, places=6)      # 比主力便宜一格
 
-        shy = ih.Engine(self._hub(94.2), cfg(strategy="shy"), {}, LOG).run(live=False).rows[0]
-        self.assertAlmostEqual(shy.target_pct_off, 94.0, places=6)       # 比主力贵
+        shy = ih.Engine(self._hub(94.3), cfg(strategy="shy"), {}, LOG).run(live=False).rows[0]
+        self.assertAlmostEqual(shy.target_pct_off, 94.2, places=6)       # 比主力贵一格
         self.assertGreater(shy.target_price or 0, shy.my_price or 0)
 
 

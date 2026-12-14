@@ -65,7 +65,7 @@ class Hub:
     def __init__(self, base_url: str = "https://inferhub.dev/api", api_key: Optional[str] = None,
                  limiter: Optional[RateLimiter] = None, log: Optional[Log] = None,
                  timeout: float = 30.0, max_retries: int = 3, transport: str = "auto",
-                 insecure_tls: bool = False):
+                 insecure_tls: bool = False, proxy: str = ""):
         self.base = (base_url or "https://inferhub.dev/api").rstrip("/")
         self.key = api_key
         self.limiter = limiter or RateLimiter()
@@ -74,6 +74,7 @@ class Hub:
         self.max_retries = max_retries
         self.transport = transport
         self.insecure_tls = insecure_tls
+        self.proxy = str(proxy or "").strip()
         self.calls = 0
         self.rate_limited = 0                  # 累计 429 次数（排查"实时性变慢"先看它）
         self._last_shared_warn = 0.0           # 上次提醒"同一个 key 还有别的实例"的时刻
@@ -91,7 +92,7 @@ class Hub:
             headers["Authorization"] = f"Bearer {self.key}"
         return http_request(method, url, headers=headers, data=data, timeout=self.timeout,
                             transport=self.transport, insecure_tls=self.insecure_tls,
-                            session=True)
+                            session=True, proxy=self.proxy)
 
     def request(self, method: str, path: str, body=None, auth: bool = True):
         url = self.base + path
@@ -352,20 +353,20 @@ class Hub:
     # -- 公开目录（免鉴权，另一个域名）--------------------------------------
     @staticmethod
     def public_models(timeout: float = 45.0, transport: str = "auto",
-                      insecure_tls: bool = False) -> list:
+                      insecure_tls: bool = False, proxy: str = "") -> list:
         data = http_json("GET", PUBLIC_CATALOG_URL,
                          headers={"Accept": "application/json", "User-Agent": USER_AGENT,
                                   "Accept-Encoding": "gzip"},
                          timeout=timeout, transport=transport, insecure_tls=insecure_tls,
-                         session=True) or {}
+                         session=True, proxy=proxy) or {}
         return data.get("data") or []
 
 
 def get_public_json(url: str, timeout: float = 45.0, transport: str = "auto",
-                    insecure_tls: bool = False):
+                    insecure_tls: bool = False, proxy: str = ""):
     """任意公开 JSON（Web 控制台拉行情用）。"""
     return http_json("GET", url,
                      headers={"Accept": "application/json", "User-Agent": USER_AGENT,
                               "Accept-Encoding": "gzip"},
                      timeout=timeout, transport=transport, insecure_tls=insecure_tls,
-                     session=True)
+                     session=True, proxy=proxy)

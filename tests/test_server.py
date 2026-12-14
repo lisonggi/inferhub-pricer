@@ -146,71 +146,11 @@ class TestBasic(ServerTestBase):
     def test_schema_drives_frontend(self):
         s = self.get("/api/schema")
         keys = {f["key"] for f in s["fields"]}
-        self.assertIn("strategy", keys)
+        for key in ("strategy_target", "strategy_action", "strategy_unit", "proxy_url"):
+            self.assertIn(key, keys)
+        self.assertNotIn("ai_enabled", keys)       # AI 已整层移除
         self.assertNotIn("max_pct_off", keys)      # 折扣范围在「挂单决策」页设，不在参数面板
         self.assertTrue(s["groups"])
-
-    def test_ai_status_and_connection_test(self):
-        """AI 决策的状态要能读到；没配好之前「测一下」必须说清缺什么。"""
-        st = self.get("/api/status")
-        self.assertIn("ai", st)
-        self.assertFalse(st["ai"]["enabled"])           # 默认关闭
-        self.assertFalse(st["ai"]["usable"])            # 也没有 key -> 开关点不亮
-        self.assertEqual(st["ai"]["count"], 0)
-        out = self.post("/api/ai/test", {})
-        self.assertFalse(out["ok"])
-        self.assertIn("Key", out["error"])
-
-        self.put("/api/config", {"ai_enabled": True})
-        self.assertTrue(self.get("/api/status")["ai"]["enabled"] is False)  # 还缺 key
-        out = self.post("/api/ai/test", {})
-        self.assertFalse(out["ok"])
-        self.assertIn("Key", out["error"])
-        self.put("/api/config", {"ai_enabled": False})
-
-    def test_ai_decide_reports_when_ai_is_off(self):
-        self.put("/api/config", {"ai_enabled": False})
-        out = self.post("/api/ai/decide", {}, expect=400)
-        self.assertIn("没开", out["error"])
-    def test_ai_decide_asks_the_model_right_now(self):
-        """「立即决策」= 现在问，不等定时刷新；只问点到的那个模型。"""
-        import time as _t
-        row = {"model": "cc/opus", "slug": "cc", "myPctOff": 60.0, "refPctOff": 60.0,
-               "refUnits": 40, "floorPctOff": 60.0, "floorUnits": 40, "sellers": 44,
-               "minPctOff": 50.0, "maxPctOff": 99.0, "strategyLabel": "稳价",
-               "farmSales": 1, "lastSaleAgo": 30}
-        old_last = self.console.last
-        old_send = self.console.planner._send
-        calls = []
-
-        def send(cfg, messages):
-            hit = [ln.split(" | ")[0] for ln in messages[1]["content"].splitlines()
-                   if " | " in ln and ln.split(" | ")[0] == "cc/opus"]
-            calls.append(hit)
-            return json.dumps({"decisions": [{"model": "cc/opus", "pctOff": 80.0}]})
-
-        self.console.last = {"ts": _t.time(), "rows": [row]}
-        self.console.planner._send = send
-        try:
-            self.put("/api/config", {"ai_enabled": True, "ai_api_key": "sk-test",
-                                     "ai_model": "m", "ai_base_url": "https://x/v1"})
-            out = self.post("/api/ai/decide", {"models": ["cc/opus"]})
-            self.assertTrue(out["started"])
-            deadline = _t.time() + 10
-            while _t.time() < deadline and self.console.ai_job.get("state") == "running":
-                _t.sleep(0.05)
-            self.assertEqual(self.console.ai_job["state"], "done",
-                             self.console.ai_job.get("error"))
-            self.assertEqual(len(calls), 1)                 # 一批就够，没白问
-            self.assertEqual(calls[0], ["cc/opus"])         # 只问了点到的那个
-            self.assertIsNotNone(self.console.planner.target("cc/opus"))
-        finally:
-            self.console.planner._send = old_send
-            self.console.planner._targets = {}
-            self.console.planner._fps = {}
-            self.console.last = old_last
-            self.put("/api/config", {"ai_enabled": False, "ai_api_key": "",
-                                     "ai_model": "", "ai_base_url": ""})
 
     def test_config_masks_key(self):
         self.put("/api/config", {"api_key": "sk-airo-abcdefghijklmnop"})
@@ -344,14 +284,14 @@ class TestBasic(ServerTestBase):
         cfg = self.get("/api/config")
         full = {k: v for k, v in cfg.items() if not k.startswith("has_")}
         rev0 = store.strategy_rev()
-        self.put("/api/config", full)                       # 整份回写（档位值没变）
+        self.put("/api/config", full)                       # 整份回写（组合没变）
         self.assertEqual(store.strategy_rev(), rev0)
-        self.put("/api/config", {"strategy": "fast"})        # 点档位
+        self.put("/api/config", {"strategy_action": "cut"})  # 点策略
         self.assertGreater(store.strategy_rev(), rev0)
         rev1 = store.strategy_rev()
-        self.put("/api/config", {"strategy": "fast"})        # 同一档再点一次 = 重新开始
+        self.put("/api/config", {"strategy_action": "cut"})  # 同一组合再点一次 = 重新开始
         self.assertGreater(store.strategy_rev(), rev1)
-        self.put("/api/config", {"strategy": "steady"})
+        self.put("/api/config", {"strategy_action": "match"})
 
     def test_config_roundtrip(self):
         """前端保存的是整份配置：GET 回来的东西必须能原样 PUT 回去。"""
@@ -382,45 +322,48 @@ class TestPlatforms(ServerTestBase):
     """多平台：status 里要有平台清单，换卖法要能只改一个平台。"""
 
     def tearDown(self):
-        self.put("/api/config", {"upstream_strategy": {}, "strategy": "steady"})
+        self.put("/api/config", {"upstream_strategy": {}, "strategy_target": "ref",
+                                 "strategy_action": "match", "strategy_unit": "pct"})
 
-    def test_status_lists_platforms_with_their_gear(self):
+    def test_status_lists_platforms_with_their_combo(self):
         self.post("/api/run-sync", {"live": False})
-        self.put("/api/config", {"upstream_strategy": {"cc": "fast"}})
+        self.put("/api/config", {"upstream_strategy": {"cc": "ref:cut:pct"}})
         ups = {u["slug"]: u for u in (self.get("/api/status").get("upstreams") or [])}
         self.assertIn("cc", ups)
-        self.assertEqual(ups["cc"]["strategy"], "fast")
+        self.assertEqual(ups["cc"]["strategy"],
+                         {"strategy_target": "ref", "strategy_action": "cut",
+                          "strategy_unit": "pct"})
+        self.assertEqual(ups["cc"]["strategyLabel"], "主力价·压价·折扣")
         self.assertTrue(ups["cc"]["strategyOwn"])
         self.assertEqual(ups["cc"]["prefix"], "cc")
         self.assertGreater(ups["cc"]["models"], 0)
 
     def test_strategy_endpoint_only_touches_one_platform(self):
-        before = self.get("/api/config")["strategy"]
-        r = self.post("/api/strategy", {"value": "push", "slug": "cc"})
+        before = self.get("/api/config")["strategy_action"]
+        r = self.post("/api/strategy", {"target": "ref", "action": "cut",
+                                        "unit": "tier", "slug": "cc"})
         self.assertEqual(r["slug"], "cc")
-        self.assertEqual(r["strategy"], "push")
+        self.assertEqual(r["strategy"]["strategy_action"], "cut")
         cfg = self.get("/api/config")
-        self.assertEqual(cfg["upstream_strategy"], {"cc": "push"})
-        self.assertEqual(cfg["strategy"], before, "全局默认那个不该被一起改掉")
+        self.assertEqual(cfg["upstream_strategy"], {"cc": "ref:cut:tier"})
+        self.assertEqual(cfg["strategy_action"], before, "全局默认那个不该被一起改掉")
 
-    def test_strategy_endpoint_rejects_unknown_gear(self):
+    def test_strategy_endpoint_rejects_unknown_combo(self):
         r = self.post("/api/strategy", {"value": "yolo", "slug": "cc"}, expect=400)
-        self.assertIn("卖法", r["error"])
+        self.assertIn("策略组合", r["error"])
 
     def test_global_strategy_clears_per_platform_overrides(self):
-        """点「全部」= 真的全部：各个平台单独设过的档位必须一起清掉。
+        """点「全部」= 真的全部：各个平台单独设过的组合必须一起清掉。"""
+        self.post("/api/strategy", {"value": "ref:cut:tier", "slug": "cc"})
+        self.assertEqual(self.get("/api/config")["upstream_strategy"],
+                         {"cc": "ref:cut:tier"})
 
-        以前只改全局 `strategy`，单设过的平台继续按自己的档位跑 —— 用户在「全部」上
-        点了「抢单」，钱最多的那个平台一动不动（2026-11-30 用户报的"策略不生效"）。
-        """
-        self.post("/api/strategy", {"value": "push", "slug": "cc"})
-        self.assertEqual(self.get("/api/config")["upstream_strategy"], {"cc": "push"})
-
-        r = self.post("/api/strategy", {"value": "fast"})
+        r = self.post("/api/strategy", {"value": "low:cut:pct"})
         self.assertEqual(r["cleared"], 1)
         cfg = self.get("/api/config")
         self.assertEqual(cfg["upstream_strategy"], {}, "「全部」没清掉平台的单独设置")
-        self.assertEqual(cfg["strategy"], "fast")
+        self.assertEqual(cfg["strategy_target"], "low")
+        self.assertEqual(cfg["strategy_action"], "cut")
 
     def test_discount_range_set_and_clear(self):
         """折扣范围在挂单决策页统一设置：可以单独设一个，也可以批量设。"""
@@ -581,15 +524,32 @@ class TestRun(ServerTestBase):
         for k in ("state", "startedAt", "finishedAt", "live"):
             self.assertIn(k, job)
 
-    def test_manual_ask_dry_and_force(self):
+    def test_manual_ask_dry_and_live(self):
         self.put("/api/config", {"dry_run": True})
         before = len(self.plat.write_log)
         out = self.post("/api/ask", {"slug": "cc", "uuid": "cc-sonnet", "pctOff": 91.5})
         self.assertFalse(out["applied"])
         self.assertEqual(len(self.plat.write_log), before)
-        out = self.post("/api/ask", {"slug": "cc", "uuid": "cc-sonnet", "pctOff": 91.5, "force": True})
+        self.put("/api/config", {"dry_run": False})
+        out = self.post("/api/ask", {"slug": "cc", "uuid": "cc-sonnet", "pctOff": 91.5})
         self.assertTrue(out["applied"])
         self.assertEqual(self.plat.write_log[-1][2], 91.5)
+        self.put("/api/config", {"dry_run": True})
+
+    def test_manual_validity_can_be_permanent(self):
+        """手动价的有效期由用户选：倒计时 / 到点 / 永久。"""
+        self.put("/api/config", {"dry_run": True})
+        self.post("/api/run", {})
+        self.wait_job()
+        self.put("/api/config", {"dry_run": False})
+        out = self.post("/api/ask", {"slug": "cc", "uuid": "cc-sonnet", "pctOff": 91.5,
+                                     "mode": "permanent"})
+        self.assertTrue(out["permanent"])
+        row = next(r for r in self.get("/api/snapshot")["rows"] if r["uuid"] == "cc-sonnet")
+        self.assertTrue(row["manualPermanent"])
+        self.assertIsNone(row["manualUntil"])
+        self.assertEqual(row["stateLabel"], "手动锁")
+        self.put("/api/config", {"dry_run": True})
 
     def test_manual_ask_validation(self):
         self.post("/api/ask", {"slug": "", "uuid": "", "pctOff": 90}, expect=400)
@@ -613,18 +573,13 @@ class TestRun(ServerTestBase):
         self.assertIsNotNone(after["manualUntil"])
         self.put("/api/config", {"dry_run": True})
 
-    def test_manual_ask_respects_policy_bounds(self):
-        """手动改价也要守你自己的 max_pct_off（否则一次手滑就把价格打到地板）。"""
-        self.put("/api/config", {"dry_run": True})
-        out = self.post("/api/ask", {"slug": "cc", "uuid": "cc-opus", "pctOff": 99.5}, expect=400)
-        # 报错文案来自 bounds.explain()：说清撞的是哪条护栏、超到哪
-        self.assertIn("还便宜", out["error"])
-        self.assertIn("最高折扣", out["error"])
-        # 显式强制才允许越过，并且要能真的下发（这里打到假平台）
-        out = self.post("/api/ask", {"slug": "cc", "uuid": "cc-opus", "pctOff": 99.5,
-                                     "force": True})
+    def test_manual_ask_overrides_the_discount_range(self):
+        """手动 > 范围：你亲手按的价不被 max_pct_off 拦下（平台硬边界仍然有效）。"""
+        self.put("/api/config", {"dry_run": False})
+        out = self.post("/api/ask", {"slug": "cc", "uuid": "cc-opus", "pctOff": 99.5})
         self.assertTrue(out["applied"])
         self.assertIn(99.5, [w[2] for w in (self.plat.write_log or [])])
+        self.put("/api/config", {"dry_run": True})
 
     def test_manual_lock_can_be_released(self):
         """手动锁可以单个解除，也能一键全解：解除后行上不再显示"手动锁"。"""
@@ -1511,7 +1466,7 @@ class TestPublicMarket(ServerTestBase):
     def _patch(self):
         catalog = self.catalog
 
-        def fake_get(url, timeout=45.0, transport="auto", insecure_tls=False):
+        def fake_get(url, timeout=45.0, transport="auto", insecure_tls=False, proxy=""):
             if url.endswith("/market"):
                 return copy.deepcopy(MARKET_JSON)
             return copy.deepcopy(catalog)
@@ -1536,7 +1491,7 @@ class TestPublicMarket(ServerTestBase):
             if m["slug"] == "cc/opus":
                 m["lastRate"] = 0.37
 
-        def fake_get(url, timeout=45.0, transport="auto", insecure_tls=False):
+        def fake_get(url, timeout=45.0, transport="auto", insecure_tls=False, proxy=""):
             return copy.deepcopy(market2 if url.endswith("/market") else CATALOG_JSON)
 
         with mock.patch.object(srv, "get_public_json", side_effect=fake_get):
@@ -1557,7 +1512,7 @@ class TestPublicMarket(ServerTestBase):
             self.get("/api/market?force=1")
         calls = []
 
-        def fake_get(url, timeout=45.0, transport="auto", insecure_tls=False):
+        def fake_get(url, timeout=45.0, transport="auto", insecure_tls=False, proxy=""):
             calls.append(url)
             return copy.deepcopy(CATALOG_JSON if "/v1/models" in url else MARKET_JSON)
 

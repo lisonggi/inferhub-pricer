@@ -77,21 +77,24 @@ class TestPerPlatformStrategy(unittest.TestCase):
                       tick=Tick(), policy=Policy())
         return pricing.evaluate(row(uuid=uuid, pct=60.0), ctx)
 
-    def test_each_platform_uses_its_own_gear(self):
-        cfg = {"strategy": "steady", "upstream_strategy": {"oc": "push"}}
+    def test_each_platform_uses_its_own_combo(self):
+        cfg = {"strategy_target": "ref", "strategy_action": "match", "strategy_unit": "pct",
+               "upstream_strategy": {"oc": "low:cut:tier"}}
         cc = self._run("cc", "cc", "cc-m1", cfg)
         oc = self._run("oc", "oc", "oc-m1", cfg)
-        self.assertEqual(cc.strategy_label, "稳价")
-        self.assertEqual(oc.strategy_label, "压价")
+        self.assertEqual(cc.strategy_label, "主力价·同价·折扣")
+        self.assertEqual(oc.strategy_label, "最低价·压价·挡位")
         self.assertNotEqual(cc.anchor_pct_off, oc.anchor_pct_off)
 
-    def test_without_an_override_it_follows_the_global_gear(self):
-        r = self._run("zz", "zz", "zz-m1", {"strategy": "fast"})
-        self.assertEqual(r.strategy_label, "抢单")
+    def test_without_an_override_it_follows_the_global_combo(self):
+        r = self._run("zz", "zz", "zz-m1",
+                      {"strategy_target": "ref", "strategy_action": "cut",
+                       "strategy_unit": "pct"})
+        self.assertEqual(r.strategy_label, "主力价·压价·折扣")
 
 
-class TestGearSwitchPerPlatform(unittest.TestCase):
-    """换一个平台的档位：只解锁这个平台的手动价。"""
+class TestStrategyChangePerPlatform(unittest.TestCase):
+    """换一个平台的策略组合：只记组合，**不动手动价**（手动 > 范围 > 策略）。"""
 
     def _state(self):
         now = time.time()
@@ -100,43 +103,51 @@ class TestGearSwitchPerPlatform(unittest.TestCase):
                                              until=now + MANUAL_LOCK_SECONDS))
         Store(state).put_manual(ManualRecord("oc/m1", 90.0, since=now,
                                              until=now + MANUAL_LOCK_SECONDS))
-        Store(state).put_strategy_seen(0, {"cc": "steady", "oc": "steady"})
+        Store(state).put_strategy_seen(0, {"cc": "ref:match:pct", "oc": "ref:match:pct"})
         return state
 
-    def test_only_the_changed_platform_is_unlocked(self):
+    def test_strategy_change_never_unlocks_manual(self):
         state = self._state()
-        cfg = {"strategy": "steady", "upstream_strategy": {"oc": "fast"}}
+        cfg = {"upstream_strategy": {"oc": "ref:cut:pct"}}
         ups = {"cc": {"prefix": "cc"}, "oc": {"prefix": "oc"}}
         strategy.adopt(Store(state), cfg, ups, LOG)
         manual = state.get("manual") or {}
-        self.assertIn("cc/m1", manual, "cc 没换档位：它的手动价必须还在")
-        self.assertNotIn("oc/m1", manual, "oc 换了档位：它的手动价要解锁")
+        self.assertIn("cc/m1", manual)
+        self.assertIn("oc/m1", manual, "手动价只按自己的有效期结束，换策略不许覆盖它")
 
     def test_nothing_changed_keeps_every_lock(self):
         state = self._state()
-        cfg = {"strategy": "steady"}
+        cfg = {"strategy_target": "ref", "strategy_action": "match", "strategy_unit": "pct"}
         ups = {"cc": {"prefix": "cc"}, "oc": {"prefix": "oc"}}
         strategy.adopt(Store(state), cfg, ups, LOG)
         self.assertEqual(len(state.get("manual") or {}), 2)
 
-    def test_same_gear_again_restarts_everything(self):
-        """版本号变了但每个平台的档位都没变 = 用户又点了一次同一档。"""
+    def test_same_combo_again_keeps_every_lock(self):
+        """版本号变了但每个平台的组合都没变 = 用户又点了一次同一档；手动价仍然保留。"""
         state = self._state()
         Store(state).bump_strategy_rev()
-        cfg = {"strategy": "steady"}
+        cfg = {"strategy_target": "ref", "strategy_action": "match", "strategy_unit": "pct"}
         ups = {"cc": {"prefix": "cc"}, "oc": {"prefix": "oc"}}
         strategy.adopt(Store(state), cfg, ups, LOG)
-        self.assertEqual(state.get("manual") or {}, {})
+        self.assertEqual(len(state.get("manual") or {}), 2)
 
 
 class TestEffectiveStrategyLookup(unittest.TestCase):
     def test_override_and_default(self):
-        cfg = {"upstream_strategy": {"codebuddy-cn": "fast"}}
-        self.assertEqual(params.upstream_strategy(cfg, "codebuddy-cn"), "fast")
+        cfg = {"upstream_strategy": {"codebuddy-cn": "ref:cut:pct"}}
+        self.assertEqual(params.upstream_strategy(cfg, "codebuddy-cn"),
+                         {"strategy_target": "ref", "strategy_action": "cut",
+                          "strategy_unit": "pct"})
         self.assertIsNone(params.upstream_strategy(cfg, "opencode-go"))
         self.assertEqual(
-            params.strategy_by_upstream(cfg, ["codebuddy-cn", "opencode-go"], "steady"),
-            {"codebuddy-cn": "fast", "opencode-go": "steady"},
+            params.strategy_by_upstream(cfg, ["codebuddy-cn", "opencode-go"],
+                                        {"strategy_target": "ref",
+                                         "strategy_action": "match",
+                                         "strategy_unit": "pct"}),
+            {"codebuddy-cn": {"strategy_target": "ref", "strategy_action": "cut",
+                              "strategy_unit": "pct"},
+             "opencode-go": {"strategy_target": "ref", "strategy_action": "match",
+                             "strategy_unit": "pct"}},
         )
 
     def test_bad_value_is_rejected_when_saving(self):
@@ -145,8 +156,8 @@ class TestEffectiveStrategyLookup(unittest.TestCase):
         self.assertTrue(out.errors)
 
     def test_valid_value_is_accepted(self):
-        out = params.validate_patch({"upstream_strategy": {"cc": "fast"}})
-        self.assertEqual(out.applied["upstream_strategy"], {"cc": "fast"})
+        out = params.validate_patch({"upstream_strategy": {"cc": "ref:cut:pct"}})
+        self.assertEqual(out.applied["upstream_strategy"], {"cc": "ref:cut:pct"})
         self.assertEqual(out.errors, [])
 
     def test_it_is_not_a_money_knob(self):

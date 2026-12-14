@@ -53,6 +53,10 @@ class TestFrontendDoesNotBranchOnCodes(unittest.TestCase):
         for path in sorted((ROOT / "web" / "src").rglob("*.ts*")):
             text = io.open(path, encoding="utf-8").read()
             for i, line in enumerate(text.splitlines(), 1):
+                # 策略组合的取值（让价/同价/压价）不是原因码：它们是参数，不是状态
+                if ("strategy_action" in line or 'value="raise"' in line
+                        or 'value="match"' in line or 'value="cut"' in line):
+                    continue
                 if self.CODE.search(line):
                     offenders.append(f"{path.name}:{i}: {line.strip()[:90]}")
         self.assertEqual(offenders, [], "前端还有按原因码分支的代码：\n" + "\n".join(offenders))

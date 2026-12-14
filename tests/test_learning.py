@@ -96,7 +96,7 @@ class TestBands(unittest.TestCase):
         self.assertLess(text.index("80.0"), text.index("82.0"))   # 便宜的（折扣大）在前
 
     def test_describe_marks_my_best_rate(self):
-        """★ 标出我自己最高的那个小时成交：AI 用它判断"我在不在第一梯队"。"""
+        """★ 标出我自己最高的那个小时成交：用来判断"我在不在第一梯队"。"""
         panel = {}
         now = 1000.0
         L.observe(panel, "cc/m1", 80.4, now, sold_total=0)

@@ -1,5 +1,12 @@
 export type Mode = "dry" | "live"
 
+/** 手动价的有效期：倒计时 / 到某个时刻 / 永久。 */
+export interface ManualValidity {
+  mode: "countdown" | "until" | "permanent"
+  minutes?: number
+  until?: number
+}
+
 export interface Status {
   ok: boolean
   version: string
@@ -47,31 +54,8 @@ export interface Status {
   /** 账号池：账号数量 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分（30 秒一刷） */
   accounts?: PoolSummary
   accountsAge?: number | null
-  /** AI 决策：开没开 / 上次问到没 / 多少个模型有 AI 目标 */
-  ai?: {
-    enabled: boolean
-    /** 配置齐不齐（不看开关）：齐了才能点亮开关 */
-    usable?: boolean
-    reason: string
-    model: string
-    prompt: string
-    /** 思考等级：default / off / low / medium / high */
-    thinking?: string
-    at: number | null
-    error: string
-    count: number
-    busy: boolean
-    /** 「立即决策」的任务状态：idle / running / done / error */
-    job?: string
-    jobTotal?: number
-    jobError?: string
-    /** 多久没拿到新目标（秒） */
-    age?: number | null
-    /** AI 失效：太久没有新目标（价格仍在用最后一次目标，直到过期） */
-    degraded?: boolean
-  }
   /**
-   * 我能挂单的平台（平台切换器用它）：slug / 前缀 / 模型数 / 当前卖法。
+   * 我能挂单的平台（平台切换器用它）：slug / 前缀 / 模型数 / 当前策略组合。
    * 多平台各认各的：决策、分析、账号管理都按这一个 slug 过滤。
    */
   upstreams?: PlatformInfo[]
@@ -135,9 +119,16 @@ export interface PoolSummary {
   }>
 }
 
+/** 「目标 × 策略 × 幅度」组合（后端唯一真源，前端只负责显示和选择）。 */
+export interface StrategyCombo {
+  strategy_target: "high" | "ref" | "low"
+  strategy_action: "raise" | "match" | "cut"
+  strategy_unit: "pct" | "tier"
+}
+
 /**
  * 一个平台（upstream）的摘要：平台切换器用它。
- * `strategy` 是它当前实际生效的卖法，`strategyOwn` = 是否单独设过（没设过就跟全局）。
+ * `strategy` 是它当前实际生效的组合，`strategyOwn` = 是否单独设过（没设过就跟全局）。
  */
 export interface PlatformInfo {
   slug: string
@@ -146,7 +137,8 @@ export interface PlatformInfo {
   label: string
   /** 这个平台下我有多少行（挂单 / 停售都算） */
   models: number
-  strategy: string
+  strategy: StrategyCombo
+  strategyLabel?: string
   strategyOwn: boolean
 }
 
@@ -220,10 +212,6 @@ export interface Row {
   minPctOff: number | null
   /** 最低折扣是哪来的：model = 这个模型单独设的 / global = 用全局值 */
   minPctOffSource: "model" | "global" | null
-  /** 大模型这一次给的目标折扣（null = 这一次没走 AI） */
-  aiPctOff: number | null
-  /** 大模型给的一句话理由 */
-  aiNote: string
   /** 自我学习：这个模型在各个价位上的实测成交（如 "81.0:2单/1.3h 82.0:0单/0.6h"） */
   learned: string
   /** 我在这一档挂了几个号（这一拍从我这份挂单里扣掉的家数） */
@@ -254,11 +242,13 @@ export interface Row {
   actionLabel: string
   /** 这一行现在处于什么状态（持续的）：已对齐 / 手动锁 / 不领跌 / 冷却 / 熔断 / 停售 / 防砸价 / 额度用完 / 未上架 / 改价（由后端原因码派生） */
   stateLabel: string
-  /** 手动价的锁定期到点时间（epoch 秒）：这段时间引擎不覆盖你亲手定的价；空 = 没锁 */
+  /** 手动价的有效期到点时间（epoch 秒）：这段时间引擎不覆盖你亲手定的价；空 = 没锁（或永久） */
   manualUntil: number | null
-  /** 这一行用的档位：惜售 / 稳价 / 抢单 / 压价 / 清仓 */
+  /** 手动价是不是永久有效（true = 只能点「解锁」才恢复策略） */
+  manualPermanent: boolean
+  /** 这一行用的策略组合：目标·让价/同价/压价·折扣/挡位 */
   strategyLabel: string | null
-  /** 这个档位该落在哪一格（折扣 %）：决策就是往它对齐 */
+  /** 这个组合该落在哪一格（折扣 %）：决策就是往它对齐 */
   anchorPctOff: number | null
   capped: boolean
   /** 这个模型我现在有没有在卖（停售 = false） */
@@ -331,11 +321,13 @@ export interface Config {
   has_key: boolean
   dry_run: boolean
   auto_run: boolean
-  /** 卖法（档位）：shy 惜售 / steady 稳价 / fast 抢单 / push 压价 / clear 清仓 */
-  strategy: string
+  /** 策略组合：目标（最高价/主力价/最低价）× 策略（让价/同价/压价）× 幅度（折扣/挡位） */
+  strategy_target: "high" | "ref" | "low"
+  strategy_action: "raise" | "match" | "cut"
+  strategy_unit: "pct" | "tier"
   /**
-   * 每个平台各自的卖法（`{"codebuddy-cn": "steady", "opencode-go": "fast"}`）。
-   * 没写进这张表的平台用上面的全局 `strategy`；改一个平台不会动另一个平台。
+   * 每个平台各自的组合（`{"codebuddy-cn": "ref:match:pct"}`）。
+   * 没写进这张表的平台用上面的全局三个值；改一个平台不会动另一个平台。
    */
   upstream_strategy?: Record<string, string>
   interval_seconds: number
@@ -348,19 +340,13 @@ export interface Config {
   /** 单模型的折扣范围（在「挂单决策」页设置；没设过的模型用上面两个全局默认值） */
   model_max_pct_off?: Record<string, number>
   model_min_pct_off?: Record<string, number>
-  /** AI 决策：开启后由大模型给每个模型定目标折扣，它失效就回落到卖法档位 */
-  ai_enabled?: boolean
-  ai_prompt?: string
-  ai_model?: string
-  ai_base_url?: string
-  ai_api_key?: string
-  /** 思考等级：default / off / low / medium / high */
-  ai_thinking?: string
   min_price_pct_of_official: number
   suspicious_price_pct_of_official: number
   max_requests_per_minute: number
   transport?: "auto" | "urllib" | "curl"
   insecure_tls?: boolean
+  /** SOCKS5 代理：socks5://user:pass@host:port；留空 = 直连 */
+  proxy_url?: string
   cooldown_seconds_per_model: number
   verify_writes?: boolean
   webhook_url: string

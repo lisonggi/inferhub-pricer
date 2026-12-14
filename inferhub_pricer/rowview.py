@@ -91,12 +91,9 @@ FIELDS: List[Field] = [
     F("maxPctOffSource", "max_pct_off_source", None, "最高折扣哪来的：model = 单模型 / global = 全局"),
     F("minPctOff", "min_pct_off", None, "这个模型当前生效的最低折扣（最贵那一端）"),
     F("minPctOffSource", "min_pct_off_source", None, "最低折扣哪来的：model = 单模型 / global = 全局"),
-    # -- AI 决策 -----------------------------------------------------------
-    F("aiPctOff", "ai_pct_off", 1, "大模型这一次给的目标折扣（None = 这一次没走 AI）"),
-    F("aiNote", "ai_note", None, "大模型给的一句话理由"),
     # -- 自我学习 ----------------------------------------------------------
     F("learned", "learned", None, "这个模型在各个价位上的实测成交（挂了多久、出了几单）"),
-    # -- 我的量（AI 判断的尺度） -------------------------------------------
+    # -- 我的量（判断"卖得动"的尺度） --------------------------------------
     F("onsaleUnits", "onsale_units", 0,
       "我在这个平台**在售**（能接单）的账号数 —— 平台自己算的，实时刷新；"
       "决策扣自己用的就是它（撮合簿里我那一块的家数）"),
@@ -111,9 +108,9 @@ FIELDS: List[Field] = [
     F("salesPer100", "sales_per100", 1, "每 100 个号 30 分钟成交几笔（判断'卖得动'的尺度）"),
     # -- 决策 --------------------------------------------------------------
     F("strategyLabel", "strategy_label", None,
-      "这一行用的档位：惜售 / 稳价 / 抢单 / 压价 / 清仓（决定挂价相对市场主力价落在哪一格）"),
+      "这一行用的策略组合：目标价·让价/同价/压价·折扣/挡位（决定挂价相对哪个市场价位落在哪一格）"),
     F("anchorPctOff", "anchor_pct_off", 2,
-      "这个档位该落在哪一格（折扣 %）：决策就是往这个锚点对齐，剩下的全是护栏"),
+      "这个组合该落在哪一格（折扣 %）：决策就是往这个锚点对齐，剩下的全是护栏"),
     F("action", "action", None, "这一轮的动作：set / hold / skip"),
     F("reason", "reason", None, "决策原因码（界面不显示，显示 reasonText）"),
     F("reasonKind", lambda row: control.kind_for(row.reason), None,
@@ -136,7 +133,10 @@ FIELDS: List[Field] = [
       "这一行现在处于什么状态（持续的）：已对齐 / 手动锁 / 不领跌 / 冷却 / "
       "熔断 / 停售 / 防砸价 / 今日不再让 / 未上架 / 改价 —— 由原因码派生，别在前端再写一份"),
     F("manualUntil", "manual_until", 3,
-      "手动价的锁定期到点时间（epoch 秒）：这段时间引擎不覆盖你亲手定的价；空 = 没锁"),
+      "手动价的有效期到点时间（epoch 秒）：这段时间引擎不覆盖你亲手定的价；"
+      "空 = 没锁（或永久锁，见 manualPermanent）"),
+    F("manualPermanent", "manual_permanent", None,
+      "手动价是不是永久有效（true = 只能点「解锁」才恢复策略）"),
     # -- 停售 --------------------------------------------------------------
     F("modelEnabled", "model_enabled", None, "这个模型我现在有没有在卖（停售 = false）"),
     F("pauseUntil", "pause_until", None, "停售到点时间；空 = 一直停（等手动恢复）"),

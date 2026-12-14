@@ -496,7 +496,7 @@ class TestStaleOwnListing(unittest.TestCase):
         rep1 = ih.Engine(hub, c, state, LOG).run(live=True)
         target = rep1.rows[0].target_pct_off
         self.assertIsNotNone(target)
-        self.assertAlmostEqual(target, 54.7, places=1)      # 55 - 0.3
+        self.assertAlmostEqual(target, 54.9, places=1)      # 最高价 55 再让价一格
 
         # 额度抽干：平台把新价写进"我的报价"，但簿里还是旧价那一档（40 家 = 我）
         hub.pool_data = up(0)
@@ -506,7 +506,7 @@ class TestStaleOwnListing(unittest.TestCase):
         r2 = ih.Engine(hub, c, state, LOG).run(live=False).rows[0]
         self.assertAlmostEqual(r2.ref_price, 4.5, places=6)      # 对手那一档（55%）
         self.assertGreater(r2.ref_price, 4.0)                    # 绝不是我自己的旧价（4.0）
-        self.assertAlmostEqual(r2.anchor_pct_off, 54.7, places=1)
+        self.assertAlmostEqual(r2.anchor_pct_off, 54.9, places=1)
 
 
 class TestIncomeRate(unittest.TestCase):

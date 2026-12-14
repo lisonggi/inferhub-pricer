@@ -86,9 +86,13 @@ class TestShielding(unittest.TestCase):
         （「折扣范围」被当成价格异常，2026-12-01 用户报的）。
         """
         facts = make_facts(official=10.0, my_pct=95.0, book=((2.0, 300),), my_live=1)
-        d = decide(facts, make_est(facts.model), P(max_pct_off=99.9), ai=(90.0, "抬价"))
-        self.assertEqual(d.action, SET)
-        out, why = screen(d, {}, now=NOW)
+        d = decide(facts, make_est(facts.model), P(max_pct_off=99.9))
+        # 目标 90% 仍然比最低价 80% 深 10pp，但方向是抬价（95% -> 90%）
+        d.action, d.reason = SET, Reason.UNDERCUT
+        d.target_pct_off = 90.0
+        d.target_price = price_of(d.official, 90.0)
+        d.capped = d.range_clamped = False
+        out, why = screen(d, {}, NOW)
         self.assertEqual((out.action, why), (SET, ""))
         self.assertAlmostEqual(out.target_pct_off, 90.0, places=6)
 
@@ -107,30 +111,6 @@ class TestShielding(unittest.TestCase):
         out, why = screen(d, {}, now=NOW)
         self.assertEqual((out.action, why), (SET, ""))
         self.assertAlmostEqual(out.target_pct_off, 90.0, places=6)
-
-    def test_ai_target_clamped_by_the_users_range_is_not_absurd(self):
-        """AI 想出 100%、你设的最高折扣是 99% -> 落点 99% 是**你的配置**，不是算错。
-
-        市场最低价 85%，99% 比它深 14pp —— 以前会被判「价格异常」，
-        于是 AI 在你放宽的区间里也永远只能停在区间边缘之外。
-        """
-        facts = make_facts(official=10.0, my_pct=80.0, book=((1.5, 300),), my_live=1)
-        d = decide(facts, make_est(facts.model), P(max_pct_off=99.0), ai=(100.0, "清仓"))
-        self.assertEqual(d.action, SET)
-        self.assertAlmostEqual(d.target_pct_off, 99.0, places=6)
-        self.assertTrue(d.range_clamped, "AI 的目标被折扣范围夹过，必须标出来")
-        out, why = screen(d, {}, now=NOW)
-        self.assertEqual((out.action, why), (SET, ""))
-        self.assertAlmostEqual(out.target_pct_off, 99.0, places=6)
-
-    def test_ai_dive_far_below_the_market_is_still_rejected(self):
-        """AI 自己就要比市场最低价深 10pp（没被范围夹）—— 那是 AI 冲了，照样拦。"""
-        facts = make_facts(official=10.0, my_pct=80.0, book=((1.5, 300),), my_live=1)
-        d = decide(facts, make_est(facts.model), P(max_pct_off=99.9), ai=(95.0, "冲量"))
-        self.assertEqual(d.action, SET)
-        self.assertFalse(d.range_clamped)
-        out, why = screen(d, {}, now=NOW)
-        self.assertEqual((out.action, why), (HOLD, "below_floor"))
 
     def test_wrong_price_magnitude_is_rejected(self):
         """价格量级错（不到最低价的一半）也要拦 —— 那是字段/单位混了，不是让价。"""

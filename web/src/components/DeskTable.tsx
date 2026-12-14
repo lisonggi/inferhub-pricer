@@ -5,7 +5,7 @@
  * 停售的行走另一套走法：不显示我的价，显示对手行情、回升进度、剩余时间与「立即恢复」。
  */
 import { useMemo, useState } from "react"
-import { Loader2, Power, Search, Sparkles } from "lucide-react"
+import { Loader2, Power, Search } from "lucide-react"
 
 import { PriceRuler } from "@/components/PriceRuler"
 import { Button } from "@/components/ui/button"
@@ -25,24 +25,11 @@ interface Props {
   onClearCaps: (models: string[]) => Promise<void>
   onOpenRange: (models: string[]) => void
   onUnlockManual: (models: string[]) => Promise<void>
-  /** AI「立即决策」：让大模型现在就给这几个模型重新出价 */
-  onAiDecide: (models: string[]) => Promise<void>
   onClearHalt: (models: string[]) => Promise<void>
   onSetSell: (models: string[], enabled: boolean, minutes?: number) => Promise<void>
   sellJob?: Status["sell"]
-  /** AI 决策的状态（开没开 / 上次问到没 / 多少模型有 AI 目标） */
-  ai?: Status["ai"]
   /** 撮合簿上一次读到的时刻（界面自己算"几秒前"，每秒走） */
   deskTs?: number | null
-}
-
-/** AI 思考等级 -> 界面上的字（悬停提示里用） */
-const THINKING_LABEL: Record<string, string> = {
-  default: "默认",
-  off: "关闭",
-  low: "低",
-  medium: "中",
-  high: "高",
 }
 
 /** 数据年龄：每秒自己走，只让这一小块重渲染（整张表不跟着刷新）。 */
@@ -94,7 +81,9 @@ function StateBadge({ r }: { r: Row }) {
   // 只有"手动锁"有到点时间，其余是持续状态（停售 / 熔断 / 不领跌 …）
   const until = label === "手动锁" ? r.manualUntil : null
   let left = ""
-  if (until) {
+  if (label === "手动锁" && r.manualPermanent) {
+    left = " 永久"
+  } else if (until) {
     const s = Math.max(0, Math.round(until - now / 1000))
     left = ` ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`
   }
@@ -418,7 +407,7 @@ export function DeskTable(props: Props) {
             className="h-6 px-1.5 text-[11px] text-warning"
             disabled={working}
             onClick={() => void run(() => props.onUnlockManual([]))}
-            title="把手动锁全部解掉，下一轮立刻按档位重新定价（不然要等 15 分钟自动过期）"
+            title="把手动价全部解掉，下一轮立刻按策略重新定价（不然要到期才自动恢复）"
           >
             解除手动锁 {manualCount}
           </Button>
@@ -429,7 +418,7 @@ export function DeskTable(props: Props) {
             title={
               "你的「折扣范围」和市场主力价对不上：这些模型的折扣下限比市场主力价还高，\n" +
               "引擎只能把价往那个方向压（数字越大 = 价格越便宜），市场那头跟不上。\n" +
-              "结果就是：改了又改、撮合簿来不及刷（显示'簿里没我'）、让价额度被吃光、账号额度烧穿。\n" +
+              "结果就是：改了又改、撮合簿来不及刷（显示'簿里没我'）、压价额度被吃光、账号额度烧穿。\n" +
               `冲突的模型：${conflictRows.slice(0, 5).map((r) => r.model.split("/").pop()).join("、")}` +
               (conflictRows.length > 5 ? `…（共 ${conflictRows.length} 个）` : "") +
               "\n要按市场定价就清掉这些单模型范围（右边「折扣范围」里可清）。"
@@ -448,44 +437,6 @@ export function DeskTable(props: Props) {
         )}
 
         <span className="ml-auto flex items-center gap-2 text-muted-foreground">
-          {props.ai?.enabled && (
-            <>
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-6 px-2 text-[11px]"
-                disabled={working || props.ai.job === "running"}
-                onClick={() => void run(() => props.onAiDecide([]))}
-                title="让大模型现在就把全部模型重新算一遍（不等 2 分钟的定时刷新），下一拍价格跟上"
-              >
-                {props.ai.job === "running" ? "决策中…" : "全部立即决策"}
-              </Button>
-              <span
-                className={cn(
-                  "flex items-center gap-1",
-                  props.ai.degraded || props.ai.jobError || (props.ai.error && props.ai.count === 0)
-                    ? "text-warning"
-                    : "text-up"
-                )}
-                title={
-                  props.ai.jobError
-                    ? `立即决策失败：${props.ai.jobError}\n价格照旧（不会因为 AI 失败而停卖）`
-                    : props.ai.degraded
-                      ? `AI 已经 ${Math.round((props.ai.age ?? 0) / 60)} 分钟没给出新目标：\n` +
-                        `价格还在用最后一次目标（最多 15 分钟），之后由卖法档位接管`
-                      : props.ai.error
-                        ? `AI 最近一次没拿全结果：${props.ai.error}\n` +
-                          `仍在用已经拿到的 ${props.ai.count} 个目标（价格不会因此停）`
-                        : `AI 决策：${props.ai.model}（思考 ${THINKING_LABEL[props.ai.thinking ?? "default"] ?? "默认"}）` +
-                          ` · 已有 ${props.ai.count} 个模型的目标价\n目标：${props.ai.prompt}`
-                }
-              >
-                <Sparkles className="h-3 w-3" aria-hidden="true" />
-                AI {props.ai.count < rows.length ? `${props.ai.count}/${rows.length}` : props.ai.count}
-                {props.ai.degraded && " · 失效"}
-              </span>
-            </>
-          )}
           {snap?.partial && <span className="brass">更新中 {rows.length} 个</span>}
           {sellJob?.state === "running" && (
             <span className="flex items-center gap-1 brass">
@@ -679,20 +630,9 @@ export function DeskTable(props: Props) {
                               onClick={() => void run(() => props.onUnlockManual([r.model]))}
                               disabled={locked}
                               className="rounded-sm border border-border px-1.5 py-px text-[10px] text-muted-foreground hover:border-primary/60 hover:text-primary disabled:opacity-50"
-                              title="解掉这个模型的手动锁，下一轮立刻按档位重新定价"
+                              title="解掉这个模型的手动价，下一轮立刻按策略重新定价"
                             >
                               解锁
-                            </button>
-                          )}
-                          {props.ai?.enabled && (
-                            <button
-                              type="button"
-                              onClick={() => void run(() => props.onAiDecide([r.model]))}
-                              disabled={locked || props.ai.job === "running"}
-                              className="rounded-sm border border-border px-1.5 py-px text-[10px] text-muted-foreground hover:border-primary/60 hover:text-primary disabled:opacity-50"
-                              title="让大模型现在就给这个模型重新出价（不等定时刷新），下一拍价格跟上"
-                            >
-                              立即决策
                             </button>
                           )}
                           <button

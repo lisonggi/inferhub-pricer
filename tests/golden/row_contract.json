@@ -36,8 +36,6 @@
     "maxPctOffSource",
     "minPctOff",
     "minPctOffSource",
-    "aiPctOff",
-    "aiNote",
     "learned",
     "onsaleUnits",
     "rivalsAtMine",
@@ -58,6 +56,7 @@
     "actionLabel",
     "stateLabel",
     "manualUntil",
+    "manualPermanent",
     "modelEnabled",
     "pauseUntil",
     "pauseRefPct",
@@ -245,16 +244,6 @@
       "round": null,
       "note": "最低折扣哪来的：model = 单模型 / global = 全局"
     },
-    "aiPctOff": {
-      "from": "ai_pct_off",
-      "round": 1,
-      "note": "大模型这一次给的目标折扣（None = 这一次没走 AI）"
-    },
-    "aiNote": {
-      "from": "ai_note",
-      "round": null,
-      "note": "大模型给的一句话理由"
-    },
     "learned": {
       "from": "learned",
       "round": null,
@@ -288,12 +277,12 @@
     "strategyLabel": {
       "from": "strategy_label",
       "round": null,
-      "note": "这一行用的档位：惜售 / 稳价 / 抢单 / 压价 / 清仓（决定挂价相对市场主力价落在哪一格）"
+      "note": "这一行用的策略组合：目标价·让价/同价/压价·折扣/挡位（决定挂价相对哪个市场价位落在哪一格）"
     },
     "anchorPctOff": {
       "from": "anchor_pct_off",
       "round": 2,
-      "note": "这个档位该落在哪一格（折扣 %）：决策就是往这个锚点对齐，剩下的全是护栏"
+      "note": "这个组合该落在哪一格（折扣 %）：决策就是往这个锚点对齐，剩下的全是护栏"
     },
     "action": {
       "from": "action",
@@ -353,7 +342,12 @@
     "manualUntil": {
       "from": "manual_until",
       "round": 3,
-      "note": "手动价的锁定期到点时间（epoch 秒）：这段时间引擎不覆盖你亲手定的价；空 = 没锁"
+      "note": "手动价的有效期到点时间（epoch 秒）：这段时间引擎不覆盖你亲手定的价；空 = 没锁（或永久锁，见 manualPermanent）"
+    },
+    "manualPermanent": {
+      "from": "manual_permanent",
+      "round": null,
+      "note": "手动价是不是永久有效（true = 只能点「解锁」才恢复策略）"
     },
     "modelEnabled": {
       "from": "model_enabled",

@@ -75,17 +75,27 @@ SPECS: Tuple[Spec, ...] = (
          "关掉 = 回到按间隔跑整轮"),
     Spec("interval_seconds", 300, INT, "core", "自动跑间隔",
          "只在「实时定价」关掉时生效", minimum=60, maximum=86400, step=30, suffix="秒"),
-    # 卖法（档位）：这是"我想卖多快"的唯一旋钮 —— 一句话，五个档
-    Spec("strategy", "steady", SELECT, "core", "卖法（档位，全局默认）",
-         "决定我的挂价相对市场主力价落在哪一格。价由档位说话，别再靠自动涨价去猜市场。"
-         "⚠ 不领跌：市场最低价就在我这个价上时，任何档位都不会再往下让"
-         "（想更便宜，得等对手先动）。"
-         "多平台时可以在下面「每个平台各自的卖法」里按平台覆盖，这里管的是没单独设过的平台",
-         options=_opt(("shy", "惜售 —— 落到比主力贵的第一个真实价位，宁可不出单也不贱卖"),
-                      ("steady", "稳价 —— 与主力并列，一定能卖但不抢量"),
-                      ("fast", "抢单 —— 市场已经更便宜时，落到比主力便宜的第一个真实价位"),
-                      ("push", "压价 —— 市场已经更便宜时，落到比主力便宜的第二个真实价位"),
-                      ("clear", "清仓 —— 市场已经更便宜时，压过全场最低的真实价位一格"))),
+    # 策略组合：目标 × 策略 × 幅度。这是定价策略唯一的"意图"来源。
+    # 优先级（用户定死）：手动 > 范围 > 策略。
+    Spec("strategy_target", "ref", SELECT, "core", "策略目标",
+         "从市场里挑一个基准价位：最高价（最贵）/ 主力价 / 最低价（最便宜）。"
+         "⚠ 「最高/最低」按**价格**说，不是按折扣：最高价 = 折扣最小那一档。"
+         "多平台可以在下面「每个平台各自的策略」里按平台覆盖",
+         options=_opt(("high", "最高价 —— 市场里最贵的真实档"),
+                      ("ref", "主力价 —— 市场里最有分量的价位"),
+                      ("low", "最低价 —— 市场里最便宜的真实档"))),
+    Spec("strategy_action", "match", SELECT, "core", "策略动作",
+         "相对目标价往哪个方向挪：让价（更贵 0.1）/ 同价（不动）/ 压价（更便宜 0.1）。"
+         "⚠ 让价=更贵是用户定死的方向（和「让利=降价」的日常说法相反）；"
+         "压价要穿过「不领跌」：市场最低价就在我这个价上时不会带头降",
+         options=_opt(("raise", "让价 —— 比目标贵一格（价格更高）"),
+                      ("match", "同价 —— 和目标同价"),
+                      ("cut", "压价 —— 比目标便宜一格（价格更低）"))),
+    Spec("strategy_unit", "pct", SELECT, "core", "策略幅度",
+         "让价 / 压价挪多少：折扣（固定 0.1 个百分点）/ 挡位（市场里相邻的真实档位）。"
+         "单档市场没有相邻档时自动退回 0.1pp",
+         options=_opt(("pct", "折扣 —— 固定 0.1pp"),
+                      ("tier", "挡位 —— 市场相邻的真实档位"))),
     Spec("max_pct_off", 98.0, FLOAT, "core", "最高折扣（全局）",
          "最多愿意打多少折扣。98 = 不低于官方价 2%；让到这里就不再往下让",
          minimum=50, maximum=99.9, step=0.1, suffix="%", hidden=True),
@@ -99,27 +109,6 @@ SPECS: Tuple[Spec, ...] = (
     Spec("suspicious_price_pct_of_official", 0.5, FLOAT, "core", "恶意砸价线（占官方价）",
          "最低价低于官方价的这个比例 -> 判定恶意砸价/僵尸挂单，只报警不跟（0 = 关闭）",
          minimum=0.0, maximum=100.0, step=0.1, suffix="%"),
-    # AI 决策：开着的时候由大模型给每个模型定目标折扣；它不给就按上面的卖法档位跑
-    Spec("ai_enabled", False, BOOL, "core", "AI 决策",
-         "开着 = 由下面配的大模型按你的一句话目标给每个模型定目标折扣；"
-         "大模型超时 / 报错 / 给不出合法价时，自动回落到卖法档位（不会停卖）。"
-         "护栏全部照旧：折扣范围、绝对底价、不领跌、熔断、冷却、手动锁"),
-    Spec("ai_prompt", "尽可能最大化收益的同时保证销量", STR, "core", "AI 目标（一句话）",
-         "写给大模型的一句话，例如「尽可能最大化收益的同时保证销量」"
-         "或「保住利润，没成交的模型才让价」"),
-    Spec("ai_model", "deepseek-chat", STR, "advanced", "AI 模型",
-         "接口上的模型名（DeepSeek: deepseek-chat；SiliconFlow: deepseek-ai/DeepSeek-V3；"
-         "OpenAI: gpt-4o-mini；本机 vLLM 也行）"),
-    Spec("ai_base_url", "https://api.deepseek.com/v1", STR, "advanced", "AI 接口地址",
-         "任意 OpenAI 兼容的 /v1 基址；填到 /chat/completions 也认"),
-    Spec("ai_api_key", "", STR, "advanced", "AI API Key",
-         "给大模型用的 key（和平台 key 无关，独立计费）", secret=True),
-    Spec("ai_thinking", "default", SELECT, "advanced", "AI 思考等级",
-         "思考型模型（返回 reasoning_content 的那些）会先想再答，想得越多越慢越贵。"
-         "关闭 = 发 thinking.type=disabled（实测最省）；低/中/高 = reasoning_effort。"
-         "接口不认这些字段时自动退回默认重试一次",
-         options=_opt(("default", "默认（不干预）"), ("off", "关闭（最快最省）"),
-                      ("low", "低"), ("medium", "中"), ("high", "高"))),
 
     # ================= 高级：连接与运维 =================
     Spec("api_key", "", STR, "advanced", "API Key",
@@ -136,12 +125,11 @@ SPECS: Tuple[Spec, ...] = (
     Spec("model_min_pct_off", {}, MAP, "advanced", "★ 单模型最低折扣",
          '按模型单独设最低折扣（最贵那一端），例如 {"cbcn/glm-5.3": 70}。'
          '支持通配符 {"cbcn/*": 60}。留空 = 用全局 min_pct_off', hidden=True),
-    Spec("upstream_strategy", {}, MAP, "advanced", "★ 每个平台各自的卖法",
-         '按平台（upstream）分别设卖法，例如 {"codebuddy-cn": "steady", "opencode-go": "fast"}。'
-         '留空 = 所有平台都用上面那个「卖法」。'
-         '每个平台只认自己的档位：改一个平台不会动另一个平台的价',
-         options=_opt(("shy", "惜售"), ("steady", "稳价"), ("fast", "抢单"),
-                      ("push", "压价"), ("clear", "清仓"))),
+    Spec("upstream_strategy", {}, MAP, "advanced", "★ 每个平台各自的策略组合",
+         '按平台（upstream）分别设「目标:策略:幅度」，例如 '
+         '{"codebuddy-cn": "ref:match:pct", "opencode-go": "low:cut:tier"}。'
+         '留空 = 所有平台都用上面那三个全局值。'
+         '每个平台只认自己的组合：改一个平台不会动另一个平台的价'),
     Spec("cooldown_seconds_per_model", 180, INT, "advanced", "单模型冷却",
          "同一模型两次改价的最小间隔。0 = 不冷却（每轮都可以改）。"
          "平台本身没有每模型改价冷却（PUT 只校验 0.1 步进和 50~99.9 区间）；"
@@ -162,6 +150,9 @@ SPECS: Tuple[Spec, ...] = (
          options=_opt(("auto", "auto（推荐）"), ("urllib", "只用 urllib"), ("curl", "只用 curl"))),
     Spec("insecure_tls", False, BOOL, "advanced", "跳过 HTTPS 证书校验",
          "仅在确认被中间人代理拦截、且信任该链路时开启"),
+    Spec("proxy_url", "", STR, "advanced", "SOCKS5 代理",
+         "形如 socks5://用户名:密码@host:port（或 socks5h://）。留空 = 直连。"
+         "所有访问平台 / 公开行情的请求都走它；支持用户名密码认证"),
     Spec("webhook_url", "", STR, "advanced", "告警 Webhook",
          "恶意砸价 / 回读不一致时推送一条消息（Discord/飞书/Slack 均可）"),
     Spec("upstreams", [], LIST, "advanced", "upstream 白名单",
@@ -192,11 +183,22 @@ def fill_defaults(cfg: dict) -> dict:
 DEFAULTS: Dict[str, Any] = defaults()
 
 
+# 老配置（v6 及以前）里的五档卖法 -> 新组合。只用于升级迁移，UI 不再暴露。
+LEGACY_STRATEGY = {
+    "shy": "high:raise:pct",
+    "steady": "ref:match:pct",
+    "fast": "ref:cut:pct",
+    "push": "ref:cut:pct",      # 三格的老语义没有等价物；按"压价一格"迁移
+    "clear": "low:cut:pct",
+}
+
+
 def resolve(cfg: Optional[dict], model_key: Optional[str] = None,
             override: Optional[dict] = None) -> Dict[str, Any]:
     """合并配置，并把「单模型折扣范围」解析成本模型实际生效的 min/max。
 
     查找顺序：精确模型名 -> 通配符（按声明顺序）-> 全局值。
+    老配置里的 `strategy`（五档卖法）会自动迁移成新组合。
     """
     p = defaults()
     for k, v in (cfg or {}).items():
@@ -205,6 +207,11 @@ def resolve(cfg: Optional[dict], model_key: Optional[str] = None,
     for k, v in (override or {}).items():
         if k in BY_KEY and v is not None:
             p[k] = copy.deepcopy(v)
+    for source in (cfg or {}), (override or {}):
+        # 老配置里的 strategy（五档卖法）优先迁移；新配置不会再带这个键（prune 会丢掉）
+        legacy = LEGACY_STRATEGY.get(str(source.get("strategy") or "").lower())
+        if legacy:
+            p.update(dict(zip(COMBO_KEYS, legacy.split(":"))))
     key = model_key or ""
     m = _model_max(key, p.get("model_max_pct_off"))
     if m is not None:
@@ -235,25 +242,76 @@ def _model_max(model_key: str, table: Any) -> Optional[float]:
     return None
 
 
-def upstream_strategy(cfg: Optional[dict], slug: str) -> Optional[str]:
-    """这个平台单独设的卖法；没单独设 = None（用全局那个）。
+# 策略组合的三个维度（与 control.py 的 TARGETS / ACTIONS / UNITS 保持一致）
+COMBO_TARGETS = ("high", "ref", "low")
+COMBO_ACTIONS = ("raise", "match", "cut")
+COMBO_UNITS = ("pct", "tier")
+COMBO_KEYS = ("strategy_target", "strategy_action", "strategy_unit")
 
-    多平台是常态（一个平台 156 个号、另一个 1 个号），它们的竞争格局和数量完全不同，
-    同一个档位对两边未必都合适，所以档位可以按平台各设各的。
-    """
+
+def parse_combo(value: Any) -> tuple:
+    """把 "ref:cut:pct"（或 {target, action, unit}）解析成三元组；不合法抛 ValueError。"""
+    if isinstance(value, dict):
+        target = str(value.get("target") or value.get("strategy_target") or "").lower()
+        action = str(value.get("action") or value.get("strategy_action") or "").lower()
+        unit = str(value.get("unit") or value.get("strategy_unit") or "").lower()
+    else:
+        parts = [x.strip().lower() for x in str(value or "").split(":")]
+        if len(parts) != 3:
+            raise ValueError("策略组合要写成 目标:策略:幅度，例如 ref:cut:pct")
+        target, action, unit = parts
+    if target not in COMBO_TARGETS or action not in COMBO_ACTIONS or unit not in COMBO_UNITS:
+        raise ValueError("策略组合只能是 "
+                         f"{'/'.join(COMBO_TARGETS)} : {'/'.join(COMBO_ACTIONS)} : "
+                         f"{'/'.join(COMBO_UNITS)}")
+    return target, action, unit
+
+
+def combo_dict(value: Any) -> Dict[str, str]:
+    if isinstance(value, str):
+        value = LEGACY_STRATEGY.get(value.strip().lower(), value)
+    target, action, unit = parse_combo(value)
+    return {"strategy_target": target, "strategy_action": action, "strategy_unit": unit}
+
+
+def global_combo(cfg: Optional[dict]) -> Dict[str, str]:
+    """全局策略组合（坏值按 主力/同价/折扣 回落；老 strategy 自动迁移）。"""
+    cfg = cfg or {}
+    legacy = LEGACY_STRATEGY.get(str(cfg.get("strategy") or "").strip().lower())
+    if legacy:
+        target, action, unit = legacy.split(":")
+    else:
+        target = str(cfg.get("strategy_target") or "ref").strip().lower()
+        action = str(cfg.get("strategy_action") or "match").strip().lower()
+        unit = str(cfg.get("strategy_unit") or "pct").strip().lower()
+    return {"strategy_target": target if target in COMBO_TARGETS else "ref",
+            "strategy_action": action if action in COMBO_ACTIONS else "match",
+            "strategy_unit": unit if unit in COMBO_UNITS else "pct"}
+
+
+def upstream_strategy(cfg: Optional[dict], slug: str) -> Optional[Dict[str, str]]:
+    """这个平台单独设的策略组合；没单独设 = None（用全局那个）。"""
     table = (cfg or {}).get("upstream_strategy")
     if not isinstance(table, dict) or not slug:
         return None
     value = table.get(slug)
-    if not isinstance(value, str) or not value.strip():
+    if value in (None, "", {}):
         return None
-    return value.strip().lower()
+    if isinstance(value, str):
+        legacy = LEGACY_STRATEGY.get(value.strip().lower())
+        if legacy:
+            value = legacy
+    try:
+        return combo_dict(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def strategy_by_upstream(cfg: Optional[dict], slugs: Iterable[str],
-                         default: str) -> Dict[str, str]:
-    """每个平台当前实际生效的卖法（没单独设的用 `default`）。"""
-    return {slug: (upstream_strategy(cfg, slug) or default) for slug in slugs}
+                         default: Optional[Dict[str, str]] = None) -> Dict[str, Dict[str, str]]:
+    """每个平台当前实际生效的策略组合（没单独设的用全局值）。"""
+    base = default if isinstance(default, dict) else global_combo(cfg)
+    return {slug: (upstream_strategy(cfg, slug) or dict(base)) for slug in slugs}
 
 
 def effective_max_pct(cfg: dict, model_key: str) -> Tuple[float, str]:
@@ -333,7 +391,10 @@ def _coerce(spec: Spec, value: Any) -> Any:
             raise ValueError(f"{spec.label} 不能大于 {_num(spec.maximum)}")
         return n
     if kind == STR:
-        return str(value).strip()
+        text = str(value).strip()
+        if spec.key == "proxy_url" and text and not re.match(r"(?i)^socks5h?://", text):
+            raise ValueError(f"{spec.label} 只支持 socks5:// 或 socks5h://")
+        return text
     if kind == SELECT:
         v = str(value).strip()
         allowed = [k for k, _ in spec.options]
@@ -352,7 +413,16 @@ def _coerce(spec: Spec, value: Any) -> Any:
         if not isinstance(value, dict):
             raise ValueError(f"{spec.label} 需要是 JSON 对象")
         out = {str(k): v for k, v in value.items()}
-        if spec.options:                     # 值只能是这几个（例如每个平台的卖法）
+        if spec.key == "upstream_strategy":
+            # 每个平台的策略组合："目标:策略:幅度"（旧值按坏值拒绝，不悄悄改成别的）
+            for name, combo in out.items():
+                if isinstance(combo, str):
+                    combo = LEGACY_STRATEGY.get(combo.strip().lower(), combo)
+                try:
+                    out[name] = ":".join(parse_combo(combo))
+                except (TypeError, ValueError) as e:
+                    raise ValueError(f"{spec.label} 的 {name} 取值不合法：{e}") from None
+        elif spec.options:                   # 值只能是这几个
             allowed = [k for k, _ in spec.options]
             bad = sorted({str(v) for v in out.values() if str(v) not in allowed})
             if bad:

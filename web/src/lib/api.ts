@@ -112,14 +112,37 @@ export const api = {
   job: () => req<Job>("/api/job"),
   setAuto: (enabled: boolean) =>
     req<Status>("/api/auto", { method: "POST", body: JSON.stringify({ enabled }) }),
-  /** 换卖法：给 slug = 只改这个平台（不给 = 全局）。换档位会解锁这个平台的手动价 */
-  setStrategy: (value: string, slug = "") =>
-    req<{ ok: boolean; slug: string | null; strategy: string; unlocked: number }>(
+  /** 换策略组合：给 slug = 只改这个平台（不给 = 全局）。手动价不会被解锁 */
+  setStrategy: (combo: { target: string; action: string; unit: string }, slug = "") =>
+    req<{ ok: boolean; slug: string | null; strategy: Record<string, string>; label: string }>(
       "/api/strategy",
-      { method: "POST", body: JSON.stringify({ value, slug }) }
+      {
+        method: "POST",
+        body: JSON.stringify({
+          target: combo.target,
+          action: combo.action,
+          unit: combo.unit,
+          slug,
+        }),
+      }
     ),
-  ask: (p: { slug: string; uuid: string; pctOff: number; force?: boolean }) =>
-    req<{ ok: boolean; applied: boolean; pctOff: number; dry_run: boolean }>("/api/ask", {
+  ask: (p: {
+    slug: string
+    uuid: string
+    pctOff: number
+    mode?: "countdown" | "until" | "permanent"
+    minutes?: number
+    until?: number
+  }) =>
+    req<{
+      ok: boolean
+      applied: boolean
+      pctOff: number
+      dry_run: boolean
+      permanent?: boolean
+      until?: number
+      mode?: string
+    }>("/api/ask", {
       method: "POST",
       body: JSON.stringify(p),
     }),
@@ -144,19 +167,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ models }),
     }),
-
-  // ---- AI 决策：测一下这把 key / 这个模型能不能用 ----
-  aiTest: () =>
-    req<{ ok: boolean; error?: string; ms?: number; reply?: string; model?: string }>(
-      "/api/ai/test",
-      { method: "POST", body: "{}" }
-    ),
-  /** 立即决策：让大模型现在就对这几个模型（空 = 全部）重新出价 */
-  aiDecide: (models: string[] = []) =>
-    req<{ started: boolean; models: string[]; job: { state: string; total: number } }>(
-      "/api/ai/decide",
-      { method: "POST", body: JSON.stringify({ models }) }
-    ),
 
   // ---- 账号管理 ----
   accounts: (slug = "") =>

@@ -221,17 +221,19 @@ class TestSession(unittest.TestCase):
         session.tick()                       # 退避结束后可以再试一次
         self.assertEqual(len(hub.writes), 3)
 
-    def test_a_strategy_change_unlocks_manual_prices_even_in_dry_run(self):
-        """演练里换档位也要立刻对齐；否则切到实盘那一刻才补解锁，手动价莫名失效。"""
+    def test_a_strategy_change_keeps_manual_prices_even_in_dry_run(self):
+        """手动 > 范围 > 策略：换策略只记新组合，不许解锁手动价。"""
         rows = [row()]
         hub = wired_hub(rows)
         state = {"manual": {"cc/m1": {"pct": 70.0, "ts": time.time(),
-                                      "until": time.time() + 900}}}
+                                      "until": time.time() + 900,
+                                      "mode": "countdown"}}}
         session = PricingSession(hub, cfg(dry_run=True), state, LOG, clock=FakeClock())
         self.assertIsNotNone(Store(state).manual("cc/m1", time.time()))
         session.tick()
-        self.assertIsNone(Store(state).manual("cc/m1", time.time()),
-                          "换档位（第一次识别）就应该解锁手动价")
+        self.assertIsNotNone(Store(state).manual("cc/m1", time.time()),
+                             "手动价只按自己的有效期结束，换策略不许覆盖它")
+        self.assertIsNotNone(Store(state).strategy_seen(), "演练里也要记下这次策略")
 
     def test_a_pause_record_is_dropped_when_the_platform_still_says_enabled(self):
         """界面必须说平台的真实状态：演练下"停售"记录不能冒充平台已关。

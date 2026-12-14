@@ -74,45 +74,46 @@ def run(hub, state, **kw):
 
 
 def mark_steady(state) -> None:
-    """告诉引擎"上一轮就是稳价"：否则第一轮会被当成升级上来的那一次，先解锁全部手动价。"""
-    Store(state).put_strategy_seen(0, "steady")
+    """告诉引擎"上一轮就是 主力价·同价·折扣"：否则第一轮会被当成升级上来的那一次。"""
+    Store(state).put_strategy_seen(0, {"cc": "ref:match:pct"})
 
 
-class TestGearSwitch(unittest.TestCase):
-    """换档位 = 一条新指令：解锁手动价，这一轮就按新档位对齐。"""
+class TestStrategySwitch(unittest.TestCase):
+    """换策略组合 = 一条新指令；但**手动价**是更高优先级，不会被换策略解锁。"""
 
-    def test_switching_gear_unlocks_the_manual_price(self):
+    def test_switching_strategy_keeps_the_manual_price(self):
         state = {}
         Store(state).put_manual(ManualRecord("cc/m1", pct_off=90.0, since=time.time(),
                                              until=time.time() + MANUAL_LOCK_SECONDS))
-        Store(state).put_strategy_seen(0, "steady")
+        Store(state).put_strategy_seen(0, {"cc": "ref:match:pct"})
         hub = hub_for(rows=[row(pct=90.0)], points=((2.0, 50),))
-        self.assertEqual(run(hub, state, strategy="steady").rows[0].reason, "hold_manual")
+        self.assertEqual(run(hub, state).rows[0].reason, "hold_manual")
 
-        Store(state).bump_strategy_rev()          # 用户在界面上点了「抢单」
-        r = run(hub, state, strategy="fast").rows[0]
-        self.assertNotEqual(r.reason, "hold_manual", "换档位应该立刻解锁")
-        self.assertEqual(r.action, "set")
+        Store(state).bump_strategy_rev()          # 用户在界面上换了策略
+        r = run(hub, state, strategy_action="cut").rows[0]
+        self.assertEqual(r.reason, "hold_manual", "手动 > 策略：换策略不许覆盖手动价")
+        self.assertEqual(r.action, "hold")
 
-    def test_same_gear_again_counts_as_restart(self):
-        """把档位切走再切回来、或在同一档上再点一次，都是"重新开始"的意思。"""
-        state = {"meta": {"strategy_rev": 1, "strategy_seen": {"rev": 1, "value": "fast"}}}
+    def test_same_strategy_again_is_still_a_new_instruction(self):
+        """在同一组合上再点一次 = 重新开始（版本号 +1），但手动价仍然留着。"""
+        state = {"meta": {"strategy_rev": 1,
+                          "strategy_seen": {"rev": 1, "map": {"cc": "ref:cut:pct"}}}}
         Store(state).put_manual(ManualRecord("cc/m1", pct_off=90.0, since=time.time(),
                                              until=time.time() + MANUAL_LOCK_SECONDS))
         hub = hub_for(rows=[row(pct=90.0)], points=((2.0, 50),))
-        self.assertEqual(run(hub, state, strategy="fast").rows[0].reason, "hold_manual")
-        Store(state).bump_strategy_rev()          # 再点一次「抢单」
-        self.assertEqual(run(hub, state, strategy="fast").rows[0].action, "set")
+        self.assertEqual(run(hub, state, strategy_action="cut").rows[0].reason, "hold_manual")
+        Store(state).bump_strategy_rev()          # 再点一次同一组合
+        self.assertEqual(run(hub, state, strategy_action="cut").rows[0].reason, "hold_manual")
 
-    def test_first_identification_clears_stale_manual_locks(self):
-        """升级上来的第一轮：老版本留下的手动锁不能压住新档位。"""
+    def test_first_identification_keeps_existing_manual_locks(self):
+        """升级上来的第一轮：手动价是用户的意图，不能因为"第一次识别"就被清掉。"""
         state = {}
         Store(state).put_manual(ManualRecord("cc/m1", pct_off=90.0, since=time.time(),
                                              until=time.time() + MANUAL_LOCK_SECONDS))
         hub = hub_for(rows=[row(pct=90.0)], points=((2.0, 50),))
-        r = run(hub, state, strategy="fast").rows[0]
-        self.assertEqual(r.action, "set")
-        self.assertEqual(Store(state).strategy_seen()["map"], {"cc": "fast"})
+        r = run(hub, state, strategy_action="cut").rows[0]
+        self.assertEqual(r.reason, "hold_manual")
+        self.assertEqual(Store(state).strategy_seen()["map"], {"cc": "ref:cut:pct"})
 
 
 class TestManualLock(unittest.TestCase):
@@ -161,11 +162,11 @@ class TestRowSaysTheTruth(unittest.TestCase):
         self.assertEqual(r.action_label, "已对齐")
         projected = r.row()
         self.assertEqual(projected["stateLabel"], "已对齐")
-        self.assertIn("稳价", projected["reasonText"])
+        self.assertIn("主力价", projected["reasonText"])
 
     def test_dont_lead_is_a_first_class_state(self):
         hub = hub_for(rows=[row(pct=80.0)], points=((2.0, 50),))
-        r = ih.Engine(hub, cfg(strategy="fast"), {}, LOG).run(live=False).rows[0]
+        r = ih.Engine(hub, cfg(strategy_action="cut"), {}, LOG).run(live=False).rows[0]
         self.assertEqual(r.reason, "hold_leading")
         self.assertEqual(r.action_label, "不领跌")
         self.assertEqual(r.row()["stateLabel"], "不领跌")

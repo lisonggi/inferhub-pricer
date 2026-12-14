@@ -110,9 +110,11 @@ class ModelFacts:
     my_sales: int = 0                       # 最近窗口我成交了多少笔
     my_window: float = 1800.0               # 那个窗口有多长（秒）：折算"单/小时"用
     last_sale_ago: Optional[int] = None
-    # 手动锁（用户在界面上亲手定的价；引擎从 store 读出来塞进来，sensing 不管）
+    # 手动价（用户在界面上亲手定的价；引擎从 store 读出来塞进来，sensing 不管）
     manual_pct: Optional[float] = None
     manual_until: float = 0.0
+    manual_active: bool = False          # 有效期内（含永久）
+    manual_permanent: bool = False       # 永久有效
     # 原始簿（含我，只用于展示/排错）
     book_raw: Tuple[Tuple[float, int], ...] = ()
     rival_book: Tuple[Tuple[float, int], ...] = ()

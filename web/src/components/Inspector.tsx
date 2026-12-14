@@ -24,8 +24,6 @@ interface Props {
   onClearCap: (models: string[]) => Promise<void>
   /** 数据超过这个年龄才算"那一轮真迟到了"（秒）；正常轮询间隔内的年龄只是信息 */
   lateAfter?: number
-  /** AI 是否在接管定价（开着时「档位」只是备用方案） */
-  aiOn?: boolean
   /** 这个平台的账号数 / 在售数 + 这些账号是不是都开着全部模型 */
   usable?: { total: number; onsale: number; allModelsOn: boolean }
 }
@@ -59,9 +57,6 @@ export function Inspector(props: Props) {
   }
 
   const off = row.modelEnabled === false
-  // AI 给这一行的目标（没有就是 null）。锚点来自 AI 时两者是同一个数 ——
-  // 只显示一次，别把同一个价列两遍（用户报过"重复显示同一数据"）。
-  const aiTarget = row.aiPctOff ?? null
   // 这一行的决策有多新：决策永远用当轮现读的数据，但"当轮"也可能是几分钟前的那一轮。
   // 超过 90 秒（公开撮合簿大约 40~60 秒才刷一次）就提醒先刷新，别拿旧数看决策。
   const dataAge = row.dataAt === null || row.dataAt === undefined ? null : now / 1000 - row.dataAt
@@ -273,26 +268,14 @@ export function Inspector(props: Props) {
           }
         />
         <Field
-          label={props.aiOn ? "卖法（备用）" : "档位"}
+          label="策略组合"
           value={row.strategyLabel || "—"}
-          title={
-            props.aiOn
-              ? "AI 正在接管定价：卖法只是备用（AI 失效 / 没给出目标时才用它）"
-              : "卖法：惜售（比主力贵）/ 稳价（与主力并列）/ 抢单（便宜一格）/ 压价（便宜三格）/ 清仓（压过全场最低）"
-          }
+          title="目标（最高价 / 主力价 / 最低价）× 策略（让价 / 同价 / 压价）× 幅度（折扣 / 挡位）"
         />
         <Field
-          label={aiTarget != null ? "AI 目标（锚点）" : "锚点"}
-          value={
-            aiTarget == null
-              ? fmtPct(row.anchorPctOff)
-              : fmtPct(row.anchorPctOff) +
-                (row.aiNote ? ` · ${row.aiNote}` : "") +
-                (Math.abs((row.anchorPctOff ?? aiTarget) - aiTarget) > 0.05
-                  ? `（AI 想 ${fmtPct(aiTarget)}，被护栏夹住）`
-                  : "")
-          }
-          title="这一行该落在哪一格（折扣 %）：AI 接管时是 AI 给的目标，否则是卖法档位算出来的；最高折扣 / 绝对底价 / 不领跌 / 熔断 才是护栏"
+          label="锚点"
+          value={fmtPct(row.anchorPctOff)}
+          title="这一行该落在哪一格（折扣 %）：由策略组合算出来；折扣范围 / 绝对底价 / 不领跌 / 熔断 才是护栏"
         />
         <Field label="官方价" value={`$${fmtPrice(row.official, 4)}`} />
         <Field label="我的挂单价" value={`$${fmtPrice(row.myPrice)}`} />
@@ -360,7 +343,7 @@ export function Inspector(props: Props) {
               ? "—"
               : `${row.salesPer100.toFixed(1)} 笔 / 30 分钟`
           }
-          title="每 100 个号 30 分钟成交几笔（把'我有多少号'折算进成交）。AI 拿它和「实测成交」里 ★ 那一档比，判断在不在市场销量的第一梯队"
+          title="每 100 个号 30 分钟成交几笔（把'我有多少号'折算进成交），用来判断在不在市场销量的第一梯队"
         />
         {row.learned ? (
           <Field
@@ -387,25 +370,32 @@ export function Inspector(props: Props) {
           value={row.stateLabel || "—"}
           title="这一行现在处于什么状态（持续的）：已对齐 / 手动锁 / 不领跌 / 冷却 / 熔断 / 停售 / 防砸价 / 额度用完 / 未上架 / 改价"
         />
-        {row.manualUntil !== null && row.manualUntil !== undefined && (
+        {((row.manualUntil !== null && row.manualUntil !== undefined) || row.manualPermanent) && (
           <Field
-            label="手动锁"
+            label="手动价"
             value={
               <span className="flex items-center justify-end gap-1.5">
-                <span>还剩 {Math.max(0, Math.ceil((row.manualUntil - now / 1000) / 60))} 分钟</span>
+                <span>
+                  {row.manualPermanent
+                    ? "永久"
+                    : `还剩 ${Math.max(
+                        0,
+                        Math.ceil(((row.manualUntil ?? now / 1000) - now / 1000) / 60)
+                      )} 分钟`}
+                </span>
                 <button
                   type="button"
                   disabled={busy || working}
                   onClick={() => void unlock()}
                   className="rounded-sm border border-border px-1.5 py-px text-[10px] text-muted-foreground hover:border-primary/60 hover:text-primary disabled:opacity-50"
-                  title="解掉这个模型的手动锁，下一轮立刻按档位重新定价"
+                  title="解掉这个模型的手动价，下一轮立刻按策略重新定价"
                 >
                   解除
                 </button>
               </span>
             }
             tone="text-warning"
-            title="这个价是你手动定的：锁定期内引擎不覆盖它。到期自动回到档位；换档位会立刻解锁"
+            title="手动价优先级最高：有效期内连折扣范围都不夹它；只按自己的有效期结束（到期 / 点解除）"
           />
         )}
         <Field

@@ -40,14 +40,13 @@ from . import analysis as analysis_mod
 from . import timeline as timeline_mod
 from . import bounds as bounds_mod
 from . import control, ladder, market as market_mod, rowview, sensing
-from .store import MANUAL_LOCK_SECONDS, ManualRecord, ModelRecord, Store
+from .store import MANUAL_LOCK_SECONDS, ModelRecord, Store, make_manual
 from . import pause as pause_mod
 from . import pool as pool_mod
 from .engine import Engine
 from .fsutil import atomic_write_json, read_json
 from .log import Log
-from . import ai as ai_mod
-from .params import (effective_max_pct, effective_min_pct, strategy_by_upstream,
+from .params import (effective_max_pct, effective_min_pct, global_combo, strategy_by_upstream,
                      SPECS, fill_defaults, prune, resolve, schema, validate_patch)
 from .price import PCT_MAX, PCT_MIN, TICK_PP, fmt, pct_of
 from .transport import RateLimiter
@@ -57,7 +56,6 @@ PROJECT_ROOT = PACKAGE_DIR.parent          # 从源码运行时 = 仓库根目�
 # 配置 / 状态 / 日志放哪：默认当前工作目录，可用环境变量覆盖（Docker / 服务端部署）
 PAUSE_PROBE = 20              # 停售期间多久探一次市场（秒）：1~5 分钟的停售要靠它及时恢复
 ACCOUNTS_TTL = 300.0          # 账号池（providers 页 + 额度窗口，十几条请求）多久重读一次
-JOB_AI_BUDGET_SECONDS = 300   # 「立即决策」最多等大模型这么久（全部 51 个模型要分批问）
 
 DATA_DIR = Path(os.environ.get("INFERHUB_DATA_DIR") or Path.cwd())
 
@@ -168,7 +166,8 @@ class PublicMarket:
             try:
                 fetched[key] = get_public_json(
                     urls[key], timeout=PUBLIC_TIMEOUT, transport=cfg.get("transport", "auto"),
-                    insecure_tls=bool(cfg.get("insecure_tls", False)))
+                    insecure_tls=bool(cfg.get("insecure_tls", False)),
+                    proxy=str(cfg.get("proxy_url") or ""))
             except Exception as e:  # noqa: BLE001
                 fetched[key] = e
 
@@ -392,9 +391,6 @@ class Console:
             [Path(log_path + ".1"), Path(log_path)] if log_path else [])
         self.session = None                  # 实时定价（realtime_repricing 打开时才有）
         self._session_sig = self._conn_sig()  # 这拍 session 用的连接指纹（换 key 要对不上）
-        # AI 决策的记忆：整个控制台共用一份（实时一拍与手动跑一轮看到同一批目标价）
-        self.planner = ai_mod.Planner(self.cfg, self.log)
-        self.ai_job: dict = {"state": "idle"}
         threading.Thread(target=self._auto_loop, name="auto-pricer", daemon=True).start()
         threading.Thread(target=self._pause_loop, name="pause-watcher", daemon=True).start()
         threading.Thread(target=self._desk_loop, name="desk-tick", daemon=True).start()
@@ -408,8 +404,7 @@ class Console:
     def _make_session(self):
         from .session import PricingSession
         session = PricingSession(self.get_hub(), self.cfg, self.state, self.log,
-                                 on_rows=self._apply_session_rows, lock=self.lock,
-                                 planner=self.planner)
+                                 on_rows=self._apply_session_rows, lock=self.lock)
         session.on_save = self.save_state
         session.on_mine = self._apply_session_mine
         session.on_pool = self._apply_session_pool
@@ -596,11 +591,12 @@ class Console:
     def update_cfg(self, patch: dict) -> dict:
         result = validate_patch(patch, base=self.cfg)
         result.raise_if_invalid()
-        before_strategy = self.cfg.get("strategy")
+        before_combo = global_combo(self.cfg)
         before_per = dict(self.cfg.get("upstream_strategy") or {})
-        audit_keys = ("dry_run", "auto_run", "realtime_repricing", "strategy",
+        audit_keys = ("dry_run", "auto_run", "realtime_repricing",
+                      "strategy_target", "strategy_action", "strategy_unit",
                       "upstream_strategy", "max_pct_off", "min_pct_off",
-                      "interval_seconds", "ai_enabled", "max_requests_per_minute")
+                      "interval_seconds", "proxy_url", "max_requests_per_minute")
         before = {k: self.cfg.get(k) for k in audit_keys}
         before_key = self.cfg.get("api_key")
         self.cfg.update(result.applied)
@@ -614,16 +610,16 @@ class Console:
                     self.log.warn("⚠ 配置已更新：切换到「实盘」—— 引擎会真的改价")
             else:
                 self.log.info(f"配置已更新：{key} {old} -> {new}")
-        # 换档位 = 一条新指令：版本号 +1，引擎下一轮据此解锁手动价、按新档位重新对齐。
-        # 两种都算"换"：值变了（参数页改的），或者这一笔请求就只带了档位这一个键
-        # （状态条上点了一下 —— 点同一档也是"重新开始"的意思）。
-        # 参数页"保存整份配置"时带的 strategy 是没变的旧值，不该重置任何东西。
-        if "strategy" in result.applied and (
-                result.applied["strategy"] != before_strategy
-                or set(patch or {}) == {"strategy"}):
-            Store(self.state).bump_strategy_rev()
-        # 每个平台各自的卖法：只要这张表真的变了，也算一条新指令
-        # （解锁哪个平台由 strategy.adopt / set_strategy 按 map 差异决定）
+        # 换策略组合 = 一条新指令：版本号 +1。
+        # 两种都算"换"：值变了（参数页改的），或者这一笔请求只带了组合里的键
+        # （状态条上点了一下 —— 点同一个组合也是"重新开始"的意思）。
+        # ⚠ 只更新策略；**不会**解锁手动价（手动 > 范围 > 策略，手动价有自己的有效期）。
+        combo_keys = {"strategy_target", "strategy_action", "strategy_unit"}
+        if combo_keys & set(result.applied):
+            after_combo = global_combo(self.cfg)
+            if after_combo != before_combo or set(patch or {}) <= combo_keys:
+                Store(self.state).bump_strategy_rev()
+        # 每个平台各自的组合：只要这张表真的变了，也算一条新指令
         if "upstream_strategy" in result.applied \
                 and dict(result.applied["upstream_strategy"]) != before_per:
             Store(self.state).bump_strategy_rev()
@@ -711,7 +707,8 @@ class Console:
         return (self.cfg.get("api_key"), self.cfg.get("base_url"),
                 int(self.cfg.get("max_requests_per_minute") or 90),
                 str(self.cfg.get("transport") or "auto"),
-                bool(self.cfg.get("insecure_tls")))
+                bool(self.cfg.get("insecure_tls")),
+                str(self.cfg.get("proxy_url") or ""))
 
     def get_hub(self):
         if self.demo and self.hub is not None:
@@ -726,7 +723,8 @@ class Console:
                 RateLimiter(int(self.cfg.get("max_requests_per_minute") or 90)),
                 self.log,
                 transport=self.cfg.get("transport", "auto"),
-                insecure_tls=bool(self.cfg.get("insecure_tls", False)))
+                insecure_tls=bool(self.cfg.get("insecure_tls", False)),
+                proxy=str(self.cfg.get("proxy_url") or ""))
             self._hub_sig = sig
         return self.hub
 
@@ -739,15 +737,11 @@ class Console:
         "被改回去了"、按旧账户的价重新下发。
 
         清掉的是**只对上一个账户成立**的：每模型记住的价 / 停售记录 / 自我学习 /
-        成交流水水位 / AI 目标。卖法、折扣范围、手动锁（用户亲手定的价）是"你的意图"，
+        成交流水水位。策略组合、折扣范围、手动价（用户亲手定的）是"你的意图"，
         与账户无关，保留。
         """
         for key in ("models", "paused", "learning", "supply", "ai"):
             self.state.pop(key, None)
-        try:
-            self.planner.reset()
-        except Exception as e:                # noqa: BLE001
-            self.log.warn(f"清空 AI 目标失败（下一轮会重问）: {e}")
         self.log.info("换了 API key（账户变了）：上一家的价格记忆 / 停售 / 学习 / 成交水位已清空")
 
     def retire_stale_session(self) -> bool:
@@ -949,16 +943,16 @@ class Console:
         return ""
 
     def strategy_map(self) -> dict:
-        """每个平台当前实际生效的卖法（没单独设过的 = 全局那个）。"""
+        """每个平台当前实际生效的策略组合（没单独设过的 = 全局那个）。"""
         slugs = {str(r.get("slug")) for r in ((self.last or {}).get("rows") or [])
                  if r.get("slug")}
         slugs |= {str(u.get("slug"))
                   for u in ((self._acct.get("agg") or {}).get("upstreams") or [])
                   if u.get("slug")}
-        return strategy_by_upstream(self.cfg, sorted(slugs), control.strategy_of(self.cfg))
+        return strategy_by_upstream(self.cfg, sorted(slugs), global_combo(self.cfg))
 
     def platforms(self) -> list:
-        """我能挂单的平台：slug / 前缀 / 模型数 / 当前卖法。界面的平台切换器用它。"""
+        """我能挂单的平台：slug / 前缀 / 模型数 / 当前策略组合。界面的平台切换器用它。"""
         out: dict = {}
         for r in ((self.last or {}).get("rows") or []):
             slug = str(r.get("slug") or "")
@@ -977,53 +971,62 @@ class Console:
             if slug:
                 out.setdefault(slug, {"slug": slug, "models": 0,
                                       "prefix": str(u.get("upstreamPrefix") or "")})
+        default = global_combo(self.cfg)
         per = dict(self.cfg.get("upstream_strategy") or {})
-        default = control.strategy_of(self.cfg)
         for slug, item in out.items():
             own = per.get(slug)
-            item["strategy"] = str(own or default)
-            item["strategyOwn"] = bool(own)
+            combo = None
+            if own not in (None, "", {}):
+                try:
+                    from .params import combo_dict
+                    combo = combo_dict(own)
+                except (TypeError, ValueError):
+                    combo = None
+            item["strategy"] = dict(combo or default)
+            item["strategyLabel"] = control.strategy_label(item["strategy"])
+            item["strategyOwn"] = combo is not None
             item["label"] = item["prefix"] or slug
         return sorted(out.values(), key=lambda x: x["slug"])
 
-    def set_strategy(self, value: str, slug: str = "") -> dict:
-        """换卖法：给 slug = 只改这个平台，不给 = 改全局默认（**并清掉各平台的单独设置**）。
+    def set_strategy(self, value: str = "", slug: str = "",
+                     target: str = "", action: str = "", unit: str = "") -> dict:
+        """换策略组合：给 slug = 只改这个平台，不给 = 改全局默认（**并清掉各平台的单独设置**）。
 
-        换档位 = 一条新指令：手动价立刻解锁（同一个档位再点一次也是"重新开始"）。
-
-        为什么"全部"要清掉 `upstream_strategy`：以前只改全局 `strategy`，而任何一个
-        单独设过档位的平台会继续按自己的档位跑 —— 用户在「全部」上点了「抢单」，
-        钱最多的那个平台一动不动，看起来就是"换档位不生效"（2026-11-30 用户报的
-        就是这个）。最后一条指令应该说了算：选了「全部」= 真的是全部。
+        `value` 可以是 "目标:策略:幅度"，也可以分开传 target / action / unit。
+        ⚠ 只改策略，**不解锁手动价**（手动 > 范围 > 策略；手动价有自己的有效期）。
         """
-        mode = str(value or "").strip().lower()
-        if mode not in control.STRATEGIES:
-            raise RuntimeError("卖法只能是 " + " / ".join(control.STRATEGIES))
+        if not value and (target or action or unit):
+            value = ":".join((target or "ref", action or "match", unit or "pct"))
+        try:
+            from .params import parse_combo
+            selected = ":".join(parse_combo(value))
+        except (TypeError, ValueError) as e:
+            raise RuntimeError(str(e)) from None
         store = Store(self.state)
         cleared = 0
+        combo = dict(zip(("strategy_target", "strategy_action", "strategy_unit"),
+                         selected.split(":")))
         if slug:
             table = dict(self.cfg.get("upstream_strategy") or {})
-            table[slug] = mode
+            table[slug] = selected
             self.update_cfg({"upstream_strategy": table})
-            prefix = self._prefix_of(slug)
-            locks = store.drop_manual_for([prefix]) if prefix else 0
         else:
-            patch = {"strategy": mode}
+            patch = dict(combo)
             table = self.cfg.get("upstream_strategy")
             if isinstance(table, dict) and table:
                 cleared = len(table)
                 patch["upstream_strategy"] = {}
             self.update_cfg(patch)
-            locks = store.drop_all_manual()
-        store.put_strategy_seen(store.strategy_rev(), self.strategy_map())
+        store.put_strategy_seen(store.strategy_rev(), {
+            name: ":".join((c["strategy_target"], c["strategy_action"], c["strategy_unit"]))
+            for name, c in self.strategy_map().items()})
         self.save_state()
-        label = control.STRATEGY_LABEL.get(mode, mode)
-        self.log.info(f"卖法切到「{label}」"
+        label = control.strategy_label(combo)
+        self.log.info(f"策略切到「{label}」"
                       f"（{'平台 ' + slug if slug else '全部平台'}）"
-                      f"{f'：清掉 {cleared} 个平台的单独设置' if cleared else ''}"
-                      f"{f'：解锁 {locks} 个手动价' if locks else ''}")
-        return {"ok": True, "slug": slug or None, "strategy": mode, "unlocked": locks,
-                "cleared": cleared, "strategies": self.strategy_map()}
+                      f"{f'：清掉 {cleared} 个平台的单独设置' if cleared else ''}")
+        return {"ok": True, "slug": slug or None, "strategy": combo,
+                "label": label, "cleared": cleared, "strategies": self.strategy_map()}
 
     # ---------- 折扣范围（最低 / 最高折扣）：挂单决策页统一设置 ----------
     def range_set(self, models, low=None, high=None, band=None) -> dict:
@@ -1249,7 +1252,7 @@ class Console:
                          halted=False, actionLabel="不动")
         if not out["freed"]:
             self.log.info("解除熔断：当前没有处于熔断的模型"
-                          "（防砸价 / 让价额度用完 / 价格异常 不是熔断，下一轮会自己重判）")
+                          "（防砸价 / 压价额度用完 / 价格异常 不是熔断，下一轮会自己重判）")
         if out["freed"]:
             self.log.info(f"手动解除熔断：{out['freed']} 个模型"
                           f"（{'全部' if not models else '、'.join(out['models'][:5])}）")
@@ -1274,7 +1277,7 @@ class Console:
             freed = store.locked_models(now)
             store.drop_all_manual()
         self._patch_rows(freed,
-                         manualUntil=None, action="hold",
+                         manualUntil=None, manualPermanent=False, action="hold",
                          reason=control.Reason.HOLD_NO_CHANGE.value,
                          reasonKind=control.kind_for(control.Reason.HOLD_NO_CHANGE),
                          stateLabel=control.state_label(control.Reason.HOLD_NO_CHANGE),
@@ -1307,7 +1310,7 @@ class Console:
             self._partial_ts = 0.0
             engine = Engine(self.get_hub(), self.cfg, self.state, self.log,
                             on_progress=lambda rows, rep: self._publish_partial(rows, rep, live),
-                            income_mark=dict(self._income), planner=self.planner)
+                            income_mark=dict(self._income))
             report = engine.run(live=live)
             if report.income_mark:
                 # 每一次读数都推进起点（演练也算）：这个数就是"两次读数之间"的平均收入。
@@ -1385,7 +1388,16 @@ class Console:
         return {"started": True, "job": self.job}
 
     # ---------- 手动改价 ----------
-    def manual_ask(self, slug: str, uuid: str, pct_off: float, force: bool = False) -> dict:
+    def manual_ask(self, slug: str, uuid: str, pct_off: float,
+                   mode: str = "countdown", minutes: float = 15.0,
+                   until: Optional[float] = None) -> dict:
+        """手动改价：优先级最高（手动 > 范围 > 策略），有效期由用户自己选。
+
+        mode：
+            countdown  倒计时（默认 15 分钟，可改 minutes）
+            until      到某个时刻（传 until = epoch 秒）
+            permanent  永久（只能手动「解锁」）
+        """
         if not self.cfg.get("api_key") and not self.demo:
             raise RuntimeError("还没有配置 API key")
         if not slug or not uuid:
@@ -1396,22 +1408,38 @@ class Console:
             raise RuntimeError("pctOff 必须是数字") from None
         if not (PCT_MIN <= pct <= PCT_MAX):
             raise RuntimeError(f"pctOff 必须在 {PCT_MIN} ~ {PCT_MAX} 之间")
-        # 手动改价也要守你自己的护栏（除非显式 force）：区间 + 绝对底价
+        mode = str(mode or "countdown").strip().lower()
+        if mode not in ("countdown", "until", "permanent"):
+            raise RuntimeError("有效期只能是 countdown / until / permanent")
+        now = time.time()
+        if mode == "countdown":
+            try:
+                minutes = float(minutes)
+            except (TypeError, ValueError):
+                raise RuntimeError("倒计时必须是分钟数") from None
+            if minutes <= 0:
+                raise RuntimeError("倒计时必须大于 0 分钟")
+        elif mode == "until":
+            try:
+                until_ts = float(until or 0.0)
+            except (TypeError, ValueError):
+                raise RuntimeError("到点时间必须是时间戳") from None
+            if until_ts <= now:
+                raise RuntimeError("到点时间必须晚于现在")
         row = next((r for r in ((self.last or {}).get("rows") or [])
                     if r.get("uuid") == uuid and r.get("slug") == slug), None) or {}
         p = resolve(self.cfg, row.get("model") or f"{slug}/{uuid}")
-        forced = bool(force)
-        # 护栏只有一份定义（bounds 模块）：决策路径与手动改价路径用的是同一个区间
+        # 「手动 > 范围」：手动价不再被折扣范围拦下。仍然守住平台硬边界（50~99.9），
+        # 越界只提醒一句，不拒单 —— 用户亲手按的就是最高优先级。
         lim = bounds_mod.bounds(row.get("official"),
-                                max_pct_off=p.get("max_pct_off"),
-                                min_pct_off=p.get("min_pct_off"),
+                                max_pct_off=None,
+                                min_pct_off=None,
                                 min_price_pct_of_official=p.get("min_price_pct_of_official"))
         if not lim.fits(pct):
-            if not forced:
-                raise RuntimeError(lim.explain(pct) +
-                                   "；确实要越过请打开强制开关")
-            self.log.warn(f"手动改价越过护栏：{lim.explain(pct)}（强制下发）")
-        dry = bool(self.cfg.get("dry_run", True)) and not forced
+            self.log.warn(f"手动改价超出护栏：{lim.explain(pct)}（手动价照常下发）")
+        dry = bool(self.cfg.get("dry_run", True))
+        lock = make_manual(row.get("model") or f"{slug}/{uuid}", pct, now,
+                           mode=mode, minutes=minutes, until=until)
         if not dry:
             self.get_hub().set_ask(slug, uuid, pct)
             # 模型键必须跟引擎一样是 prefix/upstreamModelId —— 以前这里写的是 slug/uuid，
@@ -1420,24 +1448,30 @@ class Console:
             with self.lock:
                 store = Store(self.state)
                 store.put_model(ModelRecord(model_key, pct_off=pct, price=None,
-                                            since=time.time(), reason="manual",
+                                            since=now, reason="manual",
                                             slug=slug, uuid=uuid))
-                # 手动锁：锁定期内引擎不覆盖你亲手定的价（换档位会立刻解锁）
-                store.put_manual(ManualRecord(model_key, pct_off=pct, since=time.time(),
-                                              until=time.time() + MANUAL_LOCK_SECONDS))
+                store.put_manual(lock)
                 self.save_state()
-            self.log.info(f"手动改价 {model_key} -> pctOff {pct}："
-                          f"锁定 {MANUAL_LOCK_SECONDS // 60} 分钟内不覆盖"
-                          f"（换档位会立刻解锁）")
+            if mode == "permanent":
+                self.log.info(f"手动改价 {model_key} -> pctOff {pct}：永久锁定"
+                              f"（点「解锁」才恢复策略）")
+            else:
+                self.log.info(f"手动改价 {model_key} -> pctOff {pct}："
+                              f"锁定到 {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(lock.until))}"
+                              f" 之前不覆盖")
         else:
             self.log.info(f"手动改价 {slug}/{uuid} -> pctOff {pct}（dry-run 未下发）")
         if not dry:
-            self._patch_snapshot(uuid, pct, manual_until=time.time() + MANUAL_LOCK_SECONDS)
+            self._patch_snapshot(uuid, pct, manual_until=lock.until,
+                                 permanent=lock.permanent)
         self.bump()
         return {"ok": True, "applied": not dry, "pctOff": pct, "dry_run": dry,
-                "locked_seconds": 0 if dry else MANUAL_LOCK_SECONDS}
+                "mode": mode, "until": lock.until, "permanent": lock.permanent,
+                "locked_seconds": (0 if (dry or lock.permanent)
+                                   else max(0, int(lock.until - now)))}
 
-    def _patch_snapshot(self, uuid: str, pct: float, manual_until: Optional[float] = None) -> None:
+    def _patch_snapshot(self, uuid: str, pct: float, manual_until: Optional[float] = None,
+                        permanent: bool = False) -> None:
         """手动改价后，直接把最近那次快照里这一行改掉 —— 界面不用等下一轮刷新。"""
         rows = list((self.last or {}).get("rows") or [])
         for i, row in enumerate(rows):
@@ -1450,16 +1484,19 @@ class Console:
                 "targetPctOff": pct, "targetPrice": price, "written": True,
                 "deltaPp": round(pct - (row.get("myPctOff") or pct), 1),
             }
-            if manual_until is not None:
-                # 状态也要跟着变：手动锁是一段持续状态，界面靠 reason 派生 stateLabel
+            if manual_until is not None or permanent:
+                # 状态也要跟着变：手动价是一段持续状态，界面靠 reason 派生 stateLabel
+                text = (f"手动价 {pct}%，永久锁定（点「解锁」才恢复策略）" if permanent
+                        else f"手动价 {pct}%，锁定中不覆盖")
                 changes.update({
                     "reason": control.Reason.HOLD_MANUAL.value,
                     "reasonKind": control.kind_for(control.Reason.HOLD_MANUAL),
                     "stateLabel": control.state_label(control.Reason.HOLD_MANUAL),
                     "actionLabel": control.short_label(control.Reason.HOLD_MANUAL),
                     "action": "hold",
-                    "reasonText": f"手动价 {pct}%，锁定中不覆盖",
-                    "manualUntil": manual_until,
+                    "reasonText": text,
+                    "manualUntil": (None if permanent else manual_until),
+                    "manualPermanent": bool(permanent),
                 })
             rows[i] = rowview.patch(row, changes)
             if self.last is not None:
@@ -1941,117 +1978,6 @@ class Console:
             rows.append(r)
         self.last = {**self.last, "rows": rows, "ts": time.time()}
 
-    def ai_status(self) -> dict:
-        """给界面用：AI 开没开、上次问到没、多少个模型有 AI 目标。
-
-        读数一律来自 state 里的 `ai` 面板（引擎写完就落盘），不依赖某个 Engine 实例。
-        """
-        cfg = self.cfg
-        usable, why = ai_mod.ready(cfg)
-        on, _ = ai_mod.configured(cfg)
-        st = self.planner.status()
-        panel = Store(self.state).ai_panel()
-        items = panel.get("items") or {}
-        now = time.time()
-        fresh = sum(1 for _m, r in items.items()
-                    if now - float((r or {}).get("at") or 0.0) <= ai_mod.TTL_SECONDS)
-        job = self.ai_job or {}
-        return {"enabled": on, "usable": usable, "reason": "" if usable else why,
-                "model": str(cfg.get("ai_model") or ""),
-                "prompt": ai_mod.objective(cfg),
-                "thinking": str(cfg.get("ai_thinking") or "default"),
-                "at": st["at"] or panel.get("at") or None,
-                "age": st["age"],
-                "degraded": bool(st["degraded"]),
-                "error": st["error"] or str(panel.get("err") or ""),
-                "note": st.get("note") or "",
-                "count": st["count"] or fresh, "busy": st["busy"],
-                "busyFor": st.get("busyFor"),
-                "job": job.get("state") or "idle",
-                "jobTotal": job.get("total") or 0,
-                "jobError": job.get("error") or ""}
-
-    @staticmethod
-    def _ai_card(row: dict) -> dict:
-        """快照里的一行 -> 喂给大模型的一行（退化版：引擎那边还没见过这一行时才用）。"""
-        depth = int(row.get("depth") or 0)
-        # 快照里没有"比我便宜几家"：知道有几档更便宜时，拿最低档的家数当合理下界。
-        below = 0 if depth <= 0 else int(row.get("floorUnits") or 1)
-        mine = int(row.get("myUnits") or 0)
-        sales = row.get("farmSales")
-        return {"model": row.get("model"), "my": row.get("myPctOff"), "myAge": None,
-                "ref": row.get("refPctOff"), "refUnits": row.get("refUnits") or 0,
-                "floor": row.get("floorPctOff"), "floorUnits": row.get("floorUnits") or 0,
-                "below": below, "pressed": ai_mod.press_label(below, mine), "mine": mine,
-                "per100": row.get("salesPer100"),
-                "perHour": (round(float(sales) * 2.0, 1)
-                            if isinstance(sales, (int, float)) else None),
-                "win": 1800,
-                "sellers": row.get("sellers") or 0,
-                "sales": sales, "lastSaleAgo": row.get("lastSaleAgo"),
-                "hist": row.get("learned") or "",
-                "lo": row.get("minPctOff"), "hi": row.get("maxPctOff"),
-                "strategy": row.get("strategyLabel") or ""}
-
-    def ai_decide(self, models=None) -> dict:
-        """「立即决策」：让大模型现在就对这几行重新出价，然后立刻跑一拍把价跟上。
-
-        和定时刷新的区别只有两点：**不管**「2 分钟一次」的间隔，也不看
-        「行情没变就跳过」的指纹 —— 用户点了就是要现在。护栏照旧（AI 只换锚点）。
-        """
-        on, why = ai_mod.configured(self.cfg)
-        if not on:
-            raise RuntimeError(why)
-        if (self.ai_job or {}).get("state") == "running":
-            raise RuntimeError("上一次「立即决策」还没做完")
-        rows = [r for r in ((self.last or {}).get("rows") or [])
-                if r.get("model") and r.get("myPctOff") is not None]
-        want = [str(m).strip() for m in (models or []) if str(m).strip()]
-        if want:
-            keep = set(want)
-            rows = [r for r in rows if r.get("model") in keep]
-        if not rows:
-            raise RuntimeError("没有可决策的模型：先点一次「刷新」把行情读回来")
-        # 优先用引擎算好的完整卡片（含对手簿 / 我挂多久 / 成交），
-        # 只有引擎那边还没见过这一行时才退回快照拼一张。
-        known = {m: c for m, c in self.planner.known(want).items()
-                 if c.get("my") is not None}
-        cards = {r["model"]: known.get(r["model"]) or self._ai_card(r) for r in rows}
-
-        token = time.time()
-        self.ai_job = {"state": "running", "total": len(cards), "startedAt": token,
-                       "finishedAt": None, "error": None, "token": token}
-        self.bump()
-
-        def worker():
-            try:
-                ok = self.planner.refresh(cards, time.time(), wait=True, force=True,
-                                          budget=JOB_AI_BUDGET_SECONDS)
-                if not ok:
-                    st = self.planner.status()
-                    raise RuntimeError(st.get("error") or st.get("note")
-                                       or "大模型没有给出决策")
-                targets = {m: t.pct_off for m, t in self.planner.targets().items()
-                           if m in cards}
-                self.log.info(f"立即决策：AI 给了 {len(targets)} 个模型的目标价"
-                              f"（{'、'.join(list(targets)[:5])}"
-                              f"{'…' if len(targets) > 5 else ''}）")
-                # 实时模式下一拍（≤3 秒）就会用上新的目标；整轮模式要手动踢一轮。
-                if not self._realtime():
-                    self.start_run(live_requested=True)
-                if self.ai_job.get("token") == token:
-                    self.ai_job.update(state="done", finishedAt=time.time())
-            except Exception as e:            # noqa: BLE001
-                self.log.warn(f"立即决策失败（价格照旧）：{e}")
-                if self.ai_job.get("token") == token:
-                    self.ai_job.update(state="error", finishedAt=time.time(),
-                                       error=str(e)[:200])
-            finally:
-                self.bump()
-
-        threading.Thread(target=worker, name="ai-decide", daemon=True).start()
-        return {"started": True, "job": dict(self.ai_job), "models": list(cards)}
-
     def status(self) -> dict:
         last = self.last or {}
         interval = max(60, int(self.cfg.get("interval_seconds") or 300))
@@ -2112,9 +2038,7 @@ class Console:
             "accounts": self._acct.get("agg") or pool_mod.empty(),
             "accountsAge": (round(time.time() - self._acct["ts"], 1)
                             if self._acct.get("ts") else None),
-            # 平台切换器：slug / 前缀 / 模型数 / 当前卖法（多平台各认各的）
-            # AI 决策：开没开 / 上次问到没 / 多少模型有目标（大模型是我们外部依赖）
-            "ai": self.ai_status(),
+            # 平台切换器：slug / 前缀 / 模型数 / 当前策略组合（多平台各认各的）
             "upstreams": self.platforms(),
             "job": self.job.get("state"),
             "lastMode": last.get("mode"),
@@ -2269,17 +2193,22 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/mine":
                 return self._json(CONSOLE.refresh_mine())
             if path == "/api/ask":
-                return self._json(CONSOLE.manual_ask(str(body.get("slug") or ""),
-                                                     str(body.get("uuid") or ""),
-                                                     float(body.get("pctOff")),
-                                                     force=bool(body.get("force"))))
+                return self._json(CONSOLE.manual_ask(
+                    str(body.get("slug") or ""), str(body.get("uuid") or ""),
+                    float(body.get("pctOff")),
+                    mode=str(body.get("mode") or "countdown"),
+                    minutes=float(body.get("minutes") or 15),
+                    until=(None if body.get("until") in (None, "") else float(body.get("until")))))
             if path == "/api/recheck":
                 return self._json(CONSOLE.recheck(str(body.get("slug") or ""),
                                                   str(body.get("target") or "recoverable")))
-            # ---- 卖法（按平台）----
+            # ---- 策略组合（按平台）----
             if path == "/api/strategy":
-                return self._json(CONSOLE.set_strategy(str(body.get("value") or ""),
-                                                       str(body.get("slug") or "")))
+                return self._json(CONSOLE.set_strategy(
+                    str(body.get("value") or ""), str(body.get("slug") or ""),
+                    target=str(body.get("target") or ""),
+                    action=str(body.get("action") or ""),
+                    unit=str(body.get("unit") or "")))
             # ---- 账号管理 ----
             if path == "/api/accounts/add":
                 return self._json(CONSOLE.account_add(str(body.get("slug") or ""),
@@ -2312,10 +2241,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(CONSOLE.halt_clear(body.get("models") or []))
             if path == "/api/manual/unlock":
                 return self._json(CONSOLE.manual_unlock(body.get("models") or []))
-            if path == "/api/ai/test":
-                return self._json(ai_mod.test_connection(CONSOLE.cfg))
-            if path == "/api/ai/decide":
-                return self._json(CONSOLE.ai_decide(body.get("models") or []))
             if path == "/api/sell":
                 return self._json(CONSOLE.start_sell(
                     body.get("models") or [],

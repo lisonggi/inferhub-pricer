@@ -78,12 +78,12 @@ class TestConvergence(unittest.TestCase):
 
     def test_tiers_land_in_the_designed_order(self):
         ends = {}
-        for mode in ("shy", "steady", "fast", "push", "clear"):
+        for mode in ("shy", "steady", "fast", "clear"):
             path = cycle(mode, 84.7)
             ends[mode] = path[-1][0]
-        self.assertLess(ends["shy"], ends["steady"])        # 惜售更贵（pctOff 更小）
-        self.assertLess(ends["steady"], ends["fast"])       # 抢单更便宜
-        self.assertLess(ends["fast"], ends["push"])         # 压价更便宜
+        self.assertLess(ends["shy"], ends["steady"])        # 让价更贵（pctOff 更小）
+        self.assertLess(ends["steady"], ends["fast"])       # 压价更便宜
+        self.assertLessEqual(ends["fast"], ends["clear"])   # 目标=最低价 不会更贵
         self.assertAlmostEqual(ends["steady"], 85.3, places=1)
         self.assertAlmostEqual(ends["fast"], 85.4, places=1)
 

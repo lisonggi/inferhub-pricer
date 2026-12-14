@@ -32,8 +32,6 @@ LEDGER_KEYS = ("sales", "sales_count", "sales_recent", "sales_watermark",
                "sales_last_id", "sales_amounts", "sales_since")
 # 收入速率的起点：上一次运行时的累计收入 + 时刻（见 engine._income_delta）
 INCOME_STATE_KEY = "income"
-# AI 决策：大模型上一次给出的目标折扣（重启后还能接着用，不用等两分钟）
-AI_STATE_KEY = "ai"
 # 自我学习：每个价位上我的实测成交（曝光小时数 / 成交笔数），见 learning.py
 LEARNING_STATE_KEY = "learning"
 
@@ -128,28 +126,43 @@ class ModelRecord:
                    tier=None if tier is None else int(tier))
 
 
+MANUAL_MODES = ("countdown", "until", "permanent")
+
+
 @dataclass(frozen=True)
 class ManualRecord:
-    """用户亲手定的价：锁定期内引擎不覆盖它。
+    """用户亲手定的价：有效期内引擎不覆盖它（优先级最高）。
+
+    有效期有三种（用户自己选）：
+        countdown  倒计时（until = 现在 + N 秒）
+        until      到某个时刻（until = 绝对时间戳）
+        permanent  永久（until = 0，只能手动「解锁」）
 
     为什么需要这条：手动改价是用户的一次判断（试试这个价 / 临时压一下），
-    下一轮立刻被档位锚点覆盖掉，是最让人火大的一种"自动化"。锁定到期自动回到档位；
-    换档位 = 一条新指令，立刻解锁。
+    下一轮立刻被策略覆盖掉，是最让人火大的一种"自动化"。
     """
 
     model: str
     pct_off: float
     since: float = 0.0
     until: float = 0.0
+    mode: str = "countdown"
+
+    @property
+    def permanent(self) -> bool:
+        return self.mode == "permanent"
 
     def left(self, now: float) -> float:
+        if self.permanent:
+            return float("inf")
         return max(0.0, float(self.until or 0.0) - float(now))
 
     def expired(self, now: float) -> bool:
-        return self.left(now) <= 0.0
+        return False if self.permanent else self.left(now) <= 0.0
 
     def to_dict(self) -> dict:
-        return {"pct": self.pct_off, "ts": self.since, "until": self.until}
+        return {"pct": self.pct_off, "ts": self.since, "until": self.until,
+                "mode": self.mode}
 
     @classmethod
     def from_dict(cls, model: str, d: Optional[dict]) -> Optional["ManualRecord"]:
@@ -157,8 +170,27 @@ class ManualRecord:
         pct = _f(d.get("pct"))
         if pct is None:
             return None
+        mode = str(d.get("mode") or "").strip().lower()
+        if mode not in MANUAL_MODES:
+            # 老 state 没有 mode：until > 0 是倒计时，until <= 0 视为已过期（不能凭空变永久）
+            mode = "countdown"
         return cls(model=model, pct_off=pct, since=float(_f(d.get("ts")) or 0.0),
-                   until=float(_f(d.get("until")) or 0.0))
+                   until=float(_f(d.get("until")) or 0.0), mode=mode)
+
+
+def make_manual(model: str, pct_off: float, now: float, mode: str = "countdown",
+                minutes: float = 15.0, until: Optional[float] = None) -> ManualRecord:
+    """按用户选的有效期造一条手动价记录（唯一实现，控制台与 CLI 共用）。"""
+    mode = str(mode or "countdown").strip().lower()
+    if mode not in MANUAL_MODES:
+        mode = "countdown"
+    until_ts = 0.0
+    if mode == "countdown":
+        until_ts = float(now) + max(0.0, float(minutes)) * 60.0
+    elif mode == "until":
+        until_ts = float(until or 0.0)
+    return ManualRecord(model=model, pct_off=float(pct_off), since=float(now),
+                        until=until_ts, mode=mode)
 
 
 @dataclass(frozen=True)
@@ -394,14 +426,6 @@ class Store:
         n = len(raw)
         raw.clear()
         return n
-
-    # -- AI 决策的目标折扣（大模型给的建议，形状由 ai.py 解释）----------------
-    def ai_panel(self) -> dict:
-        panel = self.state.get(AI_STATE_KEY)
-        return dict(panel) if isinstance(panel, dict) else {}
-
-    def put_ai_panel(self, panel: dict) -> None:
-        self.state[AI_STATE_KEY] = dict(panel or {})
 
     # -- 自我学习（每个价位的实测成交，见 learning.py）-----------------------
     def learning(self) -> dict:

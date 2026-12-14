@@ -20,7 +20,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { fmtPct, fmtPrice, priceOf, timeAgo } from "@/lib/utils"
-import type { Row } from "@/types"
+import type { ManualValidity, Row } from "@/types"
 
 interface Props {
   row: Row | null
@@ -35,7 +35,7 @@ interface Props {
   globalMax?: number
   globalMin?: number
   onClose: () => void
-  onSubmit: (pctOff: number, force: boolean) => Promise<void>
+  onSubmit: (pctOff: number, validity: ManualValidity) => Promise<void>
   /** 保存这个模型的折扣范围（最低 ~ 最高） */
   onSaveRange: (model: string, low: number, high: number) => Promise<void>
   /** 清掉这个模型单独设的范围，回落到默认 */
@@ -47,7 +47,14 @@ export function RangeDialog(props: Props) {
     grid = { min: 50, max: 99.9, tick: 0.1 } } = props
   // 每次打开（App 用 key 换行）都从当前价重新开始 —— 不需要 effect 同步
   const [pct, setPct] = useState(() => row?.targetPctOff ?? row?.myPctOff ?? Math.min(grid.max, 90))
-  const [force, setForce] = useState(false)
+  // 手动价的有效期（手动 > 范围 > 策略：手动价按这里自己结束）
+  const [mode, setMode] = useState<ManualValidity["mode"]>("countdown")
+  const [minutes, setMinutes] = useState("15")
+  const [untilLocal, setUntilLocal] = useState(() => {
+    const d = new Date(Date.now() + 60 * 60 * 1000)
+    const pad = (n: number) => String(n).padStart(2, "0")
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+  })
   // 范围以**这一行**实际生效的两个数为准（和决策台、引擎同一份数据）
   const rangeLow = row?.minPctOff ?? minPctOff ?? globalMin ?? grid.min
   const rangeHigh = row?.maxPctOff ?? maxPctOff ?? globalMax ?? grid.max
@@ -70,10 +77,20 @@ export function RangeDialog(props: Props) {
   const badHigh = !Number.isFinite(Number(hi)) || Number(hi) < grid.min - 1e-9 || Number(hi) > grid.max + 1e-9
   const staleData = row.dataAt !== null && row.dataAt !== undefined && openedAt - row.dataAt > 90
 
+  const untilTs = untilLocal ? Math.floor(new Date(untilLocal).getTime() / 1000) : 0
+  const badMinutes = mode === "countdown" && !(Number(minutes) > 0)
+  const badUntil = mode === "until" && !(untilTs > Math.floor(Date.now() / 1000))
   const submit = async () => {
+    if (badMinutes || badUntil) return
+    const validity: ManualValidity =
+      mode === "permanent"
+        ? { mode }
+        : mode === "until"
+          ? { mode, until: untilTs }
+          : { mode, minutes: Number(minutes) }
     setBusy(true)
     try {
-      await props.onSubmit(Number(pct.toFixed(1)), force)
+      await props.onSubmit(Number(pct.toFixed(1)), validity)
     } finally {
       setBusy(false)
     }
@@ -152,15 +169,71 @@ export function RangeDialog(props: Props) {
           )}
 
           {(hardStop || overGrid || underLimit) && (
-            <label className="mt-1 flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground">
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              手动价优先级最高：范围只会约束「策略」算出来的价，不会拦住你亲手按的价。
+            </p>
+          )}
+        </div>
+
+        {/* 手动价的有效期：倒计时 / 到点 / 永久 */}
+        <div className="rounded-sm border border-border p-3">
+          <div className="text-[11px]">
+            有效期
+            <span className="ml-1 text-muted-foreground">
+              手动价到期前覆盖一切（含折扣范围）；永久只能点「解锁」结束
+            </span>
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            {(
+              [
+                ["countdown", "倒计时"],
+                ["until", "到某个时间"],
+                ["permanent", "永久"],
+              ] as const
+            ).map(([key, label]) => (
+              <label
+                key={key}
+                className="flex cursor-pointer items-center gap-1 text-[11px] text-muted-foreground"
+              >
+                <input
+                  type="radio"
+                  name="manual-validity"
+                  className="h-3 w-3 accent-[hsl(var(--primary))]"
+                  checked={mode === key}
+                  onChange={() => setMode(key)}
+                />
+                {label}
+              </label>
+            ))}
+          </div>
+          {mode === "countdown" && (
+            <div className="mt-2 flex items-center gap-1.5 text-[11px]">
               <input
-                type="checkbox"
-                className="h-3 w-3 accent-[hsl(var(--destructive))]"
-                checked={force}
-                onChange={(e) => setForce(e.target.checked)}
+                type="number"
+                min={1}
+                step={1}
+                value={minutes}
+                onChange={(e) => setMinutes(e.target.value)}
+                className="num h-7 w-20 rounded-sm border border-input bg-background px-1.5 text-right text-[12px] focus-visible:border-primary"
+                aria-label="倒计时分钟数"
+                aria-invalid={badMinutes}
               />
-              我确认要越过护栏，强制下发
-            </label>
+              <span className="text-muted-foreground">分钟</span>
+              {badMinutes && <span className="text-warning">必须大于 0</span>}
+            </div>
+          )}
+          {mode === "until" && (
+            <div className="mt-2 flex items-center gap-1.5 text-[11px]">
+              <input
+                type="datetime-local"
+                value={untilLocal}
+                onChange={(e) => setUntilLocal(e.target.value)}
+                className="num h-7 rounded-sm border border-input bg-background px-1.5 text-[12px] focus-visible:border-primary"
+                aria-label="有效期到什么时候"
+                aria-invalid={badUntil}
+              />
+              {badUntil && <span className="text-warning">必须晚于现在</span>}
+            </div>
           )}
         </div>
 
@@ -258,7 +331,12 @@ export function RangeDialog(props: Props) {
           <Button variant="ghost" size="sm" onClick={props.onClose} disabled={busy}>
             取消
           </Button>
-          <Button size="sm" onClick={() => void submit()} disabled={busy || overGrid} className="min-w-24">
+          <Button
+            size="sm"
+            onClick={() => void submit()}
+            disabled={busy || overGrid || badMinutes || badUntil}
+            className="min-w-24"
+          >
             {dryRun ? "演练（不下发）" : "确认下发"}
           </Button>
         </DialogFooter>

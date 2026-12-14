@@ -23,23 +23,30 @@ class TestSpecs(unittest.TestCase):
                      "skip_when_no_capacity"}
         self.assertFalse(forbidden & set(BY_KEY), forbidden & set(BY_KEY))
 
-    def test_strategy_is_a_core_knob(self):
-        """「卖法（档位）」是核心参数：它决定挂价落在哪一格，必须给用户能选。"""
+    def test_strategy_combo_is_a_core_knob(self):
+        """策略组合（目标 × 策略 × 幅度）是核心参数：它决定挂价落在哪一格。"""
         from inferhub_pricer.params import BY_KEY
-        spec = BY_KEY["strategy"]
-        self.assertEqual(spec.group, "core")
-        self.assertEqual([k for k, _ in spec.options],
-                         ["shy", "steady", "fast", "push", "clear"])
-        self.assertEqual(spec.default, "steady")
+        self.assertEqual(BY_KEY["strategy_target"].group, "core")
+        self.assertEqual([k for k, _ in BY_KEY["strategy_target"].options],
+                         ["high", "ref", "low"])
+        self.assertEqual([k for k, _ in BY_KEY["strategy_action"].options],
+                         ["raise", "match", "cut"])
+        self.assertEqual([k for k, _ in BY_KEY["strategy_unit"].options],
+                         ["pct", "tier"])
+        self.assertEqual(BY_KEY["strategy_target"].default, "ref")
+        self.assertEqual(BY_KEY["strategy_action"].default, "match")
+        self.assertEqual(BY_KEY["strategy_unit"].default, "pct")
 
     def test_core_is_small(self):
-        """核心参数只该跟"钱"有关：演练/自动跑/卖法/折扣范围（两端）/底价/砸价线/AI 决策 = 10 个，不许再加。"""
+        """核心参数只该跟"钱"有关：演练/自动跑/策略组合/底价/砸价线，不许再加。"""
         self.assertLessEqual(len(CORE_KEYS), 10)
-        for key in ("dry_run", "auto_run", "strategy", "max_pct_off", "min_pct_off",
-                    "min_price_pct_of_official",
-                    "suspicious_price_pct_of_official",
-                    "ai_enabled", "ai_prompt"):
+        for key in ("dry_run", "auto_run", "strategy_target", "strategy_action",
+                    "strategy_unit", "min_price_pct_of_official",
+                    "suspicious_price_pct_of_official"):
             self.assertIn(key, CORE_KEYS)
+        # AI 已经整层移除
+        self.assertNotIn("ai_enabled", BY_KEY)
+        self.assertNotIn("ai_prompt", BY_KEY)
 
     def test_total_count_stays_small(self):
         self.assertLessEqual(len(SPECS), 32)
@@ -177,7 +184,11 @@ class TestSchema(unittest.TestCase):
         self.assertNotIn("max_pct_off", keys)
         self.assertNotIn("min_pct_off", keys)
         self.assertNotIn("model_max_pct_off", keys)
-        self.assertIn("strategy", keys)
+        self.assertIn("strategy_target", keys)
+        self.assertIn("strategy_action", keys)
+        self.assertIn("strategy_unit", keys)
+        self.assertIn("proxy_url", keys)
+        self.assertNotIn("ai_enabled", keys)
         self.assertIn("api_key", keys)
         self.assertNotIn("log_file", keys)          # 只读项不给前端
         self.assertEqual([g["id"] for g in s["groups"]], ["core", "advanced"])
