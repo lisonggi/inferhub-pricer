@@ -620,8 +620,8 @@ https://ihub.iioooo.cn     ← 公网，HTTP Basic Auth
 
 | 东西 | 位置 |
 |---|---|
-| 编排 | `/opt/inferhub-pricer/docker-compose.yml`（`restart: unless-stopped`、`network_mode: host`、卷 `./data:/data`） |
-| 部署脚本 | `/opt/inferhub-pricer/_deploy.sh` |
+| 编排 | **线上实际跑的那套在 `/root/mig/stack/docker-compose.yml`**（project `prod`，service `inferhub-pricer`）；`/opt/inferhub-pricer/docker-compose.yml` 只用于 `build`。`_deploy.sh` 会读容器标签自动找对项目再 `up -d`（别再直接在 /opt 里 `up`：container_name 冲突会失败且被 `| tail` 吞掉） |
+| 部署脚本 | `/opt/inferhub-pricer/_deploy.sh`（部署前会 `cp -a data` 到 `data.bak.<时间戳>`） |
 | 部署用 Dockerfile | `/opt/inferhub-pricer/Dockerfile.deploy`（**不在仓库里**，见 §10.5） |
 | 配置 / 状态 / 日志 | `/opt/inferhub-pricer/data/` → 容器内 `/data/`（`config.json` / `state.json` / `pricing.log.jsonl`） |
 | 数据备份 | `/opt/inferhub-pricer/data.bak.<时间戳>`（每次部署自动一份，**已经有 40+ 份，定期清最老的**） |

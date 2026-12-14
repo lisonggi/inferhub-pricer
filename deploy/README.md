@@ -7,7 +7,7 @@
 |---|---|---|
 | `Dockerfile.deploy` | `/opt/inferhub-pricer/Dockerfile.deploy` | `docker compose build` 用的 Dockerfile（前端在镜像里 build） |
 | `_deploy.sh` | `/opt/inferhub-pricer/_deploy.sh` | 发版脚本：备份 data → tag prev → **清旧源码** → 解包 → build → up -d → 自检（tar 不删旧文件，残留的 .tsx 会被 tsc 编译）|
-| `docker-compose.yml` | `/opt/inferhub-pricer/docker-compose.yml` | 编排：host 网络、`./data:/data`、`restart: unless-stopped`、健康检查 |
+| `docker-compose.yml` | `/opt/inferhub-pricer/docker-compose.yml` | 只用于 `build`（host 网络、`./data:/data`、健康检查）。**线上运行由 `/root/mig/stack` 的 project `prod` 管理**（service `inferhub-pricer`）；`_deploy.sh` 会按容器标签自动找对项目再 `up -d` |
 | `gateway-30-ihub.conf` | `gateway-nginx` 容器内 `/etc/nginx/conf.d/30-ihub.conf` | 公网入口：443 + Basic Auth + SSE 不缓冲 |
 
 **权威永远是线上那份。** 这里只是快照：

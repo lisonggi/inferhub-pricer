@@ -25,8 +25,22 @@ tar -xzf /tmp/pricer.tgz -C /opt/inferhub-pricer --strip-components=1 \
 grep -n '__version__' /opt/inferhub-pricer/inferhub_pricer/__about__.py
 
 cd /opt/inferhub-pricer
-docker compose build 2>&1 | tail -3
-docker compose up -d 2>&1 | tail -3
+build_log=$(docker compose build 2>&1)
+printf '%s\n' "$build_log" | tail -3
+
+# 重建容器：这个容器**可能由另一套 compose 项目管**（线上实为 /root/mig/stack，
+# project=prod，service=inferhub-pricer）。直接在 /opt 里 `up -d` 会因为
+# container_name 冲突而失败，而且失败曾被 `| tail` 吞掉 -> 脚本"成功"但跑的还是旧镜像。
+# 所以：看清容器归哪个 compose 项目，就在那个项目里重建；找不到才退回 /opt。
+WD=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' inferhub-pricer 2>/dev/null || true)
+SVC=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' inferhub-pricer 2>/dev/null || true)
+if [ -n "$WD" ] && [ -d "$WD" ] && [ -n "$SVC" ]; then
+    echo "compose project: $WD (service=$SVC)"
+    ( cd "$WD" && docker compose up -d "$SVC" )
+else
+    docker compose up -d
+fi
+
 sleep 10
 docker ps --filter name=inferhub-pricer --format '{{.Names}} {{.Status}}'
 curl -s --max-time 20 http://127.0.0.1:8787/api/status | head -c 200

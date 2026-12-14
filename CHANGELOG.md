@@ -2,6 +2,31 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [7.0.1] - 2026-12-14
+
+### 修部署脚本：`up -d` 在错误 compose 项目里跑，失败还会被 `| tail` 吞掉
+
+现象：v7.0.0 上线时 `/opt/inferhub-pricer/_deploy.sh` 重建镜像成功，但 `docker compose up -d`
+报 `Conflict. The container name "/inferhub-pricer" is already in use`，而脚本继续输出"成功"，
+线上仍是旧版本（6.7.46）。
+
+原因：线上容器实际由 `/root/mig/stack/docker-compose.yml`（project `prod`，
+service `inferhub-pricer`）管理；`/opt/inferhub-pricer/docker-compose.yml`（project
+`inferhub-pricer`）只用来 `build`。在 `/opt` 里 `up -d` 会因为 container_name 冲突失败，
+而且 `2>&1 | tail -3` 把退出码变成 tail 的（0），`set -e` 拦不住。
+
+改法：
+- `_deploy.sh` 先 `docker inspect` 读容器上的 `com.docker.compose.project.working_dir` /
+  `com.docker.compose.service`，在**真正管理它的那个 compose 项目**里 `up -d <service>`；
+  读不到才退回 /opt。
+- build / up 的输出先存变量再 `tail`，让 `set -e` 能看到真实退出码。
+- `deploy/README.md`、`AGENTS.md §10` 记下线上真正的编排位置。
+
+判据：线上 `curl /api/status` 返回 `version=7.0.1`；`_deploy.sh` 输出了
+`compose project: /root/mig/stack (service=inferhub-pricer)`。
+
+---
+
 ## [7.0.0] - 2026-12-14
 
 ### 定价重写：手动 > 范围 > 策略；策略改为「目标 × 策略 × 幅度」；整层移除 AI
