@@ -47,9 +47,9 @@ POOL_FRESH_SECONDS = 180.0
 # 实时模式的策略：写去重（目标与上次写成功的价相同就不发）、统计量只在新成交时更新、
 # 日志只记变化、同类告警 10 分钟一条。
 #
-# **这里没有"写后等 N 秒"的窗口**：两次改价的间隔只听 `cooldown_seconds_per_model`
-# （0 = 不冷却）。以前这里写死过 30 秒，用户把冷却设成 0 仍然看到「冷却」—— 同一个
-# 规则有两个真源，界面上的设置等于骗人。现在只有 `ctx.cooldown` 一处。
+# **这里没有"写后等 N 秒"的窗口**，也没有每模型冷却：两次改价的间隔只由"要不要改"
+# 和平台限速决定（目标与上次写成功的价相同就不发，跟时间无关）。平台本身没有每模型
+# 改价冷却 —— PUT 只校验 0.1 步进和 50~99.9 区间。
 REALTIME = Policy(dedupe_writes=True, estimate_always=False,
                   log_unchanged=False, notify_dedupe_seconds=600.0)
 
@@ -173,7 +173,6 @@ class PricingSession:
         by_uuid, by_upid = card_index(self._cards)
         tick = Tick(seen=self._tick.seen, changed_at=self._tick.changed_at,
                     notified=self._tick.notified, seq=self._tick.seq)
-        cooldown = float(self.cfg.get("cooldown_seconds_per_model") or 0)
 
         rows: List[dict] = []
         for slug in sorted(ups):
@@ -192,7 +191,7 @@ class PricingSession:
             ctx = Context(slug=slug, prefix=meta["prefix"], by_uuid=by_uuid,
                           by_upid=by_upid, market=self._market, my_live=meta.get("my_live"),
                           my_total=meta.get("my_total"), store=store, sales=self._sales,
-                          cooldown=cooldown, live=self._live(), now=now,
+                          live=self._live(), now=now,
                           tick=tick, policy=self.policy)
             for row in (tab.get("asks") or []):
                 result = self.pricing.evaluate(row, ctx)

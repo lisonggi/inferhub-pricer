@@ -45,7 +45,7 @@ def screen(decision, state: dict, now: Optional[float] = None):
     这条闸原来的意思是"怕机器人跟对手拼价拼到亏损"，但它实际干的事是：用户把 23 个
     模型的范围设成 90~95，一步就让掉 198 格，之后一整天所有模型都被挡在
     "今天的让价额度用完了"上，设置根本执行不下去。亏损这件事真正的护栏是：
-    折扣区间（`min/max_pct_off` + 绝对底价）、不领跌、连续同向熔断。
+    折扣区间（`min/max_pct_off` + 绝对底价）、连续同向熔断。
     现在这里只**统计**今天让了多少格（给面板/日志看），从不拦。
     """
     now = now if now is not None else time.time()

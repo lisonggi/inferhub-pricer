@@ -46,13 +46,14 @@
 - 我的价**永远不会**因为"我自己这一档家数多"而变成市场主力价 —— 这是整个策略的地基。
 - 如果扣完之后市场主力价**仍然**等于我的价，那说明**别人也在我这个价上**（不是我自己），
   "市场主力价就在我这里"是事实而不是自指。这时：主力·同价 = 已对齐；压价
-  想再往下让会被「不领跌」挡下；让价可以往上抬一格。
+  按设置便宜一格（用户明确选了压价）；让价可以往上抬一格。
 
-## 不领跌
+## 不领跌（已移除，不再拦压价）
 
-如果对手簿的最低价**就在我这个价上**，说明我已经是最低价档 —— 再往下让
-就是领着整市场往下滑。边际成本≈0，体量不对称（大体量卖家每让 0.1pp 亏得比对手多），
-跟着小体量对手降价是把利润白送。所以：**只跟跌，不领跌**。
+以前：对手簿最低价就在我这个价上时，压价会被`hold_leading`挡下。
+用户 2026-12-14 拍板：**设置了「压价」就要真的压**，不再用"不领跌"拦着。
+"别拿自己当参照"仍然由 `market.minus_me`（扣掉我在簿里的那一块）保证；
+恶意砸价由 `market.legit` 负责。也就是说：策略说什么就执行什么。
 
 ## 成熟方法出处
 
@@ -77,7 +78,7 @@ from .bounds import Bounds
 from .price import finalize_pct, fmt, pct_of, price_of
 
 TICK = 0.1                       # 平台价格网格（百分点）
-LEAD_TOLERANCE = 0.05            # 半格：市场最低价落在这个范围里就算"就在我这个价上"
+# 「动作」列短词 / 状态词见下（SHORT_LABEL / STATE_LABEL）。
 
 
 class Reason(str, Enum):
@@ -96,7 +97,6 @@ class Reason(str, Enum):
     HOLD_PAUSED = "hold_paused"        # 用户手动停售了这个模型
     # 保护
     HOLD_SUSPICIOUS_FLOOR = "hold_suspicious_floor"
-    HOLD_LEADING = "hold_leading"      # 市场就在我这个价上：再让就是领跌
     # 主动动作
     RAISE_MARKET = "raise_market"                     # 比档位锚点便宜 -> 抬上去
     UNDERCUT = "undercut"
@@ -106,7 +106,6 @@ class Reason(str, Enum):
     HOLD_MANUAL = "hold_manual"             # 这个价是用户手动定的，锁定期内不覆盖
     HOLD_NO_CHANGE = "hold_no_change"       # 兜底：不需要动（不再用于"已对齐"）
     HOLD_AT_THRESHOLD = "hold_at_threshold"
-    HOLD_COOLDOWN = "hold_cooldown"
     # 安全层熔断：三种情况分开，用户一看就懂
     HOLD_HALTED = "hold_halted"        # 连续同方向改价太多次 -> 熔断休息
     HOLD_BUDGET = "hold_budget"        # 今天的让价额度用完了
@@ -130,7 +129,6 @@ REASON_TEXT = {
     Reason.HOLD_PAUSED: "你手动停售了这个模型：不参与比价，点「恢复」才重新开卖",
     # 保护
     Reason.HOLD_SUSPICIOUS_FLOOR: "有人挂出离谱低价，判断是砸价，不跟",
-    Reason.HOLD_LEADING: "市场最低价就在我这个价上：再往下让就是领跌，先不动",
     # 主动动作
     Reason.RAISE_MARKET: "按策略抬价，对齐到锚点",
     Reason.UNDERCUT: "按策略压价，对齐到锚点",
@@ -140,7 +138,6 @@ REASON_TEXT = {
     Reason.HOLD_MANUAL: "这个价是你手动定的：锁定期内引擎不覆盖",
     Reason.HOLD_NO_CHANGE: "不需要动",
     Reason.HOLD_AT_THRESHOLD: "已经到最高折扣，不能再让",
-    Reason.HOLD_COOLDOWN: "刚改过价，冷却完再下发",
     Reason.HOLD_WRITE_REJECTED: "平台没接受上一次的价（回读对不上）：先停一会儿不重复下发",
     # 安全层熔断
     Reason.HOLD_HALTED: "系统自己熔断了：连续多轮往同一个方向改价，休息一下",
@@ -172,11 +169,9 @@ REASON_KIND = {
     Reason.SKIP_NOT_LISTED: "info",
     Reason.SKIP_NO_OFFICIAL_PRICE: "info",
     Reason.HOLD_NO_COMPETITION: "info",
-    Reason.HOLD_LEADING: "info",
     Reason.HOLD_AT_TARGET: "info",
     Reason.HOLD_MANUAL: "info",
     Reason.HOLD_NO_CHANGE: "info",
-    Reason.HOLD_COOLDOWN: "info",
     Reason.HOLD_STALE_DATA: "info",
     Reason.HOLD_WRITE_REJECTED: "info",
 }
@@ -194,8 +189,6 @@ SHORT_LABEL = {
     Reason.HOLD_AT_THRESHOLD: "封顶",
     Reason.HOLD_AT_TARGET: "已对齐",          # 这就是你要的卖法，不动
     Reason.HOLD_MANUAL: "手动锁",             # 你定的价，锁定期内不覆盖
-    Reason.HOLD_LEADING: "不领跌",            # 市场就在我这个价上，再让就是领跌
-    Reason.HOLD_COOLDOWN: "冷却",
     Reason.HOLD_WRITE_REJECTED: "没生效",
 }
 
@@ -209,10 +202,8 @@ STATE_LABEL = {
     Reason.HOLD_PAUSED: "停售",
     Reason.HOLD_SUSPICIOUS_FLOOR: "防砸价",
     Reason.HOLD_MANUAL: "手动锁",
-    Reason.HOLD_LEADING: "不领跌",
     Reason.HOLD_AT_TARGET: "已对齐",
     Reason.HOLD_AT_THRESHOLD: "封顶",
-    Reason.HOLD_COOLDOWN: "冷却",
     Reason.HOLD_HALTED: "熔断",
     Reason.HOLD_BUDGET: "今日不再让",
     Reason.HOLD_ABSURD: "价格异常",
@@ -546,17 +537,6 @@ def decide(facts, est, p: dict) -> Decision:
     # **方向按落点判，不按锚点判** —— 夹回来之后实际是在抬价，就不能还说自己在让价。
     want = finalize_pct(anchor, bounds.lo, bounds.hi, up=cut)
     actual_cut = want > float(my_pct) + 1e-9
-
-    # 不领跌：对手簿的最低价就在我现在的价上 —— 再往下让就是领着全市场往便宜里滑。
-    # 让价只在"市场已经比我先动了"时跟。
-    if actual_cut:
-        rival_floor = facts.rival_floor_pct
-        if rival_floor is None or float(rival_floor) <= my_pct + LEAD_TOLERANCE:
-            head = f"{who} 的锚点是 {fmt(anchor, 1)}%"
-            tail = (f"但市场最低价 {fmt(rival_floor, 1)}% 就在我这个价上"
-                    if rival_floor is not None else "但簿里没有比我更便宜的对手")
-            return _hold(base, Reason.HOLD_LEADING, _join(note_head, f"{head}，{tail}"),
-                         text=f"{head}：不领跌，先不动")
 
     if actual_cut:
         # 「同价」落到更便宜的位置（比如目标=最低价）也只是一次对齐，不算发起价格战

@@ -168,7 +168,6 @@ class Engine:
         report = CycleReport(dry_run=not live, upstreams=sorted(ups),
                              sales_window=int(snap.sales.get("window_sales") or 0))
         self._income_delta(store, pool, snap.sales, live, report)
-        cooldown = float(self.cfg.get("cooldown_seconds_per_model") or 0)
         tick = Tick()
         policy = Policy()
 
@@ -191,7 +190,7 @@ class Engine:
             ctx = Context(slug=slug, prefix=prefix, by_uuid=by_uuid, by_upid=by_upid,
                           market=market, my_live=meta.get("my_live"),
                           my_total=meta.get("my_total"), store=store, sales=snap.sales,
-                          cooldown=cooldown, live=live, now=time.time(),
+                          live=live, now=time.time(),
                           tick=tick, policy=policy)
             for row in rows:
                 result = self.pricing.evaluate(row, ctx)

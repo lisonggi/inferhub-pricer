@@ -219,7 +219,6 @@ class Context:
     my_total: Optional[int]
     store: Store
     sales: dict
-    cooldown: float
     live: bool
     now: float
     tick: Tick
@@ -453,12 +452,12 @@ class Pricing:
             tier=market_mod.count_at(facts.book_raw, d.target_price)))
         return result
 
-    # -- 门槛：冷却 / in-flight / 数据新鲜度 / 屏蔽器 ------------------------
+    # -- 门槛：in-flight / 数据新鲜度 / 屏蔽器 ------------------------------
     def _gate(self, d: Decision, ctx: Context, model_key: str, prev, now: float):
         """要写之前的所有门槛，按代价从低到高排。
 
-        `safety.screen()` 放在**最后**：它会扣让价额度、涨同向连击。以前它在冷却判断
-        之前被调用，于是"因为冷却被挡下"的那次决策也记了一笔账 —— 60 秒节奏下是瑕疵，
+        `safety.screen()` 放在**最后**：它会扣压价额度、涨同向连击。以前它在门槛判断
+        之前被调用，于是"被门槛挡下"的那次决策也记了一笔账 —— 60 秒节奏下是瑕疵，
         3 秒节奏下会在 40 秒内把模型熔断、把日额度烧光。
         """
         if d.action != SET or d.target_pct_off is None:
@@ -500,16 +499,6 @@ class Pricing:
             self.log.warn(f"  {model_key}: 平台上的价是 {fmt(d.my_pct_off, 1)}%，"
                           f"不是我们上次写的 {fmt(target, 1)}%（被改回去了）：重新下发")
 
-        left = prev.cooldown_left(now, ctx.cooldown) if prev is not None else 0
-        if left:
-            self.log.info(f"  {model_key}: 冷却中（还有 {left}s / 你设的 {ctx.cooldown:.0f}s），"
-                          f"目标 pctOff {fmt(target, 1)} 顺延")
-            return self._hold(d, Reason.HOLD_COOLDOWN,
-                              control.text_for(Reason.HOLD_COOLDOWN),
-                              f"冷却中（还有 {left}s）：你设的每模型冷却 {ctx.cooldown:.0f} 秒，"
-                              f"到点再下发（目标 {fmt(target, 1)}%）",
-                              keep_target=True), ""
-
         age = time.time() - now
         if age > DECISION_FRESH_SECONDS:
             self.log.warn(f"  {model_key}: 这一行的数据已经 {age:.0f}s 旧了，这一拍不改")
@@ -521,7 +510,7 @@ class Pricing:
 
     def _hold(self, d: Decision, reason: Reason, text: str, note: str = "",
               keep_target: bool = False) -> Decision:
-        """把决定改写成"不动"。`keep_target` = 目标还留着、只是这一拍不下发（冷却）。"""
+        """把决定改写成"不动"。`keep_target` = 目标还留着、只是这一拍不下发（去重）。"""
         return replace(d, action=HOLD, reason=reason, reason_text=text,
                        target_pct_off=(d.target_pct_off if keep_target else None),
                        target_price=(d.target_price if keep_target else None),

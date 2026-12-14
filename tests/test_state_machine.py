@@ -145,15 +145,15 @@ class TestManualLock(unittest.TestCase):
 class TestRowSaysTheTruth(unittest.TestCase):
     """行上的"原因码 / 文案 / 短词 / 状态词"必须互相对得上。"""
 
-    def test_cooldown_rewrites_the_row_text(self):
+    def test_no_cooldown_ever_blocks_a_second_write(self):
+        """没有每模型冷却：上一轮刚写完，下一轮该改就改。"""
         hub = hub_for(rows=[row(pct=60.0)], points=((1.5, 50),))
-        c = cfg(cooldown_seconds_per_model=300, verify_writes=False)
+        c = cfg(verify_writes=False)
         state: dict = {}
         ih.Engine(hub, c, state, LOG).run(live=True)
         r = ih.Engine(hub, c, state, LOG).run(live=True).rows[0]
-        self.assertEqual(r.reason, "hold_cooldown")
-        self.assertIn("冷却", r.reason_text)
-        self.assertEqual(r.action_label, "冷却")
+        self.assertEqual(len(hub.writes), 2)
+        self.assertNotEqual(r.reason, "hold_cooldown")
 
     def test_labels_and_state_come_from_the_same_reason(self):
         hub = hub_for(rows=[row(pct=80.0)])
@@ -164,17 +164,18 @@ class TestRowSaysTheTruth(unittest.TestCase):
         self.assertEqual(projected["stateLabel"], "已对齐")
         self.assertIn("主力价", projected["reasonText"])
 
-    def test_dont_lead_is_a_first_class_state(self):
+    def test_cut_moves_even_when_tied_with_the_cheapest(self):
+        """用户选了压价：即使市场就在我的价上，也要按策略便宜一格。"""
         hub = hub_for(rows=[row(pct=80.0)], points=((2.0, 50),))
         r = ih.Engine(hub, cfg(strategy_action="cut"), {}, LOG).run(live=False).rows[0]
-        self.assertEqual(r.reason, "hold_leading")
-        self.assertEqual(r.action_label, "不领跌")
-        self.assertEqual(r.row()["stateLabel"], "不领跌")
+        self.assertEqual(r.reason, "undercut")
+        self.assertEqual(r.action_label, "改价")
+        self.assertEqual(r.row()["stateLabel"], "改价")
 
     def test_verify_mismatch_retries_immediately(self):
-        """平台没收下改价 -> 清冷却，下一轮立刻重试。"""
+        """平台没收下改价 -> 清掉"刚写过"的标记，下一轮立刻重试。"""
         hub = hub_for(rows=[row(pct=60.0)], points=((1.5, 50),))
-        c = cfg(cooldown_seconds_per_model=300)
+        c = cfg()
         state: dict = {}
         r1 = ih.Engine(hub, c, state, LOG).run(live=True)
         self.assertTrue(r1.rows[0].written)

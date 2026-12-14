@@ -474,7 +474,7 @@ class TestEvaluateIsShared(unittest.TestCase):
         return Context(slug="cc", prefix="cc", by_uuid={"cc-m1": model},
                        by_upid={"m1": model},
                        market={}, my_live=my_live, my_total=my_live, store=Store(state),
-                       sales={}, cooldown=0.0, live=live,
+                       sales={}, live=live,
                        now=now if now is not None else time.time(),
                        tick=tick, policy=policy)
 
@@ -503,12 +503,8 @@ class TestEvaluateIsShared(unittest.TestCase):
             pricing.evaluate(row(), ctx)
         self.assertEqual(len(calls), 2)
 
-    def test_no_hidden_settle_window_when_cooldown_is_zero(self):
-        """冷却只由 cooldown_seconds_per_model 决定：0 = 立刻可以改。
-
-        这里钉的是一次线上事故：实时模式里曾经写死过一个 30 秒的"写后窗口"，
-        用户把冷却设成 0 之后界面上仍然出现「冷却」—— 同一规则两个真源。
-        """
+    def test_no_hidden_settle_window(self):
+        """没有"写后等 N 秒"：平台收下 80、市场紧接着挪一格，就该立刻跟。"""
         state: dict = {}
         hub = FakeHub()
         pricing = Pricing(hub, cfg(), state, LOG)
@@ -518,14 +514,14 @@ class TestEvaluateIsShared(unittest.TestCase):
         pricing.evaluate(row(), ctx)
         self.assertEqual(len(tick.pending), 1)
         self.assertEqual(tick.pending[0].target, 80.0)
-        # 平台已经收下 80，紧接着市场又往下挪了一格：间隔 5 秒，冷却 0 -> 该改就改
+        # 平台已经收下 80，紧接着市场又往下挪了一格：间隔 5 秒 -> 该改就改
         Store(state).put_model(ModelRecord("cc/m1", pct_off=80.0, price=2.0,
                                            since=now, reason="match",
                                            slug="cc", uuid="cc-m1"))
         tick2 = Tick()
         ctx2 = self._ctx(state, tick2, Policy(), now=now + 5, points=[[1.8, 1]])
         result = pricing.evaluate(row(pct=80.0), ctx2)
-        self.assertNotEqual(result.reason, "hold_cooldown", "冷却 0 就不该出现冷却")
+        self.assertNotEqual(result.reason, "hold_cooldown")
         self.assertEqual(len(tick2.pending), 1, "市场挪了一格就该跟")
 
     def test_same_target_as_last_write_is_not_sent_again(self):

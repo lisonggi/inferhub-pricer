@@ -78,7 +78,7 @@ function StateBadge({ r }: { r: Row }) {
   const now = useNow()
   const label = r.stateLabel || ""
   if (!label || label === "改价" || label === "不动") return null
-  // 只有"手动锁"有到点时间，其余是持续状态（停售 / 熔断 / 不领跌 …）
+  // 只有"手动锁"有到点时间，其余是持续状态（停售 / 熔断 …）
   const until = label === "手动锁" ? r.manualUntil : null
   let left = ""
   if (label === "手动锁" && r.manualPermanent) {
@@ -90,7 +90,7 @@ function StateBadge({ r }: { r: Row }) {
   const cls =
     r.reasonKind === "safety" || r.reasonKind === "paused"
       ? "border-destructive/50 bg-destructive/[0.12] text-destructive"
-      : r.reasonKind === "capped" || label === "手动锁" || label === "冷却"
+      : r.reasonKind === "capped" || label === "手动锁"
         ? "border-warning/50 bg-warning/[0.12] text-warning"
         : "border-border bg-muted text-muted-foreground"
   return (
@@ -518,7 +518,7 @@ export function DeskTable(props: Props) {
                       >
                         {r.model}
                       </button>
-                      {/* 停售 / 已对齐 / 不领跌 / 手动锁 … 都由 StateBadge 显示（字是后端给的） */}
+                      {/* 停售 / 已对齐 / 手动锁 … 都由 StateBadge 显示（字是后端给的） */}
                       {upper !== undefined && (
                         <span className="num text-[9px] text-muted-foreground" title="这个模型单独设了最高折扣">
                           ≤{upper}%

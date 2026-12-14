@@ -73,7 +73,7 @@ class TestPerPlatformStrategy(unittest.TestCase):
                       by_upid={uuid.split("-")[-1]: card(slug, prefix, uuid=uuid,
                                                          points=book)["models"][0]},
                       market={}, my_live=1, my_total=1, store=Store(state),
-                      sales={}, cooldown=0.0, live=False, now=time.time(),
+                      sales={}, live=False, now=time.time(),
                       tick=Tick(), policy=Policy())
         return pricing.evaluate(row(uuid=uuid, pct=60.0), ctx)
 

@@ -93,7 +93,7 @@ class TestVocabulary(unittest.TestCase):
         """正词也得真的在（别为了清净把功能词一起删了）。"""
         text = "\n".join(p.read_text(encoding="utf-8") for p in web_files())
         for word in ("刷新", "跑一轮", "自动跑", "熔断", "最高折扣", "封顶",
-                     "停售", "手动改价", "回读", "锚点", "不领跌"):
+                     "停售", "手动改价", "回读", "锚点"):
             self.assertIn(word, text, f"界面里找不到「{word}」——功能被删了？")
 
     def test_glossary_is_the_single_source_of_truth(self):

@@ -6,7 +6,7 @@
 
 现在每条记录自己知道三件事：怎么序列化、什么时候过期、怎么读：
 
-    ModelRecord     我最后一次下发的价格（冷却、回读校验用）
+    ModelRecord     我最后一次下发的价格（回读校验、去重用）
     ManualRecord    用户亲手定的价（锁定期内引擎不覆盖）
     RecheckRecord   让平台重新探测账号的节奏（退避）
 
@@ -63,7 +63,7 @@ def _dict(rec) -> dict:
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True)
 class ModelRecord:
-    """我上次给这个模型定的价（冷却 + 回读校验用）。"""
+    """我上次给这个模型定的价（回读校验 + 去重用）。"""
 
     model: str
     pct_off: Optional[float] = None
@@ -77,7 +77,7 @@ class ModelRecord:
     # （2026-12-01：平台整批把价重置回 50%，要马上改回来）；连续两次都对不上，
     # 说明平台根本不收这个价 —— 再每拍重发就是空烧额度（2026-12-07 线上）。
     verify_fails: int = 0
-    # 最近写入过的价（新的在前，最多 4 个）。额度抽干 / 冷却时平台不发布新价，
+    # 最近写入过的价（新的在前，最多 4 个）。额度抽干 / 平台还没刷新时平台不发布新价，
     # 簿里还留着我**上一轮**的价 —— 只记住最后一个价是认不出那一档的。
     prev_pcts: Tuple[float, ...] = ()
     # 写这次价之前，簿里"目标那个价位"已经有几家（不含我）。
@@ -85,13 +85,6 @@ class ModelRecord:
     # 涨了 ≈ 我这一整块 = 已经挂上；没变 = 还是那批同价对手，我这一块还在旧价上。
     # （2026-12-02 线上：这一条没记住，主力价 67.8% ↔ 50.1% 16 秒一个来回。）
     tier: Optional[int] = None
-
-    def cooldown_left(self, now: float, cooldown: float) -> int:
-        """冷却还剩几秒（0 = 已经可以改价）。"""
-        if not cooldown or not self.since:
-            return 0
-        left = float(cooldown) - (float(now) - float(self.since))
-        return int(left) if left > 0 else 0
 
     def to_dict(self) -> dict:
         out = {"pct_off": self.pct_off, "price": self.price, "ts": self.since,
@@ -349,7 +342,7 @@ class Store:
             self.put_model(replace(rec, verify_fail=None, verify_fails=0))
 
     def verify_failed(self, model: str, now: float) -> None:
-        """平台没收下这次改价：清掉冷却时间戳（下一轮立刻重试），留下标记 + 计数。"""
+        """平台没收下这次改价：清掉"刚写过"的时间戳（下一轮立刻重试），留下标记 + 计数。"""
         rec = self.model(model)
         if rec is not None:
             self.put_model(replace(rec, since=0.0, verify_fail=float(now),

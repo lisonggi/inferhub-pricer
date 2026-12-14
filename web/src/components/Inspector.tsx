@@ -275,7 +275,7 @@ export function Inspector(props: Props) {
         <Field
           label="锚点"
           value={fmtPct(row.anchorPctOff)}
-          title="这一行该落在哪一格（折扣 %）：由策略组合算出来；折扣范围 / 绝对底价 / 不领跌 / 熔断 才是护栏"
+          title="这一行该落在哪一格（折扣 %）：由策略组合算出来；折扣范围 / 绝对底价 / 熔断 才是护栏"
         />
         <Field label="官方价" value={`$${fmtPrice(row.official, 4)}`} />
         <Field label="我的挂单价" value={`$${fmtPrice(row.myPrice)}`} />
@@ -368,7 +368,7 @@ export function Inspector(props: Props) {
         <Field
           label="状态"
           value={row.stateLabel || "—"}
-          title="这一行现在处于什么状态（持续的）：已对齐 / 手动锁 / 不领跌 / 冷却 / 熔断 / 停售 / 防砸价 / 额度用完 / 未上架 / 改价"
+          title="这一行现在处于什么状态（持续的）：已对齐 / 手动锁 / 熔断 / 停售 / 防砸价 / 额度用完 / 未上架 / 改价"
         />
         {((row.manualUntil !== null && row.manualUntil !== undefined) || row.manualPermanent) && (
           <Field

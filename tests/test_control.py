@@ -142,28 +142,28 @@ class TestStrategyLadder(unittest.TestCase):
         self.assertAlmostEqual(d.target_pct_off, 80.0, places=6)
 
 
-class TestDontLead(unittest.TestCase):
-    """不领跌：市场已经在我的价上，再让就是领着全市场往下滑。
+class TestUndercutHonoursStrategy(unittest.TestCase):
+    """用户拍板（2026-12-14）：设置了「压价」就要真的压，不再被"不领跌"挡。
 
-    这条护栏存在的前提是「扣自己」扣得够（见 `market.minus_me`）：
-    如果扣得不够，市场主力价会等于我自己的价，于是每轮都"再让一格"，一路滑到底。
+    "别拿自己当参照"由 `market.minus_me` 保证（扣掉我在簿里的那一块，见 TestSelfRemoval）；
+    恶意砸价由 `market.legit` 保证。策略说什么就执行什么。
     """
 
-    def test_fast_holds_when_the_market_is_already_at_my_price(self):
+    def test_fast_undercuts_even_when_tied_with_the_cheapest(self):
         d = run(make_facts(my_pct=80.0, book=((2.0, 30),)), S("fast"))
-        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_LEADING))
-        self.assertIsNone(d.target_pct_off)
+        self.assertEqual((d.action, d.reason), (SET, Reason.UNDERCUT))
+        self.assertAlmostEqual(d.target_pct_off, 80.1, places=6)
 
-    def test_push_holds_when_the_market_is_already_at_my_price(self):
+    def test_push_undercuts_even_when_tied_with_the_cheapest(self):
         d = run(make_facts(my_pct=80.0, book=((2.0, 30),)), S("push"))
-        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_LEADING))
+        self.assertEqual((d.action, d.reason), (SET, Reason.UNDERCUT))
 
-    def test_clear_holds_when_i_am_tied_with_the_cheapest(self):
+    def test_clear_undercuts_even_when_i_am_the_cheapest(self):
         d = run(make_facts(my_pct=80.0, book=((2.0, 30),)), S("clear"))
-        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_LEADING))
+        self.assertEqual((d.action, d.reason), (SET, Reason.UNDERCUT))
 
     def test_cut_is_allowed_when_the_market_has_already_moved_below_me(self):
-        """市场比我先动了（主力更便宜）-> 跟跌，不算领跌。"""
+        """市场比我先动了（主力更便宜）-> 跟跌。"""
         d = run(make_facts(my_pct=78.0, book=((2.0, 30),)), S("fast"))
         self.assertEqual((d.action, d.reason), (SET, Reason.UNDERCUT))
         self.assertAlmostEqual(d.target_pct_off, 80.1, places=6)
@@ -172,10 +172,6 @@ class TestDontLead(unittest.TestCase):
         """抬价永远放行：市场涨上去还不跟 = 白丢利润。"""
         d = run(make_facts(my_pct=85.0, book=((2.0, 30),)))
         self.assertEqual((d.action, d.reason), (SET, Reason.RAISE_MARKET))
-
-    def test_state_label(self):
-        d = run(make_facts(my_pct=80.0, book=((2.0, 30),)), S("fast"))
-        self.assertEqual(state_label(d.reason), "不领跌")
 
 
 class TestSelfRemoval(unittest.TestCase):
@@ -213,17 +209,20 @@ class TestSelfRemoval(unittest.TestCase):
         self.assertEqual(f.removed, 1)
         self.assertEqual(f.floor_units, 6)
 
-    def test_unknown_live_never_turns_my_price_into_the_reference_target(self):
+    def test_unknown_live_cut_still_follows_the_strategy(self):
         """读不到 k 时只扣 1 家：参照价可能落在我这一档上。
 
-        这时**不许**再往下让（不领跌），也不许抬价 —— 结果只能是"不动"。
-        这是"绝不拿自己当参照"的最后一道闸。
+        「同价」这时是已对齐（不动）；「压价」按策略便宜一格 —— 用户拍板。
+        "别拿自己当参照"由 `minus_me` 在 k 已知时保证（见 TestSelfRemoval）。
         """
         book = ((2.0, 30),)          # 整档都在我这个价上
-        for mode in ("steady", "fast", "push", "clear"):
+        d = run(make_facts(my_pct=80.0, book=book), S("steady"))
+        self.assertEqual(d.action, HOLD)
+        for mode in ("fast", "push", "clear"):
             d = run(make_facts(my_pct=80.0, book=book), S(mode))
-            self.assertEqual(d.action, HOLD, f"{mode} 不该在自己这一档上动手")
-            self.assertIsNone(d.target_pct_off)
+            self.assertEqual((d.action, d.reason), (SET, Reason.UNDERCUT),
+                             f"{mode} 应该按策略便宜一格")
+            self.assertAlmostEqual(d.target_pct_off, 80.1, places=6)
 
 
 class TestProtections(unittest.TestCase):

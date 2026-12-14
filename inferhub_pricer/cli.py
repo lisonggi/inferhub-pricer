@@ -83,11 +83,11 @@ def selftest() -> int:
          p(strategy="shy"), SET, Reason.UNDERCUT, 79.9),
         ("清仓·压过全场最低", facts(my_pct=78.0, book=((1.8, 5), (2.0, 30))),
          p(strategy="clear"), SET, Reason.UNDERCUT, 82.1),
-        # ---- 不领跌：市场已经在我的价上，再让就是领着全市场下滑 --------------
-        ("抢单·市场就在我这->不领跌", facts(my_pct=80.0, book=((2.0, 100),), my_live=54),
-         p(strategy="fast"), HOLD, Reason.HOLD_LEADING, None),
-        ("压价·市场就在我这->不领跌", facts(my_pct=80.0, book=((2.0, 30),), my_live=5),
-         p(strategy="push"), HOLD, Reason.HOLD_LEADING, None),
+        # ---- 压价：市场就在我的价上，也照样按策略便宜一格（不再"不领跌"）----
+        ("抢单·市场就在我这->照样压一格", facts(my_pct=80.0, book=((2.0, 100),), my_live=54),
+         p(strategy="fast"), SET, Reason.UNDERCUT, 80.1),
+        ("压价·市场就在我这->照样压一格", facts(my_pct=80.0, book=((2.0, 30),), my_live=5),
+         p(strategy="push"), SET, Reason.UNDERCUT, 80.1),
         # ---- 状态互斥：手动锁 > 档位锚点 -----------------------------------
         ("手动定过价->锁定不覆盖", facts(my_pct=80.0, book=((2.0, 30),),
                                   manual_minutes=10),

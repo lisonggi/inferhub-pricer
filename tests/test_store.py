@@ -45,14 +45,8 @@ class TestModelRecord(unittest.TestCase):
         self.assertEqual(back.prev_pcts, (81.4, 81.1))
         self.assertEqual(back, rec)
 
-    def test_cooldown(self):
-        rec = ModelRecord(model="cc/m1", pct_off=94.3, price=0.57, since=NOW,
-                          reason="match", slug="cc", uuid="u-1")
-        self.assertEqual(rec.cooldown_left(NOW + 10, 60), 50)
-        self.assertEqual(rec.cooldown_left(NOW + 70, 60), 0)
-
-    def test_verify_failure_clears_the_cooldown(self):
-        """平台没收下这次改价 -> 下一轮别被冷却挡住（ts 归零），并留下标记。"""
+    def test_verify_failure_clears_the_just_wrote_marker(self):
+        """平台没收下这次改价 -> 清掉"刚写过"的时间戳（下一轮立刻重试），并留下标记。"""
         store = Store({"models": {"cc/m1": {"pct_off": 94.3, "price": 0.57, "ts": NOW,
                                            "reason": "match", "slug": "cc", "uuid": "u-1"}}})
         store.verify_failed("cc/m1", NOW + 5)

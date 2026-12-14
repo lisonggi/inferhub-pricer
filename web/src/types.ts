@@ -238,9 +238,9 @@ export interface Row {
   halted: boolean
   /** 有人砸价、我不跟（不是熔断，解除也没用） */
   dumping: boolean
-  /** 「动作」列那一格短词：改价 / 熔断 / 防砸价 / 额度用完 / 价格异常 / 数据过期 / 封顶 / 停售 / 已对齐 / 手动锁 / 不领跌 / 不动 */
+  /** 「动作」列那一格短词：改价 / 熔断 / 防砸价 / 额度用完 / 价格异常 / 数据过期 / 封顶 / 停售 / 已对齐 / 手动锁 / 不动 */
   actionLabel: string
-  /** 这一行现在处于什么状态（持续的）：已对齐 / 手动锁 / 不领跌 / 冷却 / 熔断 / 停售 / 防砸价 / 额度用完 / 未上架 / 改价（由后端原因码派生） */
+  /** 这一行现在处于什么状态（持续的）：已对齐 / 手动锁 / 熔断 / 停售 / 防砸价 / 额度用完 / 未上架 / 改价（由后端原因码派生） */
   stateLabel: string
   /** 手动价的有效期到点时间（epoch 秒）：这段时间引擎不覆盖你亲手定的价；空 = 没锁（或永久） */
   manualUntil: number | null
@@ -347,7 +347,6 @@ export interface Config {
   insecure_tls?: boolean
   /** SOCKS5 代理：socks5://user:pass@host:port；留空 = 直连 */
   proxy_url?: string
-  cooldown_seconds_per_model: number
   verify_writes?: boolean
   webhook_url: string
   log_file?: string

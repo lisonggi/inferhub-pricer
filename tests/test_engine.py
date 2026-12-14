@@ -142,36 +142,20 @@ class TestCycle(unittest.TestCase):
         self.assertEqual(r.reason, ih.Reason.HOLD_NO_COMPETITION.value)
 
 
-    def test_cooldown_blocks_second_write(self):
-        # 注意：这里故意用"写进去读不回来"的假平台 + 关掉回读校验（回读不一致会主动解冷却重试，
-        # 那是另一个测试的事），这样才能单独验证冷却本身。
-        hub = FakeHub(market={}, cards=[card([[1.5, 50]])], pool=pool(), asks=asks(rows=[row()]))
-        c = cfg(cooldown_seconds_per_model=300, verify_writes=False)
-        state: dict = {}
-        ih.Engine(hub, c, state, LOG).run(live=True)
-        first = len(hub.writes)
-        self.assertEqual(first, 1)
-        report = ih.Engine(hub, c, state, LOG).run(live=True)
-        self.assertEqual(len(hub.writes), first)
-        r = report.rows[0]
-        self.assertEqual(r.action, "hold")
-        self.assertEqual(r.reason, "hold_cooldown")
-        self.assertIn("冷却", r.note)
-        self.assertIsNotNone(r.target_pct_off, "冷却中的行也要显示待下发的目标")
-
-    def test_zero_cooldown_lets_the_next_round_act(self):
-        """冷却设 0 = 不冷却：下一轮该改就改。
+    def test_no_cooldown_second_round_acts_immediately(self):
+        """没有每模型冷却：上一轮刚写完，下一轮该改就改。
 
         平台侧没有「每模型改价冷却」（`PUT .../asks/{modelId}` 只校验 0.1 步进与
-        50~99.9 区间，见 /openapi.json），所以这里不该再有一个偷偷生效的内部下限。
+        50~99.9 区间，见 /openapi.json）；撮合簿滞后靠"把我最近写过的价一起扣掉"处理，
+        不靠等。去重只认"目标与上次写成功的价相同"，跟时间无关。
         """
         hub = FakeHub(market={}, cards=[card([[1.5, 50]])], pool=pool(), asks=asks(rows=[row()]))
-        c = cfg(cooldown_seconds_per_model=0, verify_writes=False)
+        c = cfg(verify_writes=False)
         state: dict = {}
         ih.Engine(hub, c, state, LOG).run(live=True)
         self.assertEqual(len(hub.writes), 1)
         report = ih.Engine(hub, c, state, LOG).run(live=True)
-        self.assertEqual(len(hub.writes), 2, "cooldown=0 时不许被内部窗口挡住")
+        self.assertEqual(len(hub.writes), 2, "不许被内部冷却挡住")
         self.assertNotEqual(report.rows[0].reason, "hold_cooldown")
 
     def test_stale_book_tier_of_mine_is_not_a_competitor(self):
@@ -195,17 +179,17 @@ class TestCycle(unittest.TestCase):
         self.assertNotAlmostEqual(r.target_pct_off, 80.0)
 
     def test_verify_mismatch_triggers_retry(self):
-        """平台没收下改价（回读不一致）-> 清掉冷却，下一轮立刻重试，并记下来。"""
+        """平台没收下改价（回读不一致）-> 清掉"刚写过"的标记，下一轮立刻重试，并记下来。"""
         hub = FakeHub(market={}, cards=[card([[1.5, 50]])], pool=pool(), asks=asks(rows=[row()]))
-        c = cfg(cooldown_seconds_per_model=300)
+        c = cfg()
         state: dict = {}
         r1 = ih.Engine(hub, c, state, LOG).run(live=True)
         self.assertTrue(r1.rows[0].written)
         self.assertEqual(len(r1.verify["mismatch"]), 1)        # 假平台没真的收下
         self.assertIn("verify_fail", state["models"]["cc/m1"])
-        self.assertEqual(state["models"]["cc/m1"]["ts"], 0)     # 冷却被主动清掉
+        self.assertEqual(state["models"]["cc/m1"]["ts"], 0)     # 标记被主动清掉
         r2 = ih.Engine(hub, c, state, LOG).run(live=True)
-        self.assertEqual(len(hub.writes), 2, "回读不一致后必须立刻重试，不能被冷却挡住")
+        self.assertEqual(len(hub.writes), 2, "回读不一致后必须立刻重试")
         self.assertTrue(r2.rows[0].written)
 
     def test_disabled_model_shows_up_as_paused(self):
