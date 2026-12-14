@@ -328,15 +328,17 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 - 其余算法常数（EWMA 折扣、Page-Hinkley 阈值、压价预算）都是**内部常数**，不暴露给用户；
   例外是熔断阈值 `halt_streak`（用户要求自己设：0 = 不熔断，默认 12 次 / 10 分钟窗口）
 
-⚠ **"我占多数的档"不当主力价**（2026-11-30 用户拍板，6.2.0）：扣完自己以后，如果某一档
-剩下的对手**不到我这份挂单的 1/3**（`market.MY_TIER_RIVALS_PER_MINE`），这一档就不算市场
+⚠ **"我占多数的档"不当主力价**（2026-11-30 用户拍板，6.2.0；门槛可配）：扣完自己以后，如果某一档
+剩下的对手不够分量（默认 **不到我这份挂单的 33.3%**=`ref_min_pct_of_mine`，或 ≥`ref_min_units` 家二者其一），
+这一档就不算市场
 —— 拿它当主力价等于拿我自己的价当市场价，「主力·同价」永远"已对齐"，价格被自己钉在最便宜的位置。
+两个门槛都在参数页可设（0 = 关闭对应条件；都为 0 = 不做这条过滤）。
 
 线上实测（cbcn，k=199）：我 199 家 + 跟价 55 家 → 55 < 199/3 → **跳过**，主力价落到
 81.4% 那一档（73 家）；而 81.4% 那一档 73 ≥ 199/3 → 算市场，我们抬上去之后**就停住**
 （不会一路跳到最贵的 50.0%）。只有 1 个号的 opencode-go 完全不受影响。
 
-这条规则是**稳定**的（不是棘轮）：落点那一档必须"对手 ≥ 我的 1/3"，所以抬一次就收敛。
+这条规则是**稳定**的（不是棘轮）：落点那一档必须"对手够分量"，所以抬一次就收敛。
 别把它改成"跳过我现在站的这一档"——那样每次都能再找到理由往上跳一档，一路跳到平台允许的
 最贵价。
 
@@ -529,9 +531,10 @@ git push origin main; git push origin v4.6.1
 3. 删参数：从 `SPECS` 删掉即可，老 `config.json` 里的键由 `prune()` 自动丢弃并记日志
 4. 老配置缺新键由 `fill_defaults()` 补默认值（CLI 与 Console 都会走）
 5. 参数是用户的钱包：**默认值必须保守**（默认 `dry_run=true`）
-6. 核心参数只该跟"钱"有关，`tests/test_params.py` 钉着上限（现在 11 个：dry_run /
+6. 核心参数只该跟"钱"有关，`tests/test_params.py` 钉着上限（现在 13 个：dry_run /
    auto_run / interval_seconds / strategy_target / strategy_action / strategy_unit /
-   halt_streak / max_pct_off / min_pct_off / min_price_pct_of_official /
+   halt_streak / ref_min_pct_of_mine / ref_min_units /
+   max_pct_off / min_pct_off / min_price_pct_of_official /
    suspicious_price_pct_of_official）
 7. 想在参数面板里藏掉某个键（只留内部默认值）：`Spec(..., hidden=True)` ——
    折扣范围就是这么处理的（`max_pct_off` / `min_pct_off` / 两张单模型表都 hidden，

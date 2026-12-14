@@ -1831,7 +1831,9 @@ class Console:
                     my_total=total.get(slug), sus_pct=sus, sales={},
                     mine_age=mine_age,
                     prev_tier=(rec.tier if rec is not None else None),
-                    prev_tier_pct=(rec.pct_off if rec is not None else None))
+                    prev_tier_pct=(rec.pct_off if rec is not None else None),
+                    ref_min_pct_of_mine=self.cfg.get("ref_min_pct_of_mine"),
+                    ref_min_units=self.cfg.get("ref_min_units"))
             except Exception:  # noqa: BLE001  一行的簿畸形不该拖垮整页
                 continue
             if facts is None:

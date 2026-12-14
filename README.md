@@ -103,7 +103,7 @@ Windows 用户可以直接下 [Releases](https://github.com/lisonggi/inferhub-pr
 | 我的挂单 & 决策 | 市场主力价 / 我的折扣 / 差额（便宜几 pp）/ 对手家数 / 决策 / 目标折扣 / 锚点 |
 | 全市场行情 | 所有模型的最低价折扣、档位数、价差（不需要 key；扣我和剔恶意竞价走同一套算法） |
 | 分析 | 单个模型的时间线：成交量（30 分钟滚动）+ 对手家数 + 我的价 vs 市场最低价 + 七种结论 |
-| 参数 | 核心 7 项默认可见，其余收在「高级」；表单由 `/api/schema` 驱动（**没有第二份 schema**） |
+| 参数 | 核心项默认可见，其余收在「高级」；表单由 `/api/schema` 驱动（**没有第二份 schema**） |
 | 日志 | SSE 实时推送，一行一个决策；切平台只看那个平台的日志 |
 
 接口（全部走 `/api/*`）：`status` · `snapshot` · `schema` · `config`(GET/PUT) · `verify` ·
@@ -172,6 +172,8 @@ docker run -d --name ih-pricer -p 8787:8787 -v "$PWD/data:/data" inferhub-pricer
 | `strategy_action` | `match` | 策略：`raise` 让价（更贵）/ `match` 同价 / `cut` 压价（更便宜） |
 | `strategy_unit` | `pct` | 幅度：`pct` 固定 0.1pp / `tier` 市场相邻真实档位 |
 | `halt_streak` | `12` | 熔断阈值（连续让价次数）：0 = 不熔断 |
+| `ref_min_pct_of_mine` | `33.3` | 主力档门槛：对手 ≥ 我的在售数 × 这个比例（%）；0 = 关闭占比条件 |
+| `ref_min_units` | `0` | 主力档门槛：或者对手 ≥ 这么多家就算有分量；0 = 关闭（两条满足其一） |
 | `max_pct_off` | `98` | 最高折扣（护城河）：98 = 不低于官方价 2% |
 | `min_pct_off` | `50` | 最低折扣（最贵那一端） |
 | `min_price_pct_of_official` | `0.1` | 绝对底价（占官方价的百分比） |

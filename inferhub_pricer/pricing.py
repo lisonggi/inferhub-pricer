@@ -358,7 +358,9 @@ class Pricing:
                               sales=sales,
                               prev_tier=(prev_rec.tier if prev_rec is not None else None),
                               prev_tier_pct=(prev_rec.pct_off if prev_rec is not None
-                                             else None))
+                                             else None),
+                              ref_min_pct_of_mine=p.get("ref_min_pct_of_mine"),
+                              ref_min_units=p.get("ref_min_units"))
         if facts is None:
             return None
         lock = ctx.store.manual(model_key, now)

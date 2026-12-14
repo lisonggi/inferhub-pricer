@@ -2,6 +2,34 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [7.2.0] - 2026-12-15
+
+### 主力价识别门槛可配置：占我的百分比 或 绝对家数（满足其一）
+
+需求（用户）：主力识别错误，应该可以自己设置——是自己的多少占比（百分比）或者 >= 多少个。
+
+现象/原因：`market._reference` 的"我占多数档不算主力"门槛写死为 `1/3`（`MY_TIER_RIVALS_PER_MINE`）。
+线上大量账号时（例如在售 359）对手档 20/100/72 家全部达不到 359×1/3≈120，一档都不达标，
+函数退回最便宜那档（20 家）当主力价 —— 既不是大档也不是市场真正的主力。
+
+改法：
+- 新增两个核心参数（参数页直接可改）：
+  - `ref_min_pct_of_mine`：对手 ≥ 我的在售数 × 这个比例（%），默认 33.3（≈旧 1/3），0 = 关闭；
+  - `ref_min_units`：或者对手 ≥ 这么多家，默认 0（关闭）；
+  - 两条满足其一即算有分量；两条都为 0 = 不做"我占多数"过滤。
+- `market.view(..., min_pct_of_mine=, min_units=)` 与 `market._reference` 接收门槛；
+  `sensing.build` 增加透传参数；`pricing.evaluate`（整轮/实时）与 `webapp` 行刷新都把配置传进去，
+  决策与界面用同一份门槛。
+- 旧的硬编码常量换成 `MY_TIER_RIVALS_PCT = 33.3` / `REF_MIN_UNITS = 0`。
+
+判据：
+- `test_market.py::TestMyBlockDoesNotSetTheMarket::test_ref_thresholds_are_configurable`
+- `test_realtime.py::TestEvaluateIsShared::test_ref_thresholds_from_config_reach_sensing`
+- `test_params.py::TestSpecs::test_ref_thresholds_are_core_knobs`
+测试 678 -> 681；核心参数 11 -> 13。
+
+---
+
 ## [7.1.4] - 2026-12-15
 
 ### 熔断阈值可配置：可设「不熔断」或连续让价多少次

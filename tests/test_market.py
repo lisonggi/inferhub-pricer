@@ -190,6 +190,32 @@ class TestMyBlockDoesNotSetTheMarket(unittest.TestCase):
         v = view([(0.0966, 55), (0.2604, 40)], self.OFFICIAL, my_block=199)
         self.assertAlmostEqual(v.ref_price, 0.0966, places=9)
 
+    def test_ref_thresholds_are_configurable(self):
+        """门槛可调：占我的 % 或绝对家数，满足其一即可；都为 0 则不做过滤。"""
+        # 我 359 家；对手档 20 / 100 / 72 —— 默认 33.3% 全部不够 -> 退回最便宜那档 20 家
+        tiers = ((1.3, 20), (1.4, 100), (1.5, 72))
+        off = 10.0
+        v0 = view(tiers, off, my_block=359)
+        self.assertAlmostEqual(v0.ref_price, 1.3, places=9)
+
+        # 占比调到 20%：100 家 >= 359×20% = 71.8 -> 1.4 那档算主力
+        v1 = view(tiers, off, my_block=359, min_pct_of_mine=20)
+        self.assertAlmostEqual(v1.ref_price, 1.4, places=9)
+        self.assertEqual(v1.ref_units, 100)
+
+        # 只设绝对家数 50（占比关闭）：100 家 >= 50 -> 同样是 1.4（20 家不够）
+        v2 = view(tiers, off, my_block=359, min_pct_of_mine=0, min_units=50)
+        self.assertAlmostEqual(v2.ref_price, 1.4, places=9)
+        self.assertEqual(v2.ref_units, 100)
+
+        # 占比很严（30%）但绝对家数 50：满足其一（100 >= 50）仍算
+        v3 = view(tiers, off, my_block=359, min_pct_of_mine=30, min_units=50)
+        self.assertAlmostEqual(v3.ref_price, 1.4, places=9)
+
+        # 两条都关闭 = 不做"我占多数"过滤 -> 第一个有分量档（20 家 >= 3）就是 1.3
+        v4 = view(tiers, off, my_block=359, min_pct_of_mine=0, min_units=0)
+        self.assertAlmostEqual(v4.ref_price, 1.3, places=9)
+
 
 class TestMyUnits(unittest.TestCase):
     """`my_units` 是"我这一整块挂单几家"的唯一定义（扣自己 / 判我占多数共用）。"""

@@ -491,6 +491,29 @@ class TestEvaluateIsShared(unittest.TestCase):
             pricing.evaluate(row(), ctx)
         self.assertEqual(len(calls), 1, "同样的结论不该刷三遍日志")
 
+    def test_ref_thresholds_from_config_reach_sensing(self):
+        """主力识别门槛配置真的进 sensing.build：默认退回 20 家小档，设绝对 50 家选 100 家那档。"""
+        points = [[1.3, 20], [1.4, 100], [1.5, 359]]
+        now = time.time()
+
+        def evaluate_with(conf):
+            state: dict = {}
+            pricing = Pricing(FakeHub(), conf, state, LOG)
+            ctx = self._ctx(state, Tick(), Policy(), now=now, points=points, my_live=359)
+            return pricing.evaluate(row(pct=85.0), ctx)
+
+        r_default = evaluate_with(cfg())
+        self.assertAlmostEqual(r_default.ref_price, 1.3, places=6)
+        self.assertEqual(r_default.ref_units, 20)
+
+        r_units = evaluate_with(cfg(ref_min_units=50))
+        self.assertAlmostEqual(r_units.ref_price, 1.4, places=6)
+        self.assertEqual(r_units.ref_units, 100)
+
+        r_pct = evaluate_with(cfg(ref_min_pct_of_mine=20))
+        self.assertAlmostEqual(r_pct.ref_price, 1.4, places=6)
+        self.assertEqual(r_pct.ref_units, 100)
+
     def test_round_mode_still_logs_every_time(self):
         calls = []
         log = ih.Log(None, verbose=False)

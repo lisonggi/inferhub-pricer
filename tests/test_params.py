@@ -38,12 +38,12 @@ class TestSpecs(unittest.TestCase):
         self.assertEqual(BY_KEY["strategy_unit"].default, "pct")
 
     def test_core_is_small(self):
-        """核心参数只该跟"钱"有关：演练/自动跑/策略组合/底价/砸价线/熔断阈值，不许再加。"""
-        self.assertLessEqual(len(CORE_KEYS), 11)
+        """核心参数只该跟"钱"有关：演练/自动跑/策略组合/熔断/主力门槛/底价/砸价线，不许再加。"""
+        self.assertLessEqual(len(CORE_KEYS), 13)
         for key in ("dry_run", "auto_run", "strategy_target", "strategy_action",
-                    "strategy_unit", "halt_streak",
-                    "min_price_pct_of_official",
-                    "suspicious_price_pct_of_official"):
+                    "strategy_unit", "halt_streak", "ref_min_pct_of_mine",
+                    "ref_min_units",
+                    "min_price_pct_of_official", "suspicious_price_pct_of_official"):
             self.assertIn(key, CORE_KEYS)
         # AI 已经整层移除
         self.assertNotIn("ai_enabled", BY_KEY)
@@ -60,6 +60,18 @@ class TestSpecs(unittest.TestCase):
         self.assertEqual(validate_patch({"halt_streak": 3}).applied["halt_streak"], 3)
         self.assertTrue(validate_patch({"halt_streak": -1}).errors)
         self.assertTrue(validate_patch({"halt_streak": 1001}).errors)
+
+    def test_ref_thresholds_are_core_knobs(self):
+        """主力识别门槛可设：占我的 %（默认 33.3，0=关闭）或绝对家数（默认 0=关闭）。"""
+        pct = BY_KEY["ref_min_pct_of_mine"]
+        units = BY_KEY["ref_min_units"]
+        self.assertEqual((pct.group, units.group), ("core", "core"))
+        self.assertEqual(pct.default, 33.3)
+        self.assertEqual(units.default, 0)
+        self.assertEqual(validate_patch({"ref_min_pct_of_mine": 0}).applied["ref_min_pct_of_mine"], 0)
+        self.assertEqual(validate_patch({"ref_min_units": 50}).applied["ref_min_units"], 50)
+        self.assertTrue(validate_patch({"ref_min_pct_of_mine": -1}).errors)
+        self.assertTrue(validate_patch({"ref_min_units": -1}).errors)
 
     def test_total_count_stays_small(self):
         self.assertLessEqual(len(SPECS), 32)

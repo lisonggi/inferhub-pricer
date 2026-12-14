@@ -71,10 +71,14 @@ THIN_SHARE = 0.01
 STALE_TOLERANCE_PP = 1.0
 # 平台"最便宜的活跃价"最多能剔掉全簿的这么多家（超过就说明字段不可信，见 drop_stale）
 STALE_MAX_SHARE = 0.05
-# 一个价位要算"市场主力价"，同一价上的**对手**至少要我这份挂单的 1/3：
+# 一个价位要算"市场主力价"，同一价上的**对手**至少要够这两个门槛之一：
+#   · 占到我这块挂单的 `MY_TIER_RIVALS_PCT`（默认 33.3% ≈ 1/3；可调，0 = 关闭这一条）
+#   · 或者绝对家数达到 `REF_MIN_UNITS`（默认 0 = 关闭这一条）
+# 两条都关（都为 0）时不做"我占多数"过滤。
 # 再少就只是跟价的零星卖家（或者平台还没摘掉的我的其他号），拿它当主力价等于拿我自己的价。
 # 线上实测（2026-11-30，cbcn k=199）：55 家跟价 -> 跳过；73 家（81.4% 那一档）-> 算市场。
-MY_TIER_RIVALS_PER_MINE = 3
+MY_TIER_RIVALS_PCT = 33.3
+REF_MIN_UNITS = 0
 DUMP_OUTLIER_RATIO = 4.0  # 最低价比次低便宜超过这么多倍 -> 僵尸挂单/恶意砸价
 MAD_SIGMA = 5.0           # 中位数 ± 这个倍数的稳健标准差以外 -> 离群
 
@@ -490,7 +494,9 @@ class MarketView:
 
 
 def view(tiers: Sequence[Tuple[float, int]], official=None, sus_pct: float = 0.0,
-         ratio: float = DUMP_OUTLIER_RATIO, my_block: int = 0) -> MarketView:
+         ratio: float = DUMP_OUTLIER_RATIO, my_block: int = 0,
+         min_pct_of_mine: Optional[float] = None,
+         min_units: Optional[int] = None) -> MarketView:
     """阶梯 -> 市场视图。tiers 必须是升序的 ((价位, 家数), ...)，已扣掉我。
 
     这里**不再扣自己**（那是 `minus_me` 的事，需要知道"我在哪一档、几家"）。
@@ -498,6 +504,7 @@ def view(tiers: Sequence[Tuple[float, int]], official=None, sus_pct: float = 0.0
 
     `my_block` = 我这一整块挂单有几家（`my_units()`）。给了它，**我占多数的档就不当
     主力价**（见 `_reference`）—— 否则主力价永远等于我自己的价，价格被自己钉死。
+    `min_pct_of_mine` / `min_units` = 用户设置的两个门槛（占我的百分比 / 绝对家数，满足其一）。
     """
     kept, flag, note = legit(tiers, official, sus_pct, ratio)
     if not kept:
@@ -506,7 +513,8 @@ def view(tiers: Sequence[Tuple[float, int]], official=None, sus_pct: float = 0.0
     floor, floor_units = kept[0]
     sellers = sum(c for _, c in kept)
     second, second_units = (kept[1] if len(kept) > 1 else (None, 0))
-    ref_price, ref_units, thin_units = _reference(kept, sellers, my_block)
+    ref_price, ref_units, thin_units = _reference(
+        kept, sellers, my_block, min_pct_of_mine=min_pct_of_mine, min_units=min_units)
 
     return MarketView(floor=floor, floor_units=floor_units,
                       ref_price=ref_price, ref_units=ref_units, thin_units=thin_units,
@@ -514,24 +522,38 @@ def view(tiers: Sequence[Tuple[float, int]], official=None, sus_pct: float = 0.0
                       max_price=kept[-1][0], flag=flag, note=note, tiers=tuple(kept))
 
 
-def _reference(tiers: Tiers, sellers: int, my_block: int = 0) -> Tuple[Optional[float], int, int]:
+def _reference(tiers: Tiers, sellers: int, my_block: int = 0,
+               min_pct_of_mine: Optional[float] = None,
+               min_units: Optional[int] = None) -> Tuple[Optional[float], int, int]:
     """跳过零星小档，取第一个有分量的价位（全都很零星时退回最便宜那一档）。
 
-    `my_block` > 0 时再加一条：**我加进去会占超过 3/4 的档不算市场主力价**。
+    `my_block` > 0 时再加一条：**我占多数的档不算市场主力价**。
     因为扣自己只扣 k 家，那一档剩下的都是"跟我同价的零星卖家"（很多时候是跟价机器人，
     或者平台还没摘掉的我的其他号），拿它当主力价 = 拿我自己的价当市场价，于是
     「稳价」永远"已对齐"，价格被自己钉在最便宜的位置（2026-11-30 线上：cbcn 停在
     93.1%，比下一个卖家便宜 11.7pp）。
 
-    判据是"这一档的对手有没有到我这份挂单的三分之一"：`k / (k + count) ≤ 3/4
-    ⟺ count ≥ k/3`。这样选出来的价位是**稳定的**（落上去之后我不再占那么多 →
-    下一拍不会继续往上跳），不会变成"每次跳一档、一路跳到最贵"的棘轮。
+    判据是"这一档的对手够不够分量"（用户可调，满足其一即可）：
+        · 对手 ≥ 我的挂单 × `min_pct_of_mine%`（默认 33.3% ≈ 1/3）
+        · 或 对手 ≥ `min_units` 家（默认 0 = 关闭）
+    两条都为 0 时不启用这条过滤。这样选出来的价位是**稳定的**（落上去之后我不再占
+    那么多 → 下一拍不会继续往上跳），不会变成"每次跳一档、一路跳到最贵"的棘轮。
     """
     need = max(int(THIN_MIN_UNITS), int(math.ceil(sellers * THIN_SHARE)))
     block = max(0, int(my_block or 0))
+    pct = MY_TIER_RIVALS_PCT if min_pct_of_mine is None else max(0.0, float(min_pct_of_mine))
+    units_need = REF_MIN_UNITS if min_units is None else max(0, int(min_units))
+    filter_self = block > 0 and (pct > 0 or units_need > 0)
     thin = 0
     for price, count in tiers:
-        if count >= need and (block <= 0 or count * MY_TIER_RIVALS_PER_MINE >= block):
-            return price, count, thin
-        thin += count
+        if count < need:
+            thin += count
+            continue
+        if filter_self:
+            rel_ok = pct > 0 and count * 100.0 >= block * pct
+            abs_ok = units_need > 0 and count >= units_need
+            if not (rel_ok or abs_ok):
+                thin += count
+                continue
+        return price, count, thin
     return tiers[0][0], tiers[0][1], 0

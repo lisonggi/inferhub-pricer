@@ -148,7 +148,9 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
           sales: Optional[dict] = None,
           my_total: Optional[int] = None,
           prev_tier: Optional[int] = None,
-          prev_tier_pct: Optional[float] = None) -> Optional[ModelFacts]:
+          prev_tier_pct: Optional[float] = None,
+          ref_min_pct_of_mine: Optional[float] = None,
+          ref_min_units: Optional[int] = None) -> Optional[ModelFacts]:
     """平台行 -> ModelFacts。返回 None 表示这个模型没法定价（官方价缺失）。
 
     参数
@@ -265,8 +267,12 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
     # 剔之前后主力价如果挪了 2.5pp 以上，说明这个字段说的不是这本簿（抽风），整体不剔。
     stale_tiers, stale = market_mod.drop_stale(rival, official, row.get("cheapestActivePct"))
     if stale_tiers != rival:
-        before = market_mod.view(rival, official, sus_pct=sus_pct, my_block=block).ref_price
-        after = market_mod.view(stale_tiers, official, sus_pct=sus_pct, my_block=block).ref_price
+        before = market_mod.view(rival, official, sus_pct=sus_pct, my_block=block,
+                                 min_pct_of_mine=ref_min_pct_of_mine,
+                                 min_units=ref_min_units).ref_price
+        after = market_mod.view(stale_tiers, official, sus_pct=sus_pct, my_block=block,
+                                min_pct_of_mine=ref_min_pct_of_mine,
+                                min_units=ref_min_units).ref_price
         shift = _ref_shift_pp(before, after, official)
         if shift > STALE_MAX_REF_SHIFT_PP:
             stale_tiers, stale = rival, 0
@@ -274,7 +280,9 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
     stale += stale_mine
     # 「市场价」的唯一算法。`my_block` 让"我占多数的档"不参与选主力价 ——
     # 否则主力价就是我自己，价格被自己钉死（见 market._reference）。
-    view = market_mod.view(rival, official, sus_pct=sus_pct, my_block=block)
+    view = market_mod.view(rival, official, sus_pct=sus_pct, my_block=block,
+                           min_pct_of_mine=ref_min_pct_of_mine,
+                           min_units=ref_min_units)
 
     depth_below = 0
     if my_ask:

@@ -8,6 +8,8 @@
   "strategy_action": "match",
   "strategy_unit": "pct",
   "halt_streak": 12,
+  "ref_min_pct_of_mine": 33.3,
+  "ref_min_units": 0,
   "max_pct_off": 98.0,
   "min_pct_off": 50.0,
   "min_price_pct_of_official": 0.1,
