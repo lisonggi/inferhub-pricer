@@ -312,6 +312,12 @@ class TestBounds(unittest.TestCase):
         self.assertFalse(d.capped)
         self.assertEqual(state_label(d.reason), "最贵价")
 
+    def test_tier_falls_back_to_one_tick_when_the_next_tier_is_far(self):
+        """隔着一整簇（>5pp）不算"相邻档"：退回 0.1pp，别一把跳到几十 pp 外。"""
+        # 主力 82.8%，市场另一簇在 50% —— 让价不该跳到 50
+        self.assertEqual(anchor_pct("ref", "raise", "tier", 82.8, 82.8, (50.0, 82.8)), 82.7)
+        self.assertEqual(anchor_pct("ref", "cut", "tier", 50.0, 50.0, (50.0, 95.0)), 50.1)
+
     def test_per_model_max_pct_off_is_respected(self):
         kw = dict(my_pct=98.0, book=((0.15, 300), (0.2, 10)))
         blocked = run(make_facts(**kw), P())

@@ -297,6 +297,10 @@ ACTION_LABEL = {"raise": "让价", "match": "同价", "cut": "压价"}
 UNIT_LABEL = {"pct": "折扣", "tier": "挡位"}
 DEFAULT_COMBO = ("ref", "match", "pct")
 STEP_PCT = 0.1
+# 「挡位」只跳到**相邻**的真实档：最近的档位隔着超过这么久（pp）就不算邻居，
+# 退回 0.1pp 的「折扣」步进。否则市场里隔着几十 pp 的另一簇会把价格一把拽过去
+# （2026-12-14 线上：主力 82.8%，"让价·挡位"直接跳到 50% 那一簇，32.8pp）。
+TIER_MAX_GAP_PP = 5.0
 
 
 def combo_of(p: dict) -> Tuple[str, str, str]:
@@ -344,7 +348,8 @@ def anchor_pct(target: str, action: str, unit: str,
         最低 low  = 最便宜的真实档（没有就用 hi，即"你允许的最便宜价"）
         让价 raise = base 更贵（折扣更小）
         压价 cut   = base 更便宜（折扣更大）
-        幅度 折扣 = 固定 0.1pp；幅度 挡位 = 相邻的真实档位（没有相邻档时退回 0.1pp）
+        幅度 折扣 = 固定 0.1pp；幅度 挡位 = 相邻的真实档位（没有相邻档、或最近的档
+                    隔着超过 TIER_MAX_GAP_PP(5pp) 时，退回 0.1pp）
     """
     steps = sorted({round(float(p), 1) for p in (ladder or ()) if p is not None})
     if target == "high":
@@ -374,9 +379,11 @@ def anchor_pct(target: str, action: str, unit: str,
     cheaper = [p for p in steps if p > base + 1e-9]      # 折扣更大 = 价格更便宜
     dearer = [p for p in steps if p < base - 1e-9]       # 折扣更小 = 价格更贵
     if unit == "tier":
-        if action == "cut" and cheaper:
+        # 只认"相邻"的真实档：最近的档位离得太远（> TIER_MAX_GAP_PP）说明那是
+        # 市场的另一簇，不是这一档的邻居 —— 退回 0.1pp，别一次跳几十 pp。
+        if action == "cut" and cheaper and (cheaper[0] - base) <= TIER_MAX_GAP_PP:
             return round(cheaper[0], 1)
-        if action == "raise" and dearer:
+        if action == "raise" and dearer and (base - dearer[-1]) <= TIER_MAX_GAP_PP:
             return round(dearer[-1], 1)
     delta = STEP_PCT if action == "cut" else -STEP_PCT
     return round(float(base) + delta, 1)
