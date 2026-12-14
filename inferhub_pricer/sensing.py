@@ -29,6 +29,7 @@
 """
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 from typing import Optional, Sequence, Tuple
@@ -140,6 +141,12 @@ BOOK_SETTLE_SECONDS = 90.0
 STALE_MAX_REF_SHIFT_PP = 2.5
 
 
+# 平台簿里"我这一块所在档"的家数允许比在售数少这么多：账号池 10 秒一刷、撮合簿 40~60 秒一刷，
+# 中间差 1~几家常事。差这一点点不缩小整块，就会把**自己的挂单**当成对手留成主力价
+# （2026-12-15 线上：在售 359、簿里 358 -> minus_me 认不出我，主力价=我的价，压价档每拍 -0.1）。
+MY_BLOCK_TOLERANCE_PCT = 0.02
+
+
 def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
           model_key: str, my_live: Optional[int] = None,
           also_mine: Sequence[Optional[float]] = (),
@@ -219,9 +226,15 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
     # 稳定状态下这一档装不下我全部在售号（这个模型上可能只挂出去一部分号）：
     # 拆不开就别猜 —— **整档当成我的扣掉**。方向是主力价往上移（抬价），不亏钱；
     # 反过来把这一档留成"对手"，主力价就是我自己的价，然后跟着自己的影子往下让。
-    if (my_ask and not settle and published is not False
-            and 0 < at_mine < live_block):
-        block = at_mine
+    #
+    # 刚写完价的 90 秒里本来不缩小（簿慢一拍，怕把对手的同价聚集档当成我的），
+    # 但**家数只比我这一整块少一点点**（账号池/簿刷新差几家）时必须缩小：
+    # 2026-12-15 线上在售 359、簿里 358 —— 认不出我，主力价=我的价，"压价"每拍往下让 0.1。
+    if my_ask and 0 < at_mine < live_block:
+        tolerance = max(1, int(math.ceil(live_block * MY_BLOCK_TOLERANCE_PCT)))
+        nearly_mine = at_mine >= live_block - tolerance
+        if nearly_mine or (not settle and published is not False):
+            block = at_mine
 
     if not my_ask:
         book_synced, rivals_at_mine = None, None

@@ -2,6 +2,34 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [7.2.2] - 2026-12-15
+
+### 不再把自己当主力价：在售 359 / 簿里 358 要认得出是我
+
+现象（用户）："把自己识别成主力了，一直在让利啊"。线上日志 23:50~23:52
+`cbcn/deepseek-v4.1-flash` / `glm-5.3`：主力价 = 我自己的价（85.1% / 85.2%，358 家），
+「压价」每拍再让 0.1（85.1 -> 85.2 -> 85.3），随后又跳回 85.0。
+
+根因有两层：
+1. 在售 359，但平台簿里"我这一档"只有 358（账号池 10 秒刷、撮合簿 40~60 秒刷，差 1 家）。
+   `minus_me` 要求 `家数 >= k` 才认，358 < 359 就认不出来；刚写完价的 90 秒里
+   `sensing` 也不缩小 block -> 我的整块被当成对手，主力价 = 我的价。
+2. `drop_my_stale` 只要"现价那一档在簿里"就直接放弃找旧块。实际现价那档可能只有
+   93 家同价对手，我的旧块（358 家）还在旧价上 -> 旧块留下来继续当主力。
+
+改法：
+- `sensing.build`：现价那一档的家数只比在售数少 **2% 以内**（`MY_BLOCK_TOLERANCE_PCT`）
+  时，即使还在刚写完的 90 秒窗口里，也把这一档当我的块扣掉（358 -> 扣 358）。
+- `market.drop_my_stale`：不再因为"现价在簿里"提前返回；继续找旧块，但**现价那一档永不删**。
+- 文档同步（core-logic / AGENTS）。
+
+判据：
+- `test_book.py::TestMainPriceAfterStaleDrop::test_my_block_one_account_short_is_still_deducted`
+- `test_market.py::TestDropMyStale::test_current_price_tier_far_below_my_block_does_not_block_the_search`
+测试 684 -> 686。
+
+---
+
 ## [7.2.1] - 2026-12-15
 
 ### 修 `drop_my_stale` 误删对手档：85% 的 97 家对手被当成我的旧挂单

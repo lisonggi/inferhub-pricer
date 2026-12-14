@@ -256,6 +256,21 @@ class TestDropMyStale(unittest.TestCase):
                                       recent=(0.016,), my_total=82)
         self.assertEqual((kept, dropped), (((0.016, 200), (0.02, 10)), 0))
 
+    def test_current_price_tier_far_below_my_block_does_not_block_the_search(self):
+        """现价那一档只有 93 家（是对手），我的旧块 358 家在旧价 —— 仍要认出旧块。
+
+        2026-12-15 线上：刚把 85.1 改到 85.0，簿里 85.0 只有 93 家同价对手，
+        85.1 那 358 家才是我的旧块；以前"现价在簿里就 return"会放过 358 家，
+        主力价掉回我自己的旧价 -> 压价档每拍 -0.1。
+        """
+        tiers = ((0.02235, 358), (0.0225, 93), (0.043, 3684))
+        kept, dropped = drop_my_stale(
+            tiers, current=0.0225, recent=(0.0225, 0.02235),
+            my_total=573, my_block=359)
+        self.assertEqual(dropped, 1)
+        self.assertNotIn((0.02235, 358), kept, "旧块要删")
+        self.assertIn((0.0225, 93), kept, "现价那一档永远不当旧块删")
+
     def test_no_account_total_means_no_guessing(self):
         kept, dropped = drop_my_stale(self.BOOK, current=0.016254, recent=(0.016,),
                                       my_total=None)

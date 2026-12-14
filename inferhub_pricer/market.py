@@ -374,7 +374,8 @@ def drop_my_stale(tiers: Sequence[Tuple[float, int]], current=None,
     只按价格"扣自己"永远对不上，于是那一档就成了市场主力价，策略跟自己的影子同价。
 
     认出"那一档是我"的条件（都要满足）：
-        1. 我的**现价不在簿里**（现价在簿里 = 正常情况，交给 `minus_me` 按家数扣）
+        1. **我的这一块没被 `minus_me` 认出来**（`removed == 0`）；现价那一档即使在簿里，
+           只要没装下我这一块，也可能只是同价对手 —— 继续找我的旧块，但**现价那一档不删**
         2. 某一档的价 = 我最近写过的价，且家数不超过我的账号总数
         3. 给了 `my_block`（我在售账号数）时，那一档的家数至少要有我这份挂单的一半 ——
            「家数 <= 我的账号总数」太宽了：对手在 85% 的聚集档只有 97 家（我 359 个号）
@@ -393,8 +394,6 @@ def drop_my_stale(tiers: Sequence[Tuple[float, int]], current=None,
         cap = 0
     if cap <= 0:
         return tuple(units), 0
-    if current is not None and any(close_price(p, current) for p, _ in units):
-        return tuple(units), 0        # 现价在簿里：正常路径，不猜
     try:
         block = int(my_block or 0)
     except (TypeError, ValueError):
@@ -411,6 +410,8 @@ def drop_my_stale(tiers: Sequence[Tuple[float, int]], current=None,
             target = float(price)
         except (TypeError, ValueError):
             continue
+        if current is not None and close_price(target, current):
+            continue               # 现价那一档不动（它可能是对手，也可能是我现在的价）
         if any(close_price(target, s) for s in seen):
             continue
         seen.append(target)

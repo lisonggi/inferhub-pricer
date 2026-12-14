@@ -566,6 +566,27 @@ class TestMainPriceAfterStaleDrop(unittest.TestCase):
         self.assertEqual(facts.ref_units, 97, "85.0% 那档 97 家对手必须留下来当主力")
         self.assertAlmostEqual(facts.rival_floor_pct, 85.1, places=1)   # 20 家那档还在
 
+    def test_my_block_one_account_short_is_still_deducted(self):
+        """在售 359、簿里我这一档 358（刷新时序差 1 家）：刚写完的 90 秒里也要扣掉。
+
+        2026-12-15 线上：358 < 359 -> minus_me 认不出，主力价=我的价；「压价」每拍 -0.1。
+        现在允许差 2%（`MY_BLOCK_TOLERANCE_PCT`）以内，358 就是我的块。
+        """
+        book = ((round(price_of(self.OFFICIAL, 85.1), 8), 358),
+                (round(price_of(self.OFFICIAL, 85.0), 8), 97),
+                (round(price_of(self.OFFICIAL, 70.0), 8), 1000))
+        row = {"officialInputPerMtok": str(self.OFFICIAL), "pctOff": "85.1",
+               "askInputPerMtok": str(round(price_of(self.OFFICIAL, 85.1), 8)),
+               "enabled": True}
+        facts = sensing.build(
+            row, {"pricePointsIn": [list(x) for x in book]}, {}, "cbcn/glm-5.3",
+            my_live=359, my_total=573, mine_age=5.0, sales={},
+            prev_tier=358, prev_tier_pct=85.1, ref_min_units=30)
+        self.assertIsNotNone(facts)
+        self.assertEqual(facts.removed, 358, "358 家 ≈ 在售 359，必须当成我的块扣掉")
+        self.assertAlmostEqual(pct_of(self.OFFICIAL, facts.ref_price), 85.0, places=1)
+        self.assertEqual(facts.ref_units, 97)
+
 
 if __name__ == "__main__":
     unittest.main()
