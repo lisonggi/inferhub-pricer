@@ -13,7 +13,9 @@
       —— 熔断**按模型**记，且可以手动解除（`clear()`）；只拦让价、不拦涨价
     - 变点监管（连续同向变动 = 可疑）：同变化点检测思路，Page 1954
 
-这一层只有内部常数，没有用户设置。用户不该为了让系统别自杀而去配参数。
+这一层只有"价格异常"是内部常数（`MAX_BELOW_FLOOR_PP` 之类），其余的让价预算只记账不拦；
+熔断阈值可由用户设置（`halt_streak`：0 = 不熔断，默认 12），因为用户明确要求自己决定
+"连续让价多少次才熔断"。
 """
 from __future__ import annotations
 
@@ -28,7 +30,7 @@ from .price import pct_of
 # ---- 内部常数（不是用户设置）-----------------------------------------------
 MAX_CUT_TICKS_PER_MODEL_DAY = 30     # 单个模型一天累计最多让 30 格（= 3.0pp）
 MAX_CUT_TICKS_TOTAL_DAY = 200        # 全部模型一天累计最多让 200 格（= 20pp）
-MAX_DIRECTION_STREAK = 12            # 同一个模型在窗口内连续让价这么多次 -> 熔断等人工确认
+MAX_DIRECTION_STREAK = 12            # 默认熔断阈值（用户可在参数页改 halt_streak；0 = 不熔断）
 STREAK_WINDOW_SECONDS = 10 * 60      # "连续"的时间口径：10 分钟内。按"轮"计在实时模式下没有意义
 HALT_SECONDS = 30 * 60               # 熔断持续多久
 # 「目标价离谱」的判据（真砸价 / 算错了）。**必须用 pp 比，不能按"价格便宜百分之几"算**：
@@ -38,7 +40,20 @@ MAX_BELOW_FLOOR_PP = 3.0             # 比市场最低价那一档再便宜超�
 MAX_BELOW_FLOOR_RATIO = 0.5          # 目标价不到最低价的一半 -> 价格量级/字段混了
 
 
-def screen(decision, state: dict, now: Optional[float] = None):
+def halt_streak(cfg: Optional[dict]) -> int:
+    """用户设置的熔断阈值：0 = 不熔断；缺省 / 非法值按默认 12。"""
+    if not isinstance(cfg, dict):
+        return MAX_DIRECTION_STREAK
+    raw = cfg.get("halt_streak", MAX_DIRECTION_STREAK)
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        return MAX_DIRECTION_STREAK
+    return max(0, n)
+
+
+def screen(decision, state: dict, now: Optional[float] = None,
+           cfg: Optional[dict] = None):
     """把控制层的决定过一遍屏蔽器。返回 (最终决定, 是否被拦下的说明)。
 
     **「每天让价总量」不再拦人（2026-12-02 用户要求：不管让了多少，该让必须让）。**
@@ -51,6 +66,7 @@ def screen(decision, state: dict, now: Optional[float] = None):
     now = now if now is not None else time.time()
     if decision.action != SET or decision.target_pct_off is None:
         return decision, ""
+    limit = halt_streak(cfg)
 
     # ---- 一致性检查：目标价必须能由「事实」解释 --------------------------
     # 这一条比"限幅"更有用：它挡住的是"代码算错/字段读错"导致的荒谬目标，
@@ -114,12 +130,13 @@ def screen(decision, state: dict, now: Optional[float] = None):
     # 也一起拦下来，界面上就出现"明明该涨价，却说系统自己熔断了"的矛盾。
     # 熔断是**按模型**记的：某个模型连续让价不该把别的模型一起冻住。
     halts = store.setdefault("halted", {})
-    until = float(halts.get(decision.model) or 0)
-    if until > now and is_cut:
-        left = int(until - now)
-        return _hold(decision, Reason.HOLD_HALTED,
-                     f"这个模型连着好几轮往便宜里调，系统自己熔断了："
-                     f"还有 {left // 60} 分 {left % 60} 秒恢复（也可以一键解除）"), "halted"
+    if limit > 0:                       # 0 = 不熔断：连已有熔断记录也直接放行
+        until = float(halts.get(decision.model) or 0)
+        if until > now and is_cut:
+            left = int(until - now)
+            return _hold(decision, Reason.HOLD_HALTED,
+                         f"这个模型连着好几轮往便宜里调，系统自己熔断了："
+                         f"还有 {left // 60} 分 {left % 60} 秒恢复（也可以一键解除）"), "halted"
 
     models = store.setdefault("models", {})
     rec = models.get(decision.model) or {"cut_ticks": 0, "day": day}
@@ -139,31 +156,36 @@ def screen(decision, state: dict, now: Optional[float] = None):
     # 口径是**时间窗**，不是"轮数"：实时模式一拍 3 秒，按轮计会在 40 秒内就熔断。
     # 抬价不计入（它不烧预算、也不亏钱），窗口自己过期，不需要手工清零。
     streaks = store.setdefault("streaks", {})
-    if not is_cut or from_config:
+    if not is_cut or from_config or limit <= 0:
         # 你设的范围夹出来的价不算"跟风让价"，不涨连击（否则改一次范围就用光连击名额）
+        # 熔断关掉（halt_streak=0）时也不再累计
         return decision, ""
     raw = streaks.get(decision.model) or []
     hist = ([float(t) for t in raw] if isinstance(raw, list) else [])   # 兼容旧版的整数计数
     hist = [t for t in hist if now - t < STREAK_WINDOW_SECONDS]
     hist.append(now)
-    streaks[decision.model] = hist[-MAX_DIRECTION_STREAK:]
-    if len(hist) >= MAX_DIRECTION_STREAK:
+    streaks[decision.model] = hist[-limit:]
+    if len(hist) >= limit:
         halts[decision.model] = now + HALT_SECONDS
         streaks[decision.model] = []
         return _hold(decision, Reason.HOLD_HALTED,
                      f"这个模型 {STREAK_WINDOW_SECONDS // 60} 分钟内连着 "
-                     f"{MAX_DIRECTION_STREAK} 次往便宜里调，系统自己熔断 "
+                     f"{limit} 次往便宜里调，系统自己熔断 "
                      f"{HALT_SECONDS // 60} 分钟（可以一键解除）"), "streak"
     return decision, ""
 
 
-def halted_until(state: dict, model: str, now: Optional[float] = None) -> Optional[float]:
+def halted_until(state: dict, model: str, now: Optional[float] = None,
+                 cfg: Optional[dict] = None) -> Optional[float]:
     """这个模型现在在熔断期里吗（返回解除时刻；不在就是 None）。
 
     「熔断」是一个**持续状态**：连续同向改价太多轮触发，按模型记，默认 30 分钟，可以手动解除。
     它和「这一轮被拒绝」不是一回事 —— 防砸价 / 让价额度用完 / 价格异常都是当轮重新判的，
     没有需要"解除"的东西（所以界面上那个「解除熔断」按钮只对这个状态有效）。
+    `halt_streak=0`（不熔断）时一律返回 None。
     """
+    if cfg is not None and halt_streak(cfg) <= 0:
+        return None
     store = (state or {}).get("safety") or {}
     until = float(((store.get("halted") or {}).get(model)) or 0.0)
     now = now if now is not None else time.time()

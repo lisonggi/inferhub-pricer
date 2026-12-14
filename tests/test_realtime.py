@@ -587,6 +587,29 @@ class TestStreakWindow(unittest.TestCase):
         out, why = safety_mod.screen(self._cut(), state, now=self.NOW)
         self.assertEqual(why, "")
 
+    def test_gate_passes_halt_streak_from_config(self):
+        """配置里的 halt_streak 真的传到安全层：0 不熔断、2 连让两下就熔断。"""
+        now = time.time()
+
+        def ctx_for(state):
+            return Context(slug="cc", prefix="cc", by_uuid={}, by_upid={}, market={},
+                           my_live=1, my_total=1, store=Store(state), sales={},
+                           live=True, now=now, tick=Tick(), policy=Policy())
+
+        state = {}
+        pricing = Pricing(FakeHub(), cfg(halt_streak=0), state, LOG)
+        ctx = ctx_for(state)
+        for i in range(20):
+            out, why = pricing._gate(self._cut(), ctx, "cc/m1", None, now + i * 0.01)
+            self.assertEqual((out.action, why), ("set", ""))
+
+        state2 = {}
+        pricing2 = Pricing(FakeHub(), cfg(halt_streak=2), state2, LOG)
+        ctx2 = ctx_for(state2)
+        self.assertEqual(pricing2._gate(self._cut(), ctx2, "cc/m1", None, now)[1], "")
+        self.assertEqual(pricing2._gate(self._cut(), ctx2, "cc/m1", None, now + 0.01)[1],
+                         "streak")
+
 
 class TestConsoleWiring(unittest.TestCase):
     """开关打开后，控制台真的会起实时定价并拿到行（不是只有单元测试能跑）。"""

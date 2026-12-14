@@ -389,13 +389,14 @@ class Pricing:
         blocked = ""
         if not ctx.live:
             # 演练：只在副本上过屏蔽器 —— 让你看到"会不会被拦"，但绝不记账。
-            d, blocked = safety.screen(d, self._safety_copy(), now)
+            d, blocked = safety.screen(d, self._safety_copy(), now, cfg=self.cfg)
         else:
             d, blocked = self._gate(d, ctx, model_key, prev_rec, now)
 
         result = self._result(d, ctx, row, model_key, slug=ctx.slug, uuid=uuid, upid=upid)
         result.data_at = now
-        result.halted = safety.halted_until(self.state, model_key, now) is not None
+        result.halted = safety.halted_until(self.state, model_key, now,
+                                            cfg=self.cfg) is not None
         result.dumping = (d.reason is Reason.HOLD_SUSPICIOUS_FLOOR
                           or facts.market_flag in ("dump", "outlier"))
         result.action_label = control.short_label(d.reason, d.capped)
@@ -506,7 +507,7 @@ class Pricing:
                               control.text_for(Reason.HOLD_STALE_DATA),
                               f"数据已 {int(age)}s 旧：宁可不动，下一拍重读"), ""
 
-        return safety.screen(d, self.state, now)
+        return safety.screen(d, self.state, now, cfg=self.cfg)
 
     def _hold(self, d: Decision, reason: Reason, text: str, note: str = "",
               keep_target: bool = False) -> Decision:
@@ -563,7 +564,8 @@ class Pricing:
             pause_ready=fields.get("pauseReady"),
             pause_blocked=fields.get("pauseBlocked"),
             data_at=now, action_label="停售",
-            halted=safety.halted_until(self.state, model_key, now) is not None)
+            halted=safety.halted_until(self.state, model_key, now,
+                                       cfg=self.cfg) is not None)
 
     # -- 估计层 ------------------------------------------------------------
     def _estimate(self, ctx: Context, facts, model_key: str):

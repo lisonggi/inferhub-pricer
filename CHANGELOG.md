@@ -2,6 +2,28 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [7.1.4] - 2026-12-15
+
+### 熔断阈值可配置：可设「不熔断」或连续让价多少次
+
+需求（用户）：熔断机制自己可以设置，不熔断或者多少轮。
+
+改法：
+- 新增核心参数 `halt_streak`（配置键同名，默认 12，范围 0~1000，单位「次」）：
+  同一个模型在 10 分钟窗口内连续让价达到这个次数就熔断 30 分钟；`0 = 不熔断`。
+- `safety.screen()` / `safety.halted_until()` 接受 `cfg`，按 `halt_streak` 决定阈值；
+  `halt_streak=0` 时跳过已有熔断拦截与连击累计（预算记账照旧），行情/价格异常屏蔽不受影响。
+- 引擎两条路径都把配置传进安全层：整轮 `Pricing._gate` 与演练/试算副本。
+  行上的 `halted` 也随 `halt_streak=0` 归零（不再显示旧熔断徽标）。
+- 参数面板由 `/api/schema` 驱动，自动出现「熔断阈值（连续让价次数）」；
+  核心参数 10 -> 11；`config.example.json`、README、core-logic、glossary、AGENTS 同步。
+
+判据：`test_safety.py::TestHalt`（自定义 3 次触发 / 0 不熔断 / 0 绕过旧熔断记录）、
+`test_realtime.py::TestStreakWindow::test_gate_passes_halt_streak_from_config`、
+`test_params.py::TestSpecs::test_halt_streak_is_a_core_knob`。测试 673 -> 678。
+
+---
+
 ## [7.1.3] - 2026-12-14
 
 ### 「挡位」只跳到相邻的真实档；隔着 >5pp 的另一簇不再一把拽过去

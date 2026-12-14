@@ -171,6 +171,7 @@ docker run -d --name ih-pricer -p 8787:8787 -v "$PWD/data:/data" inferhub-pricer
 | `strategy_target` | `ref` | 目标：`high` 最高价 / `ref` 主力价 / `low` 最低价 |
 | `strategy_action` | `match` | 策略：`raise` 让价（更贵）/ `match` 同价 / `cut` 压价（更便宜） |
 | `strategy_unit` | `pct` | 幅度：`pct` 固定 0.1pp / `tier` 市场相邻真实档位 |
+| `halt_streak` | `12` | 熔断阈值（连续让价次数）：0 = 不熔断 |
 | `max_pct_off` | `98` | 最高折扣（护城河）：98 = 不低于官方价 2% |
 | `min_pct_off` | `50` | 最低折扣（最贵那一端） |
 | `min_price_pct_of_official` | `0.1` | 绝对底价（占官方价的百分比） |

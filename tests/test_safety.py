@@ -18,7 +18,7 @@ from inferhub_pricer.params import resolve                      # noqa: E402
 from inferhub_pricer.price import pct_of, price_of              # noqa: E402
 from inferhub_pricer.safety import (HALT_SECONDS,               # noqa: E402
                                     MAX_CUT_TICKS_PER_MODEL_DAY,
-                                    MAX_DIRECTION_STREAK, screen)
+                                    MAX_DIRECTION_STREAK, halted_until, screen)
 from tests.facts import make_est, make_facts                    # noqa: E402
 
 NOW = 1_700_000_000.0
@@ -299,3 +299,37 @@ class TestHalt(unittest.TestCase):
         out, why = screen(d, state, now=NOW)
         self.assertEqual((out.action, why), (HOLD, ""))
         self.assertEqual(state, {})
+
+    def test_custom_streak_limit_trips_at_configured_count(self):
+        """用户把阈值设成 3：第 3 次连续让价才熔断（不是固定 12）。"""
+        state = {}
+        d = deep_cut()
+        for i in range(2):
+            out, why = screen(d, state, now=NOW + i, cfg={"halt_streak": 3})
+            self.assertEqual((out.action, why), (SET, ""), f"第 {i + 1} 次不该熔断")
+        out, why = screen(d, state, now=NOW + 2, cfg={"halt_streak": 3})
+        self.assertEqual((out.action, why), (HOLD, "streak"))
+        self.assertIn("3 次", out.reason_text)
+        self.assertGreater(state["safety"]["halted"][d.model], NOW + 2)
+
+    def test_zero_means_never_halt(self):
+        """halt_streak=0 = 不熔断：让多少次都不触发，也不解除牛一分钱预算记账。"""
+        state = {}
+        d = deep_cut()
+        for i in range(50):
+            out, why = screen(d, state, now=NOW + i, cfg={"halt_streak": 0})
+            self.assertEqual((out.action, why), (SET, ""), f"第 {i + 1} 次不该被拦")
+        self.assertFalse(state.get("safety", {}).get("halted"))
+        self.assertGreater(state["safety"]["cut_ticks"], 0)
+        self.assertIsNone(halted_until(state, d.model, NOW + 1,
+                                       cfg={"halt_streak": 0}))
+
+    def test_zero_bypasses_an_old_halt_record(self):
+        """以前已经熔断过的模型，把阈值改成 0 之后立刻放行（不再被旧记录冻住）。"""
+        state = {}
+        d = deep_cut()
+        screen(d, state, now=NOW)                    # 先把"今天"写上（跨天会清空状态）
+        state["safety"]["halted"]["cc/m1"] = NOW + 600
+        out, why = screen(d, state, now=NOW + 1, cfg={"halt_streak": 0})
+        self.assertEqual((out.action, why), (SET, ""))
+        self.assertEqual(screen(d, state, now=NOW + 1)[1], "halted")   # 不传 cfg = 默认阈值仍拦

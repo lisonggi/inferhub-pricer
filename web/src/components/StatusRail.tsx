@@ -594,7 +594,7 @@ export function StatusRail(props: Props) {
               label="熔断"
               value={halted}
               tone="down"
-              title="系统自己熔断了（连续同向改价触发，默认 30 分钟）：可以手动解除，或等它自己到点"
+              title="系统自己熔断了（连续同向让价触发，阈值在参数页「熔断阈值」设置，0 = 不熔断）：可以手动解除，或等它自己到点"
             />
           )}
           {dumping > 0 && (

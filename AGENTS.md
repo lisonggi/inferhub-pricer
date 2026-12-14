@@ -322,11 +322,11 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 
 - 单模型最高出价 `model_max_pct_off`（`{"cbcn/glm-5.3": 99.9}`，支持通配符）不能删：
   有的模型本来就该打到 99.9，全局一刀切会把它卡死卖不出去
-- 只有四个参数管"钱"：`max_pct_off` / `min_pct_off`（折扣范围的两端，**默认值，不在参数面板**
+- 只有四个折扣/底价参数直接管"钱"：`max_pct_off` / `min_pct_off`（折扣范围的两端，**默认值，不在参数面板**
   —— 按模型的真实设置走「挂单决策」页的 `model_max_pct_off` / `model_min_pct_off`）、
   `min_price_pct_of_official`、`suspicious_price_pct_of_official`
-- 所有算法常数（EWMA 折扣、Page-Hinkley 阈值、压价预算、熔断阈值）
-  都是**内部常数**，不暴露给用户；用户只需要填 key + 选演练/实盘 + 选策略组合
+- 其余算法常数（EWMA 折扣、Page-Hinkley 阈值、压价预算）都是**内部常数**，不暴露给用户；
+  例外是熔断阈值 `halt_streak`（用户要求自己设：0 = 不熔断，默认 12 次 / 10 分钟窗口）
 
 ⚠ **"我占多数的档"不当主力价**（2026-11-30 用户拍板，6.2.0）：扣完自己以后，如果某一档
 剩下的对手**不到我这份挂单的 1/3**（`market.MY_TIER_RIVALS_PER_MINE`），这一档就不算市场
@@ -529,9 +529,9 @@ git push origin main; git push origin v4.6.1
 3. 删参数：从 `SPECS` 删掉即可，老 `config.json` 里的键由 `prune()` 自动丢弃并记日志
 4. 老配置缺新键由 `fill_defaults()` 补默认值（CLI 与 Console 都会走）
 5. 参数是用户的钱包：**默认值必须保守**（默认 `dry_run=true`）
-6. 核心参数只该跟"钱"有关，`tests/test_params.py` 钉着上限（现在 10 个：dry_run /
+6. 核心参数只该跟"钱"有关，`tests/test_params.py` 钉着上限（现在 11 个：dry_run /
    auto_run / interval_seconds / strategy_target / strategy_action / strategy_unit /
-   max_pct_off / min_pct_off / min_price_pct_of_official /
+   halt_streak / max_pct_off / min_pct_off / min_price_pct_of_official /
    suspicious_price_pct_of_official）
 7. 想在参数面板里藏掉某个键（只留内部默认值）：`Spec(..., hidden=True)` ——
    折扣范围就是这么处理的（`max_pct_off` / `min_pct_off` / 两张单模型表都 hidden，

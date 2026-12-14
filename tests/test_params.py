@@ -38,15 +38,28 @@ class TestSpecs(unittest.TestCase):
         self.assertEqual(BY_KEY["strategy_unit"].default, "pct")
 
     def test_core_is_small(self):
-        """核心参数只该跟"钱"有关：演练/自动跑/策略组合/底价/砸价线，不许再加。"""
-        self.assertLessEqual(len(CORE_KEYS), 10)
+        """核心参数只该跟"钱"有关：演练/自动跑/策略组合/底价/砸价线/熔断阈值，不许再加。"""
+        self.assertLessEqual(len(CORE_KEYS), 11)
         for key in ("dry_run", "auto_run", "strategy_target", "strategy_action",
-                    "strategy_unit", "min_price_pct_of_official",
+                    "strategy_unit", "halt_streak",
+                    "min_price_pct_of_official",
                     "suspicious_price_pct_of_official"):
             self.assertIn(key, CORE_KEYS)
         # AI 已经整层移除
         self.assertNotIn("ai_enabled", BY_KEY)
         self.assertNotIn("ai_prompt", BY_KEY)
+
+    def test_halt_streak_is_a_core_knob(self):
+        """熔断阈值可设：0 = 不熔断，默认 12，范围 0..1000。"""
+        spec = BY_KEY["halt_streak"]
+        self.assertEqual(spec.group, "core")
+        self.assertEqual(spec.default, 12)
+        self.assertEqual(spec.minimum, 0)
+        self.assertEqual(spec.maximum, 1000)
+        self.assertEqual(validate_patch({"halt_streak": 0}).applied["halt_streak"], 0)
+        self.assertEqual(validate_patch({"halt_streak": 3}).applied["halt_streak"], 3)
+        self.assertTrue(validate_patch({"halt_streak": -1}).errors)
+        self.assertTrue(validate_patch({"halt_streak": 1001}).errors)
 
     def test_total_count_stays_small(self):
         self.assertLessEqual(len(SPECS), 32)

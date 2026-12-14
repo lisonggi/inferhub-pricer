@@ -96,6 +96,10 @@ SPECS: Tuple[Spec, ...] = (
          "没有相邻档、或最近的档位隔着超过 5pp 时自动退回 0.1pp",
          options=_opt(("pct", "折扣 —— 固定 0.1pp"),
                       ("tier", "挡位 —— 市场相邻的真实档位"))),
+    Spec("halt_streak", 12, INT, "core", "熔断阈值（连续让价次数）",
+         "同一个模型在 10 分钟内连续往便宜里调这么多次就熔断 30 分钟。"
+         "0 = 不熔断。只算比市场最低价还深的让价，抬价不计",
+         minimum=0, maximum=1000, step=1, suffix="次"),
     Spec("max_pct_off", 98.0, FLOAT, "core", "最高折扣（全局）",
          "最多愿意打多少折扣。98 = 不低于官方价 2%；让到这里就不再往下让",
          minimum=50, maximum=99.9, step=0.1, suffix="%", hidden=True),
