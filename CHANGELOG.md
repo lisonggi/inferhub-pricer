@@ -2,6 +2,25 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [7.1.0] - 2026-12-14
+
+### 新增：SOCKS5 代理「测一下」（连通性探测）
+
+为什么：加了 `proxy_url` 之后只能等真正下发/读行情时才知道代理通不通；错了只看到
+一串传输层报错，分不清是代理没连上、认证失败、还是 TLS 被挡。
+
+怎么做：
+- `transport.probe_proxy(proxy, host, port=443, timeout=10)`：连代理 → SOCKS5 CONNECT
+  平台域名 → TLS 握手，返回耗时；**不发业务请求**，不占平台的 100 次/分钟额度。
+- 新增 `POST /api/proxy-test`（body 可带草稿 `proxy_url`；不带就用当前配置）。
+- 参数页 `proxy_url` 字段旁加「测一下」按钮，成功显示 `通 · host:port · Nms`，失败显示原因。
+- 密码一律经 `transport.mask_proxy()` 打码后才回给界面 / 日志（`user:***@host`）。
+
+判据：`tests/test_proxy.py`（解析 / 打码 / 空代理与坏协议不联网）、
+`tests/test_server.py::TestBasic::test_proxy_test_*`。测试 672 -> 674。
+
+---
+
 ## [7.0.1] - 2026-12-14
 
 ### 修部署脚本：`up -d` 在错误 compose 项目里跑，失败还会被 `| tail` 吞掉

@@ -7,6 +7,7 @@ import { useMemo, useState } from "react"
 import { Check, KeyRound, RotateCcw } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { api } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import type { Config, Schema, SchemaField } from "@/types"
 
@@ -26,6 +27,9 @@ export function SettingsPanel({ cfg, schema, dirty, saving, onChange, onSave, on
   const [keys, setKeys] = useState<Record<string, string>>({})
   // 数字字段的"正在打的字"：允许中间态（空、半截、越界），越界时给提示而不是吞掉
   const [draft, setDraft] = useState<Record<string, string>>({})
+  // SOCKS5 代理的连通性测试
+  const [proxyBusy, setProxyBusy] = useState(false)
+  const [proxyRes, setProxyRes] = useState<{ ok: boolean; text: string } | null>(null)
 
   const groups = useMemo(() => {
     if (!schema) return []
@@ -43,6 +47,23 @@ export function SettingsPanel({ cfg, schema, dirty, saving, onChange, onSave, on
   }
 
   const valueOf = (f: SchemaField) => cfg[f.key]
+
+  const testProxy = async () => {
+    setProxyBusy(true)
+    setProxyRes(null)
+    try {
+      const r = await api.proxyTest(String(cfg.proxy_url ?? ""))
+      setProxyRes(
+        r.ok
+          ? { ok: true, text: `通 · ${r.host}:${r.port} · ${r.ms}ms` }
+          : { ok: false, text: `失败：${r.error || "未知错误"}` }
+      )
+    } catch (e) {
+      setProxyRes({ ok: false, text: `失败：${(e as Error).message}` })
+    } finally {
+      setProxyBusy(false)
+    }
+  }
   const outOfRange = (f: SchemaField, raw: string): boolean => {
     if (f.kind !== "int" && f.kind !== "float" && f.kind !== "float?") return false
     const n = Number(raw)
@@ -196,7 +217,7 @@ export function SettingsPanel({ cfg, schema, dirty, saving, onChange, onSave, on
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-3 lg:flex-row">
-        {/* 密钥（平台 key / AI key 各一张卡） */}
+        {/* 密钥（平台 key） */}
         {secrets.length > 0 && (
         <div className="flex flex-col gap-2 lg:w-[300px] lg:shrink-0">
         {secrets.map((f) => {
@@ -277,6 +298,25 @@ export function SettingsPanel({ cfg, schema, dirty, saving, onChange, onSave, on
                       <span className="num text-[9px] text-muted-foreground">{f.key}</span>
                     </div>
                     {input(f)}
+                    {f.key === "proxy_url" && (
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px]">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-6 px-2 text-[10px]"
+                          disabled={proxyBusy}
+                          onClick={() => void testProxy()}
+                          title="连代理 → CONNECT 平台域名 → TLS 握手；只测连通性，不发业务请求、不改价"
+                        >
+                          {proxyBusy ? "测试中…" : "测一下"}
+                        </Button>
+                        {proxyRes && (
+                          <span className={proxyRes.ok ? "text-up" : "text-destructive"}>
+                            {proxyRes.text}
+                          </span>
+                        )}
+                      </div>
+                    )}
                     {f.hint && <p className="text-[10px] leading-snug text-muted-foreground">{f.hint}</p>}
                   </div>
                 ))}

@@ -32,6 +32,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
 
 from .__about__ import __version__ as VERSION
 from .api import PUBLIC_CATALOG_URL, ApiError, Hub, get_public_json, is_not_served
@@ -49,7 +50,7 @@ from .log import Log
 from .params import (effective_max_pct, effective_min_pct, global_combo, strategy_by_upstream,
                      SPECS, fill_defaults, prune, resolve, schema, validate_patch)
 from .price import PCT_MAX, PCT_MIN, TICK_PP, fmt, pct_of
-from .transport import RateLimiter
+from .transport import RateLimiter, mask_proxy, probe_proxy
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = PACKAGE_DIR.parent          # 从源码运行时 = 仓库根目录
@@ -779,6 +780,26 @@ class Console:
         }
         self._verify = (time.time(), info)
         return info
+
+    def proxy_test(self, proxy_url: Optional[str] = None) -> dict:
+        """测一下当前（或传入的）SOCKS5 代理：连代理 -> CONNECT 平台域名 -> TLS 握手。
+
+        只探测连通性，不发业务请求（不占平台的 100 次/分钟额度）。
+        返回 ok/失败原因，密码一律打码。
+        """
+        raw = proxy_url if proxy_url is not None else self.cfg.get("proxy_url") or ""
+        proxy = str(raw).strip()
+        shown = mask_proxy(proxy) if proxy else ""
+        if not proxy:
+            return {"ok": False, "proxy": "", "error": "没有配置代理（留空 = 直连）"}
+        base = str(self.cfg.get("base_url") or "https://inferhub.dev/api")
+        host = urlsplit(base).hostname or "inferhub.dev"
+        try:
+            out = probe_proxy(proxy, host, 443, timeout=10.0)
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "proxy": shown, "host": host, "error": str(e)}
+        out["proxy"] = shown
+        return out
 
     # ---------- 公开行情 ----------
     def _my_positions(self) -> dict:
@@ -2184,6 +2205,8 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body()
 
         def handle():
+            if path == "/api/proxy-test":
+                return self._json(CONSOLE.proxy_test(body.get("proxy_url")))
             if path == "/api/run":
                 return self._json(CONSOLE.start_run(live_requested=bool(body.get("live")),
                                                     force_dry=bool(body.get("dry"))))

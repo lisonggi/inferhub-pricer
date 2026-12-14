@@ -74,6 +74,12 @@ export const api = {
       }`
     ),
   verify: () => req<AccountInfo>("/api/verify"),
+  /** 测一下 SOCKS5 代理（连代理 -> CONNECT 平台域名 -> TLS 握手），不发业务请求 */
+  proxyTest: (proxyUrl: string) =>
+    req<{ ok: boolean; proxy?: string; host?: string; port?: number; ms?: number; error?: string }>(
+      "/api/proxy-test",
+      { method: "POST", body: JSON.stringify({ proxy_url: proxyUrl }) }
+    ),
   config: () => req<Config>("/api/config"),
   saveConfig: (patch: Partial<Config>) =>
     req<{ applied: Record<string, unknown>; rejected: string[]; config: Config }>("/api/config", {

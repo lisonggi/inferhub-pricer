@@ -144,6 +144,43 @@ def _socks5_open(proxy: str, target_host: str, target_port: int,
         raise
 
 
+def mask_proxy(proxy: str) -> str:
+    """把密码打码后再给界面 / 日志看（绝不回传明文）。"""
+    text = str(proxy or "").strip()
+    try:
+        p = urlsplit(text)
+    except Exception:  # noqa: BLE001
+        return text
+    if not p.hostname:
+        return text
+    hostport = p.hostname + (f":{p.port}" if p.port else "")
+    user = unquote(p.username or "")
+    auth = f"{user}:***@" if user else ""
+    return f"{p.scheme}://{auth}{hostport}"
+
+
+def probe_proxy(proxy: str, host: str, port: int = 443, timeout: float = 10.0) -> dict:
+    """测一下 SOCKS5：连代理 -> CONNECT 目标域名 -> TLS 握手。
+
+    只做连通性探测，不发业务请求（不占平台的 100 次/分钟额度）。
+    失败时抛异常，错误信息直接给界面看（"SOCKS5 用户名/密码认证失败" 之类）。
+    """
+    if not str(proxy or "").strip():
+        raise RuntimeError("没有配置代理（留空 = 直连）")
+    started = time.time()
+    sock = _socks5_open(proxy, host, int(port), timeout)
+    try:
+        ctx = ssl.create_default_context()
+        sock = ctx.wrap_socket(sock, server_hostname=host)
+        return {"ok": True, "host": host, "port": int(port),
+                "ms": int((time.time() - started) * 1000)}
+    finally:
+        try:
+            sock.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 class _SocksHTTPSConnection(http.client.HTTPSConnection):
     """走 SOCKS5 的 HTTPS keep-alive 连接（标准库没有，自己接一层）。"""
 

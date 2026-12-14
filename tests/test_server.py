@@ -273,6 +273,18 @@ class TestBasic(ServerTestBase):
         self.assertEqual(self.get("/api/config")["suspicious_price_pct_of_official"], 100.0)
         self.put("/api/config", {"max_pct_off": 50})
 
+    def test_proxy_test_without_proxy(self):
+        out = self.post("/api/proxy-test", {"proxy_url": ""})
+        self.assertFalse(out["ok"])
+        self.assertIn("没有配置代理", out["error"])
+
+    def test_proxy_test_rejects_bad_scheme(self):
+        # 坏地址在 parse_proxy 就拒掉，不会真的去连
+        out = self.post("/api/proxy-test", {"proxy_url": "http://10.0.0.1:1080"})
+        self.assertFalse(out["ok"])
+        self.assertIn("socks5", out["error"].lower())
+        self.assertNotIn("10.0.0.1", out.get("error") or "")
+
     def test_gear_switch_bumps_the_version_but_saving_everything_does_not(self):
         """换档位 = 一条新指令（版本号 +1）；参数页"整份保存"不该重置任何东西。
 
