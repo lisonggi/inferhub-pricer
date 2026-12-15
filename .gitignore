@@ -8,6 +8,8 @@ config.*.json
 # ===== 运行数据 =====
 state.json
 state.json.tmp*
+account_pool.json
+account_pool.json.tmp*
 pricing.log.jsonl
 pricing.log.jsonl.1
 demo.log.jsonl

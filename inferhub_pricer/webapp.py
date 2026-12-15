@@ -37,6 +37,7 @@ from urllib.parse import urlsplit
 from .__about__ import __version__ as VERSION
 from .api import PUBLIC_CATALOG_URL, ApiError, Hub, get_public_json, is_not_served
 from . import income as income_mod
+from . import account_pool as account_pool_mod
 from . import analysis as analysis_mod
 from . import timeline as timeline_mod
 from . import bounds as bounds_mod
@@ -392,10 +393,17 @@ class Console:
             [Path(log_path + ".1"), Path(log_path)] if log_path else [])
         self.session = None                  # 实时定价（realtime_repricing 打开时才有）
         self._session_sig = self._conn_sig()  # 这拍 session 用的连接指纹（换 key 要对不上）
+        # 备用账号池：本地 token + 只监控少量号的额度，低阈值自动补号
+        self.account_pool = account_pool_mod.AccountPoolStore(
+            DATA_DIR / "account_pool.json")
+        self.pool_guard = account_pool_mod.AccountPoolGuard(
+            self.account_pool, self.get_hub, lambda: self.cfg, self.log)
         threading.Thread(target=self._auto_loop, name="auto-pricer", daemon=True).start()
         threading.Thread(target=self._pause_loop, name="pause-watcher", daemon=True).start()
         threading.Thread(target=self._desk_loop, name="desk-tick", daemon=True).start()
         threading.Thread(target=self._session_loop, name="pricing-session", daemon=True).start()
+        if self.persist and not self.demo:
+            threading.Thread(target=self._pool_loop, name="account-pool", daemon=True).start()
 
     # ---------- 实时定价：一个开关，两条路 ----------
     def _realtime(self) -> bool:
@@ -743,6 +751,11 @@ class Console:
         """
         for key in ("models", "paused", "learning", "supply", "ai"):
             self.state.pop(key, None)
+        try:
+            self.account_pool.clear_monitored()
+            self.pool_guard.reset()
+        except Exception:  # noqa: BLE001
+            pass
         self.log.info("换了 API key（账户变了）：上一家的价格记忆 / 停售 / 学习 / 成交水位已清空")
 
     def retire_stale_session(self) -> bool:
@@ -938,6 +951,31 @@ class Console:
         self.log.warn(f"已删除账号 {len(ids)} 个: {out}")
         self.bump()
         return out
+
+    # -- 备用账号池 --------------------------------------------------------
+    def pool_snapshot(self) -> dict:
+        return self.account_pool.snapshot()
+
+    def pool_add_tokens(self, slug: str, keys: str) -> dict:
+        out = self.account_pool.add_tokens(slug, keys)
+        if out.get("added"):
+            self.log.info(f"备用账号池：加入 {out['added']} 个 token"
+                          f"（{slug}）；重复 {out.get('duplicates', 0)} 个")
+        return out
+
+    def pool_remove_tokens(self, ids) -> dict:
+        n = self.account_pool.remove_tokens(ids)
+        if n:
+            self.log.info(f"备用账号池：删掉 {n} 个备用 token")
+        return {"removed": n}
+
+    def pool_config(self, slug: str, **patch) -> dict:
+        conf = self.account_pool.set_upstream(slug, **patch)
+        self.log.info(f"备用账号池配置（{slug}）：{conf}")
+        return conf
+
+    def pool_check(self) -> dict:
+        return {"results": self.pool_guard.check(force=True)}
 
     def account_delete_invalid(self, slug: str) -> dict:
         if not slug:
@@ -1891,6 +1929,21 @@ class Console:
             self._wake.clear()
 
     # ---------- 停售期间的主动探测 ----------
+    def _pool_loop(self) -> None:
+        """备用账号池：只查监控中的少量账号，低额度就补号（每 5 秒看一眼配置）。
+
+        真正的频率由每个 upstream 的 `checkSeconds` 决定（默认 15 秒）。
+        默认不扫全部账号 —— `check()` 只对 `monitored` 里的 id 调一次
+        `/publisher/providers/usage-windows?ids=...`。
+        """
+        while True:
+            try:
+                if self.cfg.get("api_key") and not self.demo:
+                    self.pool_guard.check()
+            except Exception as e:  # noqa: BLE001
+                self.log.warn(f"备用账号池检查失败：{type(e).__name__}: {e}")
+            time.sleep(5.0)
+
     def _pause_loop(self) -> None:
         """停售期间每 PAUSE_PROBE 秒探一次市场：价一回来就立刻恢复竞价。
 
@@ -2187,6 +2240,8 @@ class Handler(BaseHTTPRequestHandler):
                     (q.get("upstream") or [""])[0]))
             if path == "/api/accounts":
                 return self._json(CONSOLE.accounts((q.get("slug") or [""])[0]))
+            if path == "/api/pool":
+                return self._json(CONSOLE.pool_snapshot())
             if path == "/api/logs":
                 return self._json(CONSOLE.logs(int((q.get("since") or ["0"])[0])))
             if path == "/api/events":
@@ -2273,6 +2328,21 @@ class Handler(BaseHTTPRequestHandler):
                     body.get("minutes")))
             if path == "/api/accounts/delete-invalid":
                 return self._json(CONSOLE.account_delete_invalid(str(body.get("slug") or "")))
+            # ---- 备用账号池 ----
+            if path == "/api/pool/tokens":
+                return self._json(CONSOLE.pool_add_tokens(str(body.get("slug") or ""),
+                                                          str(body.get("keys") or "")))
+            if path == "/api/pool/delete":
+                return self._json(CONSOLE.pool_remove_tokens(body.get("ids") or []))
+            if path == "/api/pool/config":
+                return self._json(CONSOLE.pool_config(
+                    str(body.get("slug") or ""),
+                    enabled=body.get("enabled"),
+                    target=body.get("target"),
+                    minRemaining=body.get("minRemaining"),
+                    checkSeconds=body.get("checkSeconds")))
+            if path == "/api/pool/check":
+                return self._json(CONSOLE.pool_check())
             if path == "/api/auto":
                 CONSOLE.update_cfg({"auto_run": bool(body.get("enabled"))})
                 return self._json(CONSOLE.status())

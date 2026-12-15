@@ -196,6 +196,27 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ slug }),
     }),
+
+  // ---- 备用账号池（本地 token，低额度自动补号）----
+  pool: () => req<PoolSnapshot>("/api/pool"),
+  poolAddTokens: (p: { slug: string; keys: string }) =>
+    req<{ added: number; duplicates: number }>("/api/pool/tokens", {
+      method: "POST",
+      body: JSON.stringify(p),
+    }),
+  poolDeleteTokens: (ids: string[]) =>
+    req<{ removed: number }>("/api/pool/delete", {
+      method: "POST",
+      body: JSON.stringify({ ids }),
+    }),
+  poolConfig: (p: {
+    slug: string
+    enabled?: boolean
+    target?: number
+    minRemaining?: number
+    checkSeconds?: number
+  }) => req<PoolUpstreamConf>("/api/pool/config", { method: "POST", body: JSON.stringify(p) }),
+  poolCheck: () => req<{ results: PoolCheckResult[] }>("/api/pool/check", { method: "POST" }),
 }
 
 export interface CapsResult {
@@ -234,6 +255,61 @@ export interface ProviderAccount {
 export interface AccountList {
   accounts: ProviderAccount[]
   total: number
+}
+
+export interface PoolBackupToken {
+  id: string
+  slug: string
+  /** 只给掩码，完整 token 永不返回 */
+  hint: string
+  addedAt: number | null
+}
+
+export interface PoolUpstreamConf {
+  enabled: boolean
+  /** 目标：这条 upstream 要保持多少个「额度够用」的账号（大多 1） */
+  target: number
+  /** 剩余积分低于这个数就提前补号 */
+  minRemaining: number
+  /** 多久检查一次监控账号的额度（秒） */
+  checkSeconds: number
+}
+
+export interface PoolMonitored {
+  id: string
+  name: string
+  remaining: number | null
+  healthy: boolean
+  why: string
+}
+
+export interface PoolUpstreamStats {
+  checkedAt: number
+  healthy: number
+  target: number
+  minRemaining: number
+  monitored: PoolMonitored[]
+  added: Array<{ id: string; hint: string }>
+  error: string
+  live: boolean
+}
+
+export interface PoolSnapshot {
+  path: string
+  upstreams: Record<string, PoolUpstreamConf>
+  tokens: PoolBackupToken[]
+  monitored: Record<string, string[]>
+  stats: Record<string, PoolUpstreamStats>
+  events: Array<{ ts: number; slug: string; level: string; text: string }>
+}
+
+export interface PoolCheckResult {
+  slug: string
+  ok: boolean
+  healthy?: number
+  target?: number
+  error?: string
+  monitored?: PoolMonitored[]
 }
 
 export interface RecheckResult {

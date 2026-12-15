@@ -147,14 +147,18 @@ class FakeHub:
 
     def add_providers(self, slug, keys, label_prefix=""):
         self.calls += 1
-        n = len([x for x in (keys or "").splitlines() if x.strip()])
-        for _ in range(n):
+        lines = [x for x in (keys or "").splitlines() if x.strip()]
+        results = []
+        for line in lines:
+            pid = f"acc-{len(self.accounts_data)}"
             self.accounts_data.append({
-                "id": f"acc-{len(self.accounts_data)}", "displayName": label_prefix or "acc",
+                "id": pid, "displayName": label_prefix or "acc",
                 "upstreamSlug": slug, "enabled": True, "apiKeyCheckStatus": "ok",
                 "observedUsedPct": 0, "enabledModelCount": 1})
-        self.added = n
-        return {"created": n, "failed": 0, "results": []}
+            results.append({"index": len(results), "keyHint": line[:6], "ok": True,
+                            "providerId": pid, "error": None})
+        self.added = len(lines)
+        return {"created": len(lines), "failed": 0, "results": results}
 
     def update_provider(self, provider_id, label=None, enabled=None):
         self.calls += 1

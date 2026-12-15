@@ -429,7 +429,7 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 
 ### 2.4 凭据与数据
 
-- `config.json`（含真实 API key）、`state.json`、`*.log.jsonl` **绝不入库**（见 `.gitignore`）
+- `config.json`（含真实 API key）、`state.json`、`*.log.jsonl`、`account_pool.json` **绝不入库**（见 `.gitignore`）
 - 一次性的探测/调试脚本**用完就删**，不要 `git add`（`.gitignore` 已挡 `_*.py` / `_*.sh` / `_*.txt`）
 - 日志/接口返回里**不要**打印 key、email、cookie
 - 控制台默认只绑 `127.0.0.1`；绑非本机地址时强制 token
@@ -476,6 +476,7 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 | `inferhub_pricer/ladder.py` | 撮合簿解析 `[(价位, 卖家数)]`（`build_ladder` 只是 `market.minus_me` 的包装） | **不能去重**：最低价那档的家数才是"货多不多" |
 | `inferhub_pricer/price.py` | pctOff ↔ 价格、0.1 格取整、`finalize_pct`（夹进区间 + 吸附） | 所有价格必须落回 0.1 网格 |
 | `inferhub_pricer/pool.py` | **账号池唯一口径**：`aggregate(rows, summary, now, windows)` -> 账号数 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分 | 纯函数无 IO；计数用平台摘要，剩余积分按**每个账号的全部额度窗口**算（`usage-windows`；账号行只有其中一个窗口）；只做展示 |
+| `inferhub_pricer/account_pool.py` | **备用账号池**：本地 token（`account_pool.json`，不入库）+ 只查监控中的少量号 + 低额度自动补号 | 只加不停；演练不补号；换 key 清监控 id |
 | `inferhub_pricer/pause.py` | 停售：`PauseRecord`/`PauseStore`/`should_resume`/`status_text`/`row_fields` | **「回升一格就恢复」只此一份**；引擎与控制台都只调它 |
 | `inferhub_pricer/store.py` | **跨轮记忆的记录**：`ModelRecord`/`ManualRecord`/`RecheckRecord`/`Ledger` + `Store(state)` + `prune()`（顺手清老版本残留）+ 策略版本号 | 记录形状与过期规则只在这里；引擎里不许再 `setdefault(...)` 摸 state |
 | `inferhub_pricer/strategy.py` | **策略组合按平台落地**：`adopt()` 对齐每个平台该用的组合（换策略**不解锁**手动价） | 整轮/实时都调它；规则不许写第二份 |
@@ -633,7 +634,7 @@ https://ihub.iioooo.cn     ← 公网，HTTP Basic Auth
 | 编排 | **线上实际跑的那套在 `/root/mig/stack/docker-compose.yml`**（project `prod`，service `inferhub-pricer`）；`/opt/inferhub-pricer/docker-compose.yml` 只用于 `build`。`_deploy.sh` 会读容器标签自动找对项目再 `up -d`（别再直接在 /opt 里 `up`：container_name 冲突会失败且被 `| tail` 吞掉） |
 | 部署脚本 | `/opt/inferhub-pricer/_deploy.sh`（部署前会 `cp -a data` 到 `data.bak.<时间戳>`） |
 | 部署用 Dockerfile | `/opt/inferhub-pricer/Dockerfile.deploy`（**不在仓库里**，见 §10.5） |
-| 配置 / 状态 / 日志 | `/opt/inferhub-pricer/data/` → 容器内 `/data/`（`config.json` / `state.json` / `pricing.log.jsonl`） |
+| 配置 / 状态 / 日志 | `/opt/inferhub-pricer/data/` → 容器内 `/data/`（`config.json` / `state.json` / `pricing.log.jsonl` / `account_pool.json`） |
 | 数据备份 | `/opt/inferhub-pricer/data.bak.<时间戳>`（每次部署自动一份，**已经有 40+ 份，定期清最老的**） |
 | 镜像 | `inferhub-pricer:latest`（上一版留 `inferhub-pricer:prev`） |
 | 容器环境 | `TZ=Asia/Shanghai`、`INFERHUB_DATA_DIR=/data`、`INFERHUB_WEB_DIST=/app/web/dist` |
@@ -798,6 +799,7 @@ proxy_url = ""                  # SOCKS5 代理；留空 = 直连
 | 看自己的实测成交 | 决策台右栏「实测成交」：这个模型在每个价位挂了几小时、出了几单（只记自己的成交） |
 | 封顶的模型想再便宜一点 | 工具条「封顶的 N 个 → 放到 99.9%」（= 把它们的最高折扣放开） |
 | 看账号池 / 清掉失效账号 | 账号栏左侧「账号 / 在售 / 有效 / 失效 / 耗尽」+「清除失效」按钮 |
+| 用最少的号保持「一直有货」 | 「账号管理」→「备用账号池」：粘 token（只存本机 `data/account_pool.json`）、设目标（大多 1）和低额度阈值；引擎只频繁查监控中的少量号，低了就加新号，只加不停 |
 | 只读看一遍（不改价、不写状态） | 状态条「刷新」 |
 | 真的跑一轮 | 状态条「跑一轮」（只在实盘模式出现） |
 | 命令行跑一轮 | `python -m inferhub_pricer.cli --once`（加 `--live` 才真下发） |

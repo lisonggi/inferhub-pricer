@@ -2,6 +2,40 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [7.3.0] - 2026-12-15
+
+### 备用账号池：只监控少量号，低额度自动补号（只加不停）
+
+需求（用户）：增加号池功能，可用积分不足时自动从号池 token 补充；可设目标数量（大多 1）；
+为了避免空档期，积分低于阈值就提前补。场景：对手自动化程序会压价，要用最少的号保证自己的
+挂单价一直在市场里（不能因为额度抽干而消失）。
+
+实现（用户拍板的三个口径）：
+- token 在**账号管理页粘贴**，保存在本机 `data/account_pool.json`（`.gitignore` 已挡；接口只回掩码）；
+- 目标数量按**每条 upstream 的可用账号数**算（默认 1）；
+- 低额度时**只加新号，不停旧号**（旧号剩余额度继续用）。
+
+新增 `account_pool.py`：
+- `AccountPoolStore`：token 池 + 每条 upstream 的 `enabled/target/minRemaining/checkSeconds`；
+- `AccountPoolGuard`：只对**监控中的少量 providerId** 调
+  `/publisher/providers/usage-windows?ids=...`（一次批量读），不扫全部账号；
+  剩余积分低于阈值或号失效/抽干/冷却 -> 从池里取一个 token，
+  `POST /publisher/providers` 加新号（平台返回 providerId 后纳入监控）；
+- 监控为空时先把最新的 1 个可用账号纳入，不额外加号；
+- 刚补的新号 180 秒内视为健康（平台列表/额度读得慢，避免同一拍连补多个）；
+- 演练模式只检查不补号；换 key 清掉旧账户的监控 id（token 保留）。
+
+控制台：
+- `GET /api/pool` / `POST /api/pool/tokens|delete|config|check`；
+- 「账号管理」顶部新增「备用账号池」：开关、目标、阈值、粘贴 token、立即检查、
+  监控账号的剩余积分/健康状态、备用 token 数量；
+- 后台线程每 5 秒看一次配置，每 upstream 按 `checkSeconds`（默认 15 秒）检查。
+
+测试 686 -> 694（`tests/test_account_pool.py` 8 条：掩码/去重、配置边界、先监控现有号、
+低额度补号、只查监控 id、演练不补、新号不重复补、没有 token 不空转）。
+
+---
+
 ## [7.2.2] - 2026-12-15
 
 ### 不再把自己当主力价：在售 359 / 簿里 358 要认得出是我
