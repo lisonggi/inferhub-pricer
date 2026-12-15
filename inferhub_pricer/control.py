@@ -28,7 +28,7 @@
 
 锚点不再硬造 `主力 ± 0.1/0.3pp` 的孤立价，而是**就近取一个真实档位**
 （`anchor_pct(..., ladder)`，ladder = 对手簿里剔掉僵尸单之后的真实价位，
-并已按用户的「折扣范围」过滤）：
+用户的折扣范围只做最后一道夹子，不提前删市场档位）：
 
     最高价 = 最贵的真实档；没有真实档时 = 主力 − 0.3pp
     主力价 = sensing 算出的主力价那一档
@@ -338,7 +338,7 @@ def anchor_pct(target: str, action: str, unit: str,
                lo: Optional[float] = None, hi: Optional[float] = None) -> Optional[float]:
     """组合算出来的落点（折扣 %）。
 
-    `ladder` = 市场里**真实存在**的价位（折扣 %，升序 = 从贵到便宜，已按折扣范围过滤）。
+    `ladder` = 市场里**真实存在**的价位（折扣 %，升序 = 从贵到便宜）。
     `lo` / `hi` = 这个模型允许的折扣区间（最高折扣 / 最低折扣），只在书里没有真实档时兜底。
 
     目标先选一个 base，再按策略/幅度挪一格：
@@ -491,7 +491,7 @@ def decide(facts, est, p: dict) -> Decision:
     # 锚点一次算好并挂到 base 上：后面任何一条早退分支（手动锁）界面上都能看到
     # "这个组合本来该落在哪一格"。
     anchor = anchor_pct(target, action, unit, ref_pct, floor_pct,
-                        _ladder(facts, bounds), bounds.lo, bounds.hi)
+                        _ladder(facts), bounds.lo, bounds.hi)
     base = replace(base, anchor_pct_off=anchor)
     who = f"「{label}」"
 
@@ -593,18 +593,24 @@ def _bounds(facts, p: dict) -> Bounds:
                              min_pct_off=p.get("min_pct_off"))
 
 
-def _ladder(facts, bounds: Bounds) -> tuple:
-    """对手簿里**真实存在**的价位（折扣 %），只保留在折扣范围内的那些。
+def _ladder(facts) -> tuple:
+    """对手簿里**真实存在**的价位（折扣 %，升序）。
 
     档位"就近取一个挡位"就落在这上面（`anchor_pct`）。用的是 `clean_book`
     （已经剔掉恶意竞价/僵尸挂单），否则档位会落到一条没人真在卖的僵尸价上。
+
+    ⚠ **不按用户的折扣范围过滤**（2026-12-15 线上教训）：范围是护栏（最后夹住落点），
+    不是"把范围外的市场档位从市场里删掉"。以前在选基准档前就把范围外的档过滤掉：
+    市场最低价 90%、用户最高折扣 89.9% 时，90% 那档被删掉 → "最低价"落到下一档
+    85.1% -> 压价兜底 85.2%，把价**抬高**到 85.2%（用户要的是夹在 89.9%）。
+    现在先按真实市场算锚点（最低价 90% -> 压价 90.1%），再由 bounds 夹到 89.9%。
     """
     out = []
     for price, count in facts.clean_book or ():
         if not price or not count:
             continue
         pct = pct_of(facts.official, price)
-        if pct is None or not bounds.fits(pct):
+        if pct is None:
             continue
         out.append(round(float(pct), 1))
     return tuple(sorted(set(out)))

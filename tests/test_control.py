@@ -451,4 +451,42 @@ class TestComboLandsOnRealTiers(unittest.TestCase):
         self.assertAlmostEqual(d.target_pct_off, 90.0, places=1)
         self.assertTrue(d.capped)
 
+    def test_lowest_cut_tier_is_clamped_by_max_pct_off_not_jumped_dearer(self):
+        """2026-12-15 线上：最低价 90%、最高折扣 89.9%、「最低价·压价·挡位」。
+
+        市场真实最低档 90% 不能被范围提前删掉；锚点应是 90% 压一格 = 90.1%，
+        再被范围夹到 89.9%。我本来就在 89.9% -> 封顶不动，不能抬到 85.2%。
+        """
+        facts = make_facts(official=10.0, my_pct=89.9, my_live=1,
+                           book=((1.01, 1), (1.0, 7), (1.48, 8)))   # 89.9%(我) / 90% / 85.2%
+        params = S("low", "cut", "tier", min_pct_off=50.0, max_pct_off=89.9)
+        d = run(facts, params)
+        self.assertEqual(d.action, HOLD)
+        self.assertEqual(d.reason, Reason.HOLD_AT_THRESHOLD)
+        self.assertAlmostEqual(d.anchor_pct_off, 90.1, places=1)
+        self.assertTrue(d.capped)
+        self.assertIn("89.9", d.reason_text)
+
+    def test_lowest_cut_tier_moves_to_the_cap_when_i_am_dearer(self):
+        """同场景我当前更贵（88.0%）：应压到 89.9%（范围上界），不是跳回 85.2%。"""
+        facts = make_facts(official=10.0, my_pct=88.0, my_live=1,
+                           book=((1.2, 1), (1.0, 7), (1.48, 8)))    # 88.0%(我) / 90% / 85.2%
+        params = S("low", "cut", "tier", min_pct_off=50.0, max_pct_off=89.9)
+        d = run(facts, params)
+        self.assertEqual((d.action, d.reason), (SET, Reason.UNDERCUT))
+        self.assertAlmostEqual(d.target_pct_off, 89.9, places=1)
+        self.assertTrue(d.capped)
+        self.assertIn("89.9", d.reason_text)
+
+    def test_high_target_is_clamped_at_min_pct_off_not_skipped_dearer(self):
+        """「最高价」同理：最贵的真实档在范围外（低于最低折扣）时，夹到边界，
+        不能跳过它去选更便宜、范围里的下一档。"""
+        facts = make_facts(official=10.0, my_pct=92.0, my_live=1,
+                           book=((1.2, 1), (1.5, 7), (1.6, 8)))     # 最高档 85% 低于 lo=88
+        params = S("high", "match", "pct", min_pct_off=88.0, max_pct_off=99.0)
+        d = run(facts, params)
+        self.assertEqual(d.action, SET)
+        self.assertAlmostEqual(d.target_pct_off, 88.0, places=1)
+        self.assertEqual(d.reason, Reason.RAISE_MARKET)
+
 
