@@ -293,8 +293,9 @@ class TestHalt(unittest.TestCase):
 
     def test_halt_does_not_touch_holds(self):
         """本来就是 HOLD 的行不该去碰熔断状态。"""
-        facts = make_facts(book=())
+        facts = make_facts(my_pct=60.0, book=((0.2, 3),), sus_pct=3.0)
         d = decide(facts, make_est(facts.model), P())
+        self.assertEqual(d.action, HOLD)
         state = {}
         out, why = screen(d, state, now=NOW)
         self.assertEqual((out.action, why), (HOLD, ""))

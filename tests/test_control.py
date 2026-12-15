@@ -182,8 +182,11 @@ class TestSelfRemoval(unittest.TestCase):
     """
 
     def test_whole_tier_was_me_so_there_is_no_competition(self):
+        """整档都是我 -> 没有对手 -> 设到这个模型允许的最低价（最高折扣）。"""
         d = run(make_facts(my_pct=80.0, book=((2.0, 54),), my_live=54))
-        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_NO_COMPETITION))
+        self.assertEqual((d.action, d.reason), (SET, Reason.SET_LOWEST))
+        self.assertAlmostEqual(d.target_pct_off, 98.0, places=1)
+        self.assertTrue(d.capped)
 
     def test_rivals_sharing_my_price_keep_the_tier(self):
         f = make_facts(my_pct=80.0, book=((2.0, 100),), my_live=54)
@@ -228,9 +231,34 @@ class TestSelfRemoval(unittest.TestCase):
 class TestProtections(unittest.TestCase):
     """保护：砸价不跟；零星僵尸单忽略。"""
 
-    def test_no_rivals_holds(self):
-        d = run(make_facts(book=()))
-        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_NO_COMPETITION))
+    def test_no_rivals_sets_the_lowest_allowed_price(self):
+        """没有对手 -> 不再原地不动，设到折扣范围最便宜的一端。"""
+        d = run(make_facts(book=()), P(max_pct_off=89.9))
+        self.assertEqual((d.action, d.reason), (SET, Reason.SET_LOWEST))
+        self.assertAlmostEqual(d.target_pct_off, 89.9, places=1)
+        self.assertTrue(d.capped)
+        self.assertTrue(d.range_clamped)
+        self.assertIn("没有别的卖家", d.reason_text)
+
+    def test_no_rivals_already_at_the_lowest_holds_capped(self):
+        d = run(make_facts(my_pct=89.9, book=()), P(max_pct_off=89.9))
+        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_AT_THRESHOLD))
+        self.assertTrue(d.capped)
+
+    def test_no_rivals_still_respects_manual_price(self):
+        """手动 > 范围 > 策略：有手动锁时，没对手也不改价。"""
+        f = make_facts(my_pct=80.0, book=())
+        f.manual_pct, f.manual_until = 80.0, time.time() + 600
+        d = run(f, P(max_pct_off=89.9))
+        self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_MANUAL))
+        self.assertIsNone(d.target_pct_off)
+
+    def test_no_rivals_absolute_floor_caps_the_lowest(self):
+        """最低价也要被绝对底价 / 平台价夹住，不能低于护栏。"""
+        f = make_facts(official=10.0, my_pct=80.0, book=())
+        d = run(f, P(max_pct_off=99.9, min_price_pct_of_official=10.0))
+        self.assertEqual((d.action, d.reason), (SET, Reason.SET_LOWEST))
+        self.assertAlmostEqual(d.target_pct_off, 90.0, places=1)   # 官方价 10% = 折扣 90%
 
     def test_malicious_dump_is_not_followed(self):
         f = make_facts(my_pct=60.0, book=((0.2, 3),), sus_pct=3.0)

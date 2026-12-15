@@ -130,7 +130,7 @@ class TestCycle(unittest.TestCase):
         self.assertEqual(r.floor_units, 93)          # 100 - 我在架 7 家 = 93 家对手
 
     def test_only_me_means_no_competition(self):
-        """整档都是我自己的账号 -> 没有对手 -> 不动（不能自己跟自己竞价）。"""
+        """整档都是我自己的账号 -> 没有对手 -> 设到允许的最低价（不能自指成对手）。"""
         rows = [row(pct=80.0, enabledProviderCount=7)]
         hub = FakeHub(market={}, cards=[card([[2.0, 7]])], pool=pool(routable=7),
                       asks=asks(rows=rows))
@@ -138,8 +138,9 @@ class TestCycle(unittest.TestCase):
         r = report.rows[0]
         self.assertIsNone(r.floor)
         self.assertFalse(r.floor_units)           # 一个对手都不剩 -> 没有可比对象
-        self.assertEqual(r.action, "hold")
-        self.assertEqual(r.reason, ih.Reason.HOLD_NO_COMPETITION.value)
+        self.assertEqual(r.action, "set")
+        self.assertEqual(r.reason, ih.Reason.SET_LOWEST.value)
+        self.assertAlmostEqual(r.target_pct_off, 98.0, places=1)
 
 
     def test_no_cooldown_second_round_acts_immediately(self):

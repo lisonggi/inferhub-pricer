@@ -96,7 +96,7 @@ Windows 用户可以直接下 [Releases](https://github.com/lisonggi/inferhub-pr
 | 1 | 缺官方价 | 算不出折扣 | 跳过 |
 | 2 | 没上架 | `ask = 0` | 跳过，**永不主动上架** |
 | 3 | 整本簿砸价 | 对手簿空、且整本低于砸价线 | 不跟 |
-| 4 | 没对手 | 对手簿是空的 | 不动 |
+| 4 | 没对手 | 对手簿是空的 | 设到允许的最便宜价（最高折扣 / 绝对底价）；手动价仍然优先 |
 | 5 | 手动价 | 你手动定过价，且还在有效期内 | 不动（你的价最高优先） |
 | 6 | 策略锚点 | 条件策略命中 / 没命中用默认组合，对齐到算出的那一格 | 改价 / 已对齐 |
 
@@ -279,7 +279,7 @@ python scripts/check.py          # 语法检查 + 全部单元测试 + 决策自
 python scripts/check.py --web    # 再加上前端构建
 ```
 
-- 723 条测试全部**离线**：`tests/fake_platform.py` 提供 `FakeHub`（静态 / 可注入失败）
+- 726 条测试全部**离线**：`tests/fake_platform.py` 提供 `FakeHub`（静态 / 可注入失败）
   与 `SimPlatform`（会响应改价，用于闭环收敛仿真）。
 - 契约类测试：`test_rowview.py`（字段表 ↔ `types.ts` ↔ golden）、`test_terms.py`
   （一个词一个意思）、`test_reason_kind.py`（原因码必须分类）、`test_secrets.py`

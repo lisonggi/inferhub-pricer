@@ -7,15 +7,16 @@
 
     1  没官方价     算不出折扣                              -> skip
     2  没上架       ask=0（我没定价）                        -> skip，永不主动上架
-    3  没对手       对手簿里一个别的卖家都没有                -> 不动
-    4  防砸价       整本簿低于砸价线（或主力档离谱）          -> 不跟
+    3  防砸价       整本簿低于砸价线（或主力档离谱）          -> 不跟
+    4  没对手       对手簿里一个别的卖家都没有                -> 设到允许的最便宜价（最高折扣/绝对底价）
     5  手动价       用户手动定过价，且还在有效期内            -> 不动（手动 > 范围 > 策略）
     6  策略锚点     把挂价对齐到「目标 × 策略 × 幅度」算出的那一格 -> 改价 or 已对齐不动
 
 ## 为什么是这个顺序
 
-**先护栏，后赚钱**：前 5 条都是"这一轮不该动价"的理由（不参与 / 没对手 / 危险 /
-用户锁定），它们必须在"对齐策略锚点"之前 —— 否则一次砸价就能把价格推到一个错误的位置。
+**先护栏，后赚钱**：前 4 条都是"这一轮不该动价"的理由（不参与 / 危险 /
+用户锁定）；没对手时不是不动，而是收进允许的最便宜价区间 —— 仍然先过手动锁与护栏。
+这些都在"对齐策略锚点"之前 —— 否则一次砸价就能把价格推到一个错误的位置。
 
 ## 价格只有一个意图来源：策略组合
 
@@ -99,6 +100,7 @@ class Reason(str, Enum):
     # 保护
     HOLD_SUSPICIOUS_FLOOR = "hold_suspicious_floor"
     # 主动动作
+    SET_LOWEST = "set_lowest"                         # 没对手：设到允许的最便宜价（最高折扣/绝对底价）
     RAISE_MARKET = "raise_market"                     # 比档位锚点便宜 -> 抬上去
     UNDERCUT = "undercut"
     MATCH = "match"
@@ -132,6 +134,7 @@ REASON_TEXT = {
     # 保护
     Reason.HOLD_SUSPICIOUS_FLOOR: "有人挂出离谱低价，判断是砸价，不跟",
     # 主动动作
+    Reason.SET_LOWEST: "没有别的卖家：按允许的最便宜价挂出（最高折扣/绝对底价）",
     Reason.RAISE_MARKET: "按策略抬价，对齐到锚点",
     Reason.UNDERCUT: "按策略压价，对齐到锚点",
     Reason.MATCH: "对齐到策略锚点",
@@ -156,6 +159,7 @@ REASON_TEXT = {
 # 每个原因码归一类（界面靠它上色、决定给什么操作，不再按原因码字面量分支）
 REASON_KIND = {
     # 改了价
+    Reason.SET_LOWEST: "action",
     Reason.MATCH: "action",
     Reason.RAISE_MARKET: "action",
     Reason.UNDERCUT: "action",
@@ -219,6 +223,7 @@ STATE_LABEL = {
     Reason.UNDERCUT: "改价",
     Reason.RAISE_MARKET: "改价",
     Reason.HOLD_NO_CHANGE: "不动",
+    Reason.SET_LOWEST: "改价",
 }
 
 
@@ -500,11 +505,24 @@ def decide(facts, est, p: dict) -> Decision:
         return _hold(base, Reason.HOLD_SUSPICIOUS_FLOOR,
                      facts.market_note or "整本簿低于恶意砸价线：不跟")
 
-    # ---- 4) 没有别的卖家 -------------------------------------------------
+    # ---- 4) 没有别的卖家：设到允许的最便宜价（折扣范围最便宜的一端） --------
+    # 对手簿空了不再"先不动"：直接收进 [最低折扣, 最高折扣/绝对底价] 的最便宜一端。
+    # 手动价仍然最高优先（手动 > 范围 > 策略）：有手动锁就保持手动价不动。
+    who = f"「{label}」"
+    locked = bool(getattr(facts, "manual_active", False))
+    if not locked and facts.manual_until:
+        locked = float(facts.manual_until) > time.time()
     if floor is None:
-        return _hold(base, Reason.HOLD_NO_COMPETITION,
-                     _join(note_head, facts.market_note),
-                     "这个模型没有别的卖家；不主动降价，也不乱抬价")
+        note0 = _join(note_head, facts.market_note)
+        if locked:
+            return _hold(base, Reason.HOLD_MANUAL,
+                         _join(note0, f"{who} 的手动价到期/解锁后才会重新按策略对齐"),
+                         text=_manual_hold_text(facts, my_pct))
+        want = round(float(bounds.hi), 1)
+        return _emit(base, want, bounds, Reason.SET_LOWEST, note0,
+                     up=True, capped=True,
+                     text=(f"没有别的卖家：按允许的最便宜价挂到 {fmt(want, 1)}%"
+                           f"（最高折扣 {fmt(bounds.hi, 1)}%）"))
 
     # 市场主力档（跳过零星小档）；没有主力档时才退回最便宜那一档。
     # 为什么要这样：实测 cbcn/deepseek-v4-pro 上只有 3 个散户跟我同价，而市场主力在
@@ -522,24 +540,14 @@ def decide(facts, est, p: dict) -> Decision:
     anchor = anchor_pct(target, action, unit, ref_pct, floor_pct,
                         _ladder(facts), bounds.lo, bounds.hi)
     base = replace(base, anchor_pct_off=anchor)
-    who = f"「{label}」"
 
     # ---- 5) 手动价：有效期内覆盖一切（手动 > 范围 > 策略）-------------------
     # 手动价是用户亲手定的，连折扣范围都不夹它（否则"手动"就不算最高优先级）；
     # 它只按自己的有效期结束：倒计时 / 到某个时刻 / 永久，或者用户点「解锁」。
-    locked = bool(getattr(facts, "manual_active", False))
-    if not locked and facts.manual_until:
-        locked = float(facts.manual_until) > time.time()
     if locked:
-        if getattr(facts, "manual_permanent", False):
-            text = f"手动价 {fmt(my_pct, 1)}%，永久锁定（点「解锁」才恢复策略）"
-        else:
-            left = max(0.0, float(facts.manual_until or 0.0) - time.time())
-            mins = max(1, int(math.ceil(left / 60.0)))
-            text = f"手动价 {fmt(my_pct, 1)}%，锁定 {mins} 分钟内不覆盖"
         return _hold(base, Reason.HOLD_MANUAL,
                      _join(note_head, f"{who} 的手动价到期/解锁后才会重新按策略对齐"),
-                     text=text)
+                     text=_manual_hold_text(facts, my_pct))
 
     # ---- 6) 策略锚点：把挂价对齐到"目标 × 策略 × 幅度"该在的那一格 ---------
     if anchor is None:
@@ -593,6 +601,15 @@ def decide(facts, est, p: dict) -> Decision:
     return _emit(base, want, bounds, reason, note,
                  up=actual_cut, capped=clamped,
                  text=f"{head}，从 {fmt(my_pct, 1)}% {verb}到 {fmt(want, 1)}%{tail}")
+
+
+def _manual_hold_text(facts, my_pct: Optional[float]) -> str:
+    """手动锁的说明句（没对手分支与第 5 道门共用同一份文案）。"""
+    if getattr(facts, "manual_permanent", False):
+        return f"手动价 {fmt(my_pct, 1)}%，永久锁定（点「解锁」才恢复策略）"
+    left = max(0.0, float(facts.manual_until or 0.0) - time.time())
+    mins = max(1, int(math.ceil(left / 60.0)))
+    return f"手动价 {fmt(my_pct, 1)}%，锁定 {mins} 分钟内不覆盖"
 
 
 # ---------------------------------------------------------------------------
