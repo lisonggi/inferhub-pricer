@@ -148,7 +148,7 @@ export function RangeDialog(props: Props) {
             />
             <span className="text-[11px] text-muted-foreground">
               {lead === null
-                ? "还没有市场主力价可比"
+                ? "还没有市场主力档可比"
                 : lead > 0
                   ? `比主力便宜 ${lead.toFixed(1)}pp`
                   : lead < 0

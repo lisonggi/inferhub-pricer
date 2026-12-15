@@ -97,7 +97,7 @@ class TestRefreshHasNoSideEffects(unittest.TestCase):
         self.assertEqual(hub.writes, writes_before, "刷新竟然写了价")
 
     def test_refresh_does_not_burn_the_cut_budget_or_trip_the_breaker(self):
-        """演练不许消耗让价额度、也不许真的把模型熔断（否则点几次刷新就没额度了）。"""
+        """演练不许消耗抬价额度、也不许真的把模型熔断（否则点几次刷新就没额度了）。"""
         state = {}
         hub = hub_for()
         for _ in range(3):
@@ -167,7 +167,7 @@ class TestCapacityFullNoLongerDriftsThePrice(unittest.TestCase):
         )
 
     def test_capacity_full_holds_at_the_anchor(self):
-        """我正好在锚点上（= 主力价 94.3 档）-> 产能吃满也一动不动。"""
+        """我正好在锚点上（= 主力档 94.3 档）-> 产能吃满也一动不动。"""
         rep = ih.Engine(self._hub(94.3), cfg(), {}, LOG).run(live=False)
         r = rep.rows[0]
         self.assertEqual(r.action, "hold")
@@ -175,7 +175,7 @@ class TestCapacityFullNoLongerDriftsThePrice(unittest.TestCase):
         self.assertNotIn("涨价", r.reason_text + (r.note or ""))
 
     def test_strategy_decides_the_direction(self):
-        """同一份市场（主力 94.3%）：稳价档不动，抢单档让一格，惜售档抬到主力价上面。"""
+        """同一份市场（主力 94.3%）：稳价档不动，抢单档让一格，惜售档抬到主力档上面。"""
         steady = ih.Engine(self._hub(94.3), cfg(), {}, LOG).run(live=False).rows[0]
         self.assertEqual(steady.action, "hold")
 
@@ -196,7 +196,7 @@ class TestDecisionUsesThisRoundsData(unittest.TestCase):
         first = ih.Engine(plat.hub(), cfg(), state, LOG).run(live=False)
         self.assertIsNotNone(first.rows[0].target_pct_off)
 
-        # 对手整体更便宜了：市场主力价下移 -> 我的目标价必须跟着下移（同一次快照不可能做到）
+        # 对手整体更便宜了：市场主力档下移 -> 我的目标价必须跟着下移（同一次快照不可能做到）
         for m in plat.models:
             m["comps_in"] = [(0.12, 8)]
         second = ih.Engine(plat.hub(), cfg(), state, LOG).run(live=False)

@@ -14,7 +14,7 @@
     钱：卖法档位（strategy）、最多打多少折（max_pct_off）、绝对底价、恶意砸价线
     运维：api_key、限速、单模型覆盖
 
-所以别再往里加"要不要让价 / 让多少 / 同价容差 / 防抖死区 / 观察窗口"这类东西 ——
+所以别再往里加"要不要压价 / 让多少 / 同价容差 / 防抖死区 / 观察窗口"这类东西 ——
 那些是策略，策略写死在 `control.decide()` 里，用测试守住。
 """
 from __future__ import annotations
@@ -24,6 +24,8 @@ import fnmatch
 import re
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+from . import strategy_rules as rules_mod
 
 # 字段种类（前端据此选控件）
 INT = "int"
@@ -75,39 +77,38 @@ SPECS: Tuple[Spec, ...] = (
          "关掉 = 回到按间隔跑整轮"),
     Spec("interval_seconds", 300, INT, "core", "自动跑间隔",
          "只在「实时定价」关掉时生效", minimum=60, maximum=86400, step=30, suffix="秒"),
-    # 策略组合：目标 × 策略 × 幅度。这是定价策略唯一的"意图"来源。
+    # 策略组合：基准档位 × 动作 × 幅度。这是定价策略唯一的"意图"来源。
     # 优先级（用户定死）：手动 > 范围 > 策略。
-    Spec("strategy_target", "ref", SELECT, "core", "策略目标",
-         "从市场里挑一个基准价位：最高价（最贵）/ 主力价 / 最低价（最便宜）。"
-         "⚠ 「最高/最低」按**价格**说，不是按折扣：最高价 = 折扣最小那一档。"
-         "多平台可以在下面「每个平台各自的策略」里按平台覆盖",
-         options=_opt(("high", "最高价 —— 市场里最贵的真实档"),
-                      ("ref", "主力价 —— 市场里最有分量的价位"),
-                      ("low", "最低价 —— 市场里最便宜的真实档"))),
-    Spec("strategy_action", "match", SELECT, "core", "策略动作",
-         "相对目标价往哪个方向挪：让价（更贵 0.1）/ 同价（不动）/ 压价（更便宜 0.1）。"
-         "⚠ 让价=更贵是用户定死的方向（和「让利=降价」的日常说法相反）；"
-         "压价 = 更便宜一格；按设置直接执行（不再有「不领跌」拦截）。",
-         options=_opt(("raise", "让价 —— 比目标贵一格（价格更高）"),
-                      ("match", "同价 —— 和目标同价"),
-                      ("cut", "压价 —— 比目标便宜一格（价格更低）"))),
-    Spec("strategy_unit", "pct", SELECT, "core", "策略幅度",
-         "让价 / 压价挪多少：折扣（固定 0.1 个百分点）/ 挡位（市场里相邻的真实档位）。"
+    Spec("strategy_target", "ref", SELECT, "core", "基准档位",
+         "从对手档位里挑一个基准：最贵档（折扣最小）/ 主力档（卖家最多）/ 最便宜档（折扣最大）。"
+         "「最贵档/最便宜档」按**价格**说：最贵 = 价格最高、折扣最小。"
+         "多平台/单模型可以在「条件策略」里单独设置",
+         options=_opt(("high", "最贵档 —— 对手里价格最高的真实档（折扣最小）"),
+                      ("ref", "主力档 —— 对手里最有分量的档位"),
+                      ("low", "最便宜档 —— 对手里价格最低的真实档（折扣最大）"))),
+    Spec("strategy_action", "match", SELECT, "core", "动作",
+         "相对基准档位往哪边挪：抬价（更贵，折扣变小）/ 同价（不动）/ 压价（更便宜，折扣变大）。"
+         "压价按设置直接执行（不再有「不领跌」拦截）",
+         options=_opt(("raise", "抬价 —— 比基准更贵一格（价格更高，折扣 −0.1）"),
+                      ("match", "同价 —— 和基准同价"),
+                      ("cut", "压价 —— 比基准更便宜一格（价格更低，折扣 +0.1）"))),
+    Spec("strategy_unit", "pct", SELECT, "core", "幅度",
+         "抬价 / 压价挪多少：0.1pp（固定 0.1 个百分点）/ 相邻档（市场里相邻的真实档位）。"
          "没有相邻档、或最近的档位隔着超过 5pp 时自动退回 0.1pp",
-         options=_opt(("pct", "折扣 —— 固定 0.1pp"),
-                      ("tier", "挡位 —— 市场相邻的真实档位"))),
-    Spec("halt_streak", 12, INT, "core", "熔断阈值（连续让价次数）",
+         options=_opt(("pct", "0.1pp —— 固定挪 0.1 个百分点"),
+                      ("tier", "相邻档 —— 跳到市场相邻的真实档位"))),
+    Spec("halt_streak", 12, INT, "core", "熔断阈值（连续压价次数）",
          "同一个模型在 10 分钟内连续往便宜里调这么多次就熔断 30 分钟。"
-         "0 = 不熔断。只算比市场最低价还深的让价，抬价不计",
+         "0 = 不熔断。只算比市场最便宜档还深的压价，抬价不计",
          minimum=0, maximum=1000, step=1, suffix="次"),
     Spec("ref_min_pct_of_mine", 33.3, FLOAT, "core", "主力档对手占比（占我的 %）",
-         "算市场主力价时，某一档的对手要占到我的在售账号数的百分之几才算有分量"
+         "算市场主力档时，某一档的对手要占到我的在售账号数的百分之几才算有分量"
          "（默认 33.3% ≈ 1/3）。0 = 关闭占比条件。"
          "与下一项「家数门槛」满足其一即可；两项都 0 = 不按我占多数过滤",
          minimum=0.0, maximum=1000.0, step=0.1, suffix="%"),
     Spec("ref_min_units", 0, INT, "core", "主力档对手家数（绝对门槛）",
          "或者某一档的对手达到这么多家就算有分量（0 = 关闭这条）。"
-         "例：设 50，则一档有 50 家对手即使不到我账号数的占比，也能当主力价",
+         "例：设 50，则一档有 50 家对手即使不到我账号数的占比，也能当主力档",
          minimum=0, maximum=100000, step=1, suffix="家"),
     Spec("max_pct_off", 98.0, FLOAT, "core", "最高折扣（全局）",
          "最多愿意打多少折扣。98 = 不低于官方价 2%；让到这里就不再往下让",
@@ -120,7 +121,7 @@ SPECS: Tuple[Spec, ...] = (
          "任何情况下挂单价都不低于官方价的百分之几", minimum=0.0, maximum=100.0,
          step=0.1, suffix="%"),
     Spec("suspicious_price_pct_of_official", 0.5, FLOAT, "core", "恶意砸价线（占官方价）",
-         "最低价低于官方价的这个比例 -> 判定恶意砸价/僵尸挂单，只报警不跟（0 = 关闭）",
+         "最便宜档低于官方价的这个比例 -> 判定恶意砸价/僵尸挂单，只报警不跟（0 = 关闭）",
          minimum=0.0, maximum=100.0, step=0.1, suffix="%"),
 
     # ================= 高级：连接与运维 =================
@@ -138,11 +139,17 @@ SPECS: Tuple[Spec, ...] = (
     Spec("model_min_pct_off", {}, MAP, "advanced", "★ 单模型最低折扣",
          '按模型单独设最低折扣（最贵那一端），例如 {"cbcn/glm-5.3": 70}。'
          '支持通配符 {"cbcn/*": 60}。留空 = 用全局 min_pct_off', hidden=True),
-    Spec("upstream_strategy", {}, MAP, "advanced", "★ 每个平台各自的策略组合",
-         '按平台（upstream）分别设「目标:策略:幅度」，例如 '
+    Spec("upstream_strategy", {}, MAP, "advanced", "★ 每个平台各自的默认策略组合",
+         '按平台（upstream）分别设默认「基准:动作:幅度」，例如 '
          '{"codebuddy-cn": "ref:match:pct", "opencode-go": "low:cut:tier"}。'
-         '留空 = 所有平台都用上面那三个全局值。'
+         '留空 = 所有平台都用全局默认。条件都没命中时用它；'
          '每个平台只认自己的组合：改一个平台不会动另一个平台的价'),
+    Spec("strategy_rules", {}, MAP, "advanced", "★ 条件策略规则与单模型默认组合",
+         '按作用域保存条件规则和单模型默认组合：'
+         '{"global": [...], "upstreams": {"slug": [...]}, "models": {"模型": [...]}, '
+         '"model_default": {"模型": "基准:动作:幅度"}}。'
+         '规则按顺序第一条命中生效；空的规则数组 = 明确不继承上级规则；'
+         '界面在「条件策略」里设置', hidden=True),
     Spec("max_requests_per_minute", 90, INT, "advanced", "请求限速",
          "平台硬限制 100 次/分钟（与 MCP 共用一个桶），90 留一点余量。"
          "调小只会让自己排队干等，不会让平台更快",
@@ -250,10 +257,10 @@ def _model_max(model_key: str, table: Any) -> Optional[float]:
     return None
 
 
-# 策略组合的三个维度（与 control.py 的 TARGETS / ACTIONS / UNITS 保持一致）
-COMBO_TARGETS = ("high", "ref", "low")
-COMBO_ACTIONS = ("raise", "match", "cut")
-COMBO_UNITS = ("pct", "tier")
+# 策略组合的三个维度（与 control.py / strategy_rules.py 保持一致）
+COMBO_TARGETS = rules_mod.TARGETS
+COMBO_ACTIONS = rules_mod.ACTIONS
+COMBO_UNITS = rules_mod.UNITS
 COMBO_KEYS = ("strategy_target", "strategy_action", "strategy_unit")
 
 
@@ -298,7 +305,7 @@ def global_combo(cfg: Optional[dict]) -> Dict[str, str]:
 
 
 def upstream_strategy(cfg: Optional[dict], slug: str) -> Optional[Dict[str, str]]:
-    """这个平台单独设的策略组合；没单独设 = None（用全局那个）。"""
+    """这个平台单独设的默认策略组合；没单独设 = None（用全局那个）。"""
     table = (cfg or {}).get("upstream_strategy")
     if not isinstance(table, dict) or not slug:
         return None
@@ -311,6 +318,20 @@ def upstream_strategy(cfg: Optional[dict], slug: str) -> Optional[Dict[str, str]
             value = legacy
     try:
         return combo_dict(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def model_strategy(cfg: Optional[dict], model_key: str) -> Optional[Dict[str, str]]:
+    """这个模型单独设的默认策略组合（精确名优先于通配符）；没设 = None。"""
+    if not model_key:
+        return None
+    table = rules_mod.config_of(cfg).get("model_default") or {}
+    key = rules_mod.lookup_key(table, model_key)
+    if key is None:
+        return None
+    try:
+        return combo_dict(table[key])
     except (TypeError, ValueError):
         return None
 
@@ -418,6 +439,8 @@ def _coerce(spec: Spec, value: Any) -> Any:
             raise ValueError(f"{spec.label} 需要是数组")
         return [str(x).strip() for x in items if str(x).strip()]
     if kind == MAP:
+        if spec.key == "strategy_rules":
+            return rules_mod.normalize_config(value)
         if not isinstance(value, dict):
             raise ValueError(f"{spec.label} 需要是 JSON 对象")
         out = {str(k): v for k, v in value.items()}
@@ -427,7 +450,7 @@ def _coerce(spec: Spec, value: Any) -> Any:
                 if isinstance(combo, str):
                     combo = LEGACY_STRATEGY.get(combo.strip().lower(), combo)
                 try:
-                    out[name] = ":".join(parse_combo(combo))
+                    out[name] = ":".join(rules_mod.parse_combo(combo))
                 except (TypeError, ValueError) as e:
                     raise ValueError(f"{spec.label} 的 {name} 取值不合法：{e}") from None
         elif spec.options:                   # 值只能是这几个

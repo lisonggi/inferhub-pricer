@@ -62,7 +62,7 @@ function KindTag({ kind, deltaPp, label }: {
       : kind === "capped"
         ? "border-warning/50 bg-warning/[0.12] text-warning"
         : kind === "action"
-          ? // deltaPp = 我的折扣 − 目标折扣：> 0 是折扣变小 = 抬价（绿），< 0 是让价（红）
+          ? // deltaPp = 我的折扣 − 目标折扣：> 0 是折扣变小 = 抬价（绿），< 0 是压价（红）
             (deltaPp ?? 0) > 0
             ? "border-success/40 bg-success/10 text-up"
             : "border-destructive/40 bg-destructive/10 text-down"
@@ -188,7 +188,7 @@ export function DeskTable(props: Props) {
     r.manualUntil !== null && r.manualUntil !== undefined && r.manualUntil > nowSec
   const manualCount = rows.filter(lockedRow).length
   const dumpingCount = rows.filter((r) => r.dumping).length
-  // 折扣范围和市场主力价打架的模型：下限比主力价还"便宜"（pctOff 更大）——
+  // 折扣范围和市场主力档打架的模型：下限比主力档还"便宜"（pctOff 更大）——
   // 引擎被迫一直往那个方向压，市场那头跟不上，于是改了又改。
   const conflictRows = rows.filter(
     (r) =>
@@ -416,7 +416,7 @@ export function DeskTable(props: Props) {
           <span
             className="text-[11px] text-destructive"
             title={
-              "你的「折扣范围」和市场主力价对不上：这些模型的折扣下限比市场主力价还高，\n" +
+              "你的「折扣范围」和市场主力档对不上：这些模型的折扣下限比市场主力档还高，\n" +
               "引擎只能把价往那个方向压（数字越大 = 价格越便宜），市场那头跟不上。\n" +
               "结果就是：改了又改、撮合簿来不及刷（显示'簿里没我'）、压价额度被吃光、账号额度烧穿。\n" +
               `冲突的模型：${conflictRows.slice(0, 5).map((r) => r.model.split("/").pop()).join("、")}` +
@@ -466,9 +466,9 @@ export function DeskTable(props: Props) {
               <th scope="col" className="w-[92px] px-2 py-1.5 text-right font-normal">我的折扣</th>
               <th scope="col" className="w-[116px] px-2 py-1.5 font-normal">
                 <span aria-hidden="true">价尺（贵 → 便宜）</span>
-                <span className="sr-only">我、市场主力、最低价的相对位置</span>
+                <span className="sr-only">我、市场主力、最便宜档的相对位置</span>
               </th>
-              <th scope="col" className="w-[86px] px-2 py-1.5 text-right font-normal">主力价</th>
+              <th scope="col" className="w-[86px] px-2 py-1.5 text-right font-normal">主力档</th>
               <th scope="col" className="w-[74px] px-2 py-1.5 text-right font-normal">最低</th>
               <th scope="col" className="w-[86px] px-2 py-1.5 text-right font-normal">
                 对手总数
@@ -538,7 +538,7 @@ export function DeskTable(props: Props) {
                         <span
                           className="num block text-right text-[10px] text-muted-foreground"
                           title={
-                            `这个平台此刻**在售**（能接单）的账号数 —— 扣自己、算主力价用的就是它` +
+                            `这个平台此刻**在售**（能接单）的账号数 —— 扣自己、算主力档用的就是它` +
                             `（平台自己算的，实时刷新）。` +
                             (r.rivalsAtMine === null || r.rivalsAtMine === undefined
                               ? `\n同价对手：不知道（簿还没刷新到我的价，或这一档拆不开）`
@@ -566,7 +566,7 @@ export function DeskTable(props: Props) {
                     />
                   </td>
 
-                  {/* 主力价 */}
+                  {/* 主力档 */}
                   <td className="px-2 py-[6px]">
                     <Num>{fmtPct(r.refPctOff)}</Num>
                     <span className="num block text-right text-[10px] text-muted-foreground">
@@ -574,7 +574,7 @@ export function DeskTable(props: Props) {
                     </span>
                   </td>
 
-                  {/* 最低价 */}
+                  {/* 最便宜档 */}
                   <td className="px-2 py-[6px]">
                     <Num>{fmtPct(r.floorPctOff)}</Num>
                     <span className="num block text-right text-[10px] text-muted-foreground">

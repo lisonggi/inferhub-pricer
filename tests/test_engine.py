@@ -171,7 +171,7 @@ class TestCycle(unittest.TestCase):
                       pool=pool(routable=3), asks=asks(rows=[row(pct=90.0)]))
         report = ih.Engine(hub, cfg(cooldown_seconds_per_model=0), state, LOG).run(live=False)
         r = report.rows[0]
-        # 2.0（pctOff 80）那一档的 3 家是我自己 —— 扣掉之后最低价是 3.0
+        # 2.0（pctOff 80）那一档的 3 家是我自己 —— 扣掉之后最便宜档是 3.0
         self.assertAlmostEqual(r.floor, 3.0)
         self.assertAlmostEqual(r.ref_price, 3.0)
         # 跟市场主力（pctOff 70），而不是"回到我自己的旧价 80"
@@ -204,7 +204,7 @@ class TestCycle(unittest.TestCase):
         self.assertEqual(hub.writes, [])                       # 停售期间绝不写价
         # 主力 / 最低 / 同价对手都从**同一份**视图来：同一个价位不能两个数
         # （2026-12-02 用户报的「主力 95.9% / 131 家，最低 95.9% / 0 家」）
-        self.assertEqual(r.floor_units, 8, "最低价那一档的家数不能是空的")
+        self.assertEqual(r.floor_units, 8, "最便宜档那一档的家数不能是空的")
         self.assertEqual(r.ref_units, 8)
         self.assertEqual(r.sellers, 8, "对手总数也要有")
 
@@ -319,7 +319,7 @@ class TestPauseResume(unittest.TestCase):
                                      "auto": True}}}
 
     def test_resumes_when_market_price_recovers(self):
-        """市场主力价从 95%（停售时）回到 93.5% -> 对手抬回去了 -> 自动恢复。"""
+        """市场主力档从 95%（停售时）回到 93.5% -> 对手抬回去了 -> 自动恢复。"""
         hub = self._hub(0.65)                              # $0.65 = pctOff 93.5
         state = self._state(95.0)
         report = ih.Engine(hub, cfg(), state, LOG).run(live=True)
@@ -462,7 +462,7 @@ class TestStaleOwnListing(unittest.TestCase):
     """额度抽干时平台不发布我的新价：`asks` 是新价，撮合簿还是旧价那一档（= 我自己）。
 
     线上真实故障（2026-11-22）：82 个号挂在 81.4%，我写了 81.1%，平台没发布；
-    簿里最便宜那档还是 81.4% × 82 家 —— 正好是我。于是"主力价"就是我自己，
+    簿里最便宜那档还是 81.4% × 82 家 —— 正好是我。于是"主力档"就是我自己，
     策略一直跟自己的影子同价。
     """
 
@@ -480,7 +480,7 @@ class TestStaleOwnListing(unittest.TestCase):
         rep1 = ih.Engine(hub, c, state, LOG).run(live=True)
         target = rep1.rows[0].target_pct_off
         self.assertIsNotNone(target)
-        self.assertAlmostEqual(target, 54.9, places=1)      # 最高价 55 再让价一格
+        self.assertAlmostEqual(target, 54.9, places=1)      # 最贵档 55 再抬价一格
 
         # 额度抽干：平台把新价写进"我的报价"，但簿里还是旧价那一档（40 家 = 我）
         hub.pool_data = up(0)
@@ -651,9 +651,9 @@ class TestConvergence(unittest.TestCase):
         return base
 
     def test_static_market_converges_to_main_price(self):
-        """货多的市场：跟到市场主力价就停手 —— 不往主力价下面破。
+        """货多的市场：跟到市场主力档就停手 —— 不往主力档下面破。
 
-        （以前会一路让到最低价下方：那是"领跌"，对手跟价后大家都更低、利润没了。）
+        （以前会一路让到最便宜档下方：那是"领跌"，对手跟价后大家都更低、利润没了。）
         """
         plat = SimPlatform([
             dict(slug="cc", upid="opus", official_in=5.0, official_out=25.0, my_pct=60.0,
@@ -798,14 +798,14 @@ class TestSelfRemovalEndToEnd(unittest.TestCase):
         return report, state
 
     def test_costlier_than_book_is_a_price_problem_not_quota(self):
-        """我比公开最低价贵 -> 该跟价，绝不能判成"没货不动"。"""
+        """我比公开最便宜档贵 -> 该跟价，绝不能判成"没货不动"。"""
         hub = FakeHub(market={}, cards=[card([[1.0, 50]])], pool=pool(),
                       asks=asks(rows=[row(pct=60.0)]))      # 我 4.0 > 公开最低 1.0
         report, _ = self.run_rounds(hub, rounds=3)
         r = report.rows[0]
         self.assertNotEqual(r.reason, ih.Reason.HOLD_AT_THRESHOLD.value)
         self.assertEqual(r.action, "set")
-        self.assertIn("主力价", r.note)
+        self.assertIn("主力档", r.note)
 
     def test_legacy_supply_records_are_pruned(self):
         """老版本留下的 slots / swap / zero / nobook 数据在下一轮被清掉（流水保留）。"""

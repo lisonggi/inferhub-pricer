@@ -8,7 +8,7 @@
     1  没官方价     算不出折扣                              -> skip
     2  没上架       ask=0（我没定价）                        -> skip，永不主动上架
     3  没对手       对手簿里一个别的卖家都没有                -> 不动
-    4  防砸价       整本簿低于砸价线（或主力价离谱）          -> 不跟
+    4  防砸价       整本簿低于砸价线（或主力档离谱）          -> 不跟
     5  手动价       用户手动定过价，且还在有效期内            -> 不动（手动 > 范围 > 策略）
     6  策略锚点     把挂价对齐到「目标 × 策略 × 幅度」算出的那一格 -> 改价 or 已对齐不动
 
@@ -19,9 +19,9 @@
 
 ## 价格只有一个意图来源：策略组合
 
-`strategy_target`（最高价 / 主力价 / 最低价）× `strategy_action`（让价 / 同价 / 压价）
-× `strategy_unit`（折扣 / 挡位）是唯一的定价意图。系统的职责是"把挂价对齐到这个组合
-该在的那一格"，不再自己发明"该不该让价"。用户拍板：**让价 = 更贵**（折扣 −0.1 或更贵的
+`strategy_target`（最贵档 / 主力档 / 最便宜档）× `strategy_action`（抬价 / 同价 / 压价）
+× `strategy_unit`（折扣 / 档位）是唯一的定价意图。系统的职责是"把挂价对齐到这个组合
+该在的那一格"，不再自己发明"该不该压价"。用户拍板：**抬价 = 更贵**（折扣 −0.1 或更贵的
 真实档），压价 = 更便宜。
 
 ## 锚点落在市场真实存在的价位上
@@ -30,27 +30,27 @@
 （`anchor_pct(..., ladder)`，ladder = 对手簿里剔掉僵尸单之后的真实价位，
 用户的折扣范围只做最后一道夹子，不提前删市场档位）：
 
-    最高价 = 最贵的真实档；没有真实档时 = 主力 − 0.3pp
-    主力价 = sensing 算出的主力价那一档
-    最低价 = 最便宜的真实档；没有真实档时 = 全场最低价
-    让价   = 基准价更贵（pct 减 0.1；tier 取更贵的相邻真实档）
+    最贵档 = 最贵的真实档；没有真实档时 = 主力 − 0.3pp
+    主力档 = sensing 算出的主力档那一档
+    最便宜档 = 最便宜的真实档；没有真实档时 = 全场最便宜档
+    抬价   = 基准价更贵（pct 减 0.1；tier 取更贵的相邻真实档）
     压价   = 基准价更便宜（pct 加 0.1；tier 取更便宜的相邻真实档）
 
 书里没有可贴的邻居档（单档市场）时，pct 幅度照样走 0.1pp。
 
 ## 锚点只能来自别人的价位
 
-`facts.ref_price` 已经是**扣掉我之后**的主力价（`sensing` 用 `market.minus_me`
+`facts.ref_price` 已经是**扣掉我之后**的主力档（`sensing` 用 `market.minus_me`
 把我的 k 家从簿里扣掉了）。所以：
 
-- 我的价**永远不会**因为"我自己这一档家数多"而变成市场主力价 —— 这是整个策略的地基。
-- 如果扣完之后市场主力价**仍然**等于我的价，那说明**别人也在我这个价上**（不是我自己），
-  "市场主力价就在我这里"是事实而不是自指。这时：主力·同价 = 已对齐；压价
-  按设置便宜一格（用户明确选了压价）；让价可以往上抬一格。
+- 我的价**永远不会**因为"我自己这一档家数多"而变成市场主力档 —— 这是整个策略的地基。
+- 如果扣完之后市场主力档**仍然**等于我的价，那说明**别人也在我这个价上**（不是我自己），
+  "市场主力档就在我这里"是事实而不是自指。这时：主力·同价 = 已对齐；压价
+  按设置便宜一格（用户明确选了压价）；抬价可以往上抬一格。
 
 ## 不领跌（已移除，不再拦压价）
 
-以前：对手簿最低价就在我这个价上时，压价会被`hold_leading`挡下。
+以前：对手簿最便宜档就在我这个价上时，压价会被`hold_leading`挡下。
 用户 2026-12-14 拍板：**设置了「压价」就要真的压**，不再用"不领跌"拦着。
 "别拿自己当参照"仍然由 `market.minus_me`（扣掉我在簿里的那一块）保证；
 恶意砸价由 `market.legit` 负责。也就是说：策略说什么就执行什么。
@@ -62,7 +62,7 @@
     - 算法定价的默契高价与"以牙还牙"式惩罚：Calvano, Calzolari, Denicolò & Pastorello,
       "Artificial Intelligence, Algorithmic Pricing and Collusion", AER 110(10), 2020；
       Axelrod, The Evolution of Cooperation, 1984
-    - 稳健的市场主力价（剔除砸价/僵尸挂单）：Huber 1964；Rousseeuw & Croux 1993（MAD）
+    - 稳健的市场主力档（剔除砸价/僵尸挂单）：Huber 1964；Rousseeuw & Croux 1993（MAD）
     - 变化率限幅 / 滞回（防震荡）：控制理论常识 + MPC 综述 Mayne et al. 2000
 """
 from __future__ import annotations
@@ -74,6 +74,7 @@ from enum import Enum
 from typing import List, Optional, Sequence, Tuple
 
 from . import bounds as bounds_mod
+from . import strategy_rules as rules_mod
 from .bounds import Bounds
 from .price import finalize_pct, fmt, pct_of, price_of
 
@@ -109,7 +110,7 @@ class Reason(str, Enum):
     HOLD_AT_CEILING = "hold_at_ceiling"      # 顶到最低折扣 / 平台允许的最贵价（不是「封顶」）
     # 安全层熔断：三种情况分开，用户一看就懂
     HOLD_HALTED = "hold_halted"        # 连续同方向改价太多次 -> 熔断休息
-    HOLD_BUDGET = "hold_budget"        # 今天的让价额度用完了
+    HOLD_BUDGET = "hold_budget"        # 今天的压价额度用完了
     HOLD_ABSURD = "hold_absurd"        # 算出来的价格不合理，已拒绝
     HOLD_STALE_DATA = "hold_stale_data"  # 这一行的数据已经旧了：宁可不动
     HOLD_WRITE_REJECTED = "hold_write_rejected"  # 平台没收下上一次的价（回读对不上）：先不重发
@@ -278,28 +279,28 @@ SKIP = "skip"
 # ---------------------------------------------------------------------------
 # 目标：从市场里挑一个基准价位
 #   最高 high = 最贵的真实档（折扣最小，价格最高）
-#   主力 ref  = 市场主力价（跳过零星小档）
+#   主力 ref  = 市场主力档（跳过零星小档）
 #   最低 low  = 最便宜的真实档（折扣最大，价格最低）
-# 策略：相对市场主力价往哪个方向挪
-#   让价 raise = 更贵（折扣 −0.1 或更贵的真实档）
+# 策略：相对市场主力档往哪个方向挪
+#   抬价 raise = 更贵（折扣 −0.1 或更贵的真实档）
 #   同价 match = 不动
 #   压价 cut   = 更便宜（折扣 +0.1 或更便宜的真实档）
 # 幅度：挪多少
 #   折扣 pct  = 固定一个 0.1pp
-#   挡位 tier = 市场里相邻的真实档位
+#   档位 tier = 市场里相邻的真实档位
 #
-# ⚠ 让价=更贵是**用户拍板**的定义（和日常"让利=降价"相反，别自作聪明改回去）。
-TARGETS = ("high", "ref", "low")
-ACTIONS = ("raise", "match", "cut")
-UNITS = ("pct", "tier")
-TARGET_LABEL = {"high": "最高价", "ref": "主力价", "low": "最低价"}
-ACTION_LABEL = {"raise": "让价", "match": "同价", "cut": "压价"}
-UNIT_LABEL = {"pct": "折扣", "tier": "挡位"}
+# ⚠ 抬价 = 更贵（折扣 −0.1）；压价 = 更便宜（折扣 +0.1）。
+TARGETS = rules_mod.TARGETS
+ACTIONS = rules_mod.ACTIONS
+UNITS = rules_mod.UNITS
+TARGET_LABEL = dict(rules_mod.TARGET_LABEL)
+ACTION_LABEL = dict(rules_mod.ACTION_LABEL)
+UNIT_LABEL = dict(rules_mod.UNIT_LABEL)
 DEFAULT_COMBO = ("ref", "match", "pct")
 STEP_PCT = 0.1
-# 「挡位」只跳到**相邻**的真实档：最近的档位隔着超过这么久（pp）就不算邻居，
+# 「档位」只跳到**相邻**的真实档：最近的档位隔着超过这么久（pp）就不算邻居，
 # 退回 0.1pp 的「折扣」步进。否则市场里隔着几十 pp 的另一簇会把价格一把拽过去
-# （2026-12-14 线上：主力 82.8%，"让价·挡位"直接跳到 50% 那一簇，32.8pp）。
+# （2026-12-14 线上：主力 82.8%，"抬价·相邻档"直接跳到 50% 那一簇，32.8pp）。
 TIER_MAX_GAP_PP = 5.0
 
 
@@ -315,7 +316,7 @@ def combo_of(p: dict) -> Tuple[str, str, str]:
 
 
 def strategy_label(p: dict) -> str:
-    """界面上一句话：主力价·压价·折扣。"""
+    """界面上一句话：主力档·同价·0.1pp。"""
     target, action, unit = combo_of(p)
     return f"{TARGET_LABEL[target]}·{ACTION_LABEL[action]}·{UNIT_LABEL[unit]}"
 
@@ -332,6 +333,34 @@ def parse_combo(text: str) -> Tuple[str, str, str]:
     return target, action, unit
 
 
+def market_pcts(facts) -> dict:
+    """三个对手档位的折扣 %（pctOff，数值越大越便宜；已剔掉我自己）。
+
+    low  = 最便宜档（对手价格最低 / 折扣最大）
+    ref  = 主力档（市场里最有分量的档位）
+    high = 最贵档（对手价格最高 / 折扣最小）
+    缺读数时对应值是 None（条件不会命中）。
+    """
+    official = float(getattr(facts, "official", 0.0) or 0.0)
+    floor = getattr(facts, "floor", None)
+    low = pct_of(official, floor) if floor else None
+    ref_price = getattr(facts, "ref_price", None) or floor
+    ref = pct_of(official, ref_price) if ref_price else None
+    if ref is None:
+        ref = low
+    high = None
+    for price, count in (getattr(facts, "clean_book", None) or ()):
+        if not price or not count:
+            continue
+        pct = pct_of(official, price)
+        if pct is None:
+            continue
+        high = pct if high is None else min(high, pct)
+    if high is None:
+        high = low
+    return {"low": low, "ref": ref, "high": high}
+
+
 def anchor_pct(target: str, action: str, unit: str,
                ref_pct: Optional[float], floor_pct: Optional[float],
                ladder: Sequence[float] = (),
@@ -344,11 +373,11 @@ def anchor_pct(target: str, action: str, unit: str,
     目标先选一个 base，再按策略/幅度挪一格：
 
         最高 high = 最贵的真实档（没有就用 lo，即"你允许的最贵价"）
-        主力 ref  = 主力价（没有就用最低价 / lo）
+        主力 ref  = 主力档（没有就用最便宜档 / lo）
         最低 low  = 最便宜的真实档（没有就用 hi，即"你允许的最便宜价"）
-        让价 raise = base 更贵（折扣更小）
+        抬价 raise = base 更贵（折扣更小）
         压价 cut   = base 更便宜（折扣更大）
-        幅度 折扣 = 固定 0.1pp；幅度 挡位 = 相邻的真实档位（没有相邻档、或最近的档
+        幅度 0.1pp = 固定 0.1pp；幅度 相邻档 = 相邻的真实档位（没有相邻档、或最近的档
                     隔着超过 TIER_MAX_GAP_PP(5pp) 时，退回 0.1pp）
     """
     steps = sorted({round(float(p), 1) for p in (ladder or ()) if p is not None})
@@ -475,15 +504,15 @@ def decide(facts, est, p: dict) -> Decision:
     if floor is None:
         return _hold(base, Reason.HOLD_NO_COMPETITION,
                      _join(note_head, facts.market_note),
-                     "这个模型没有别的卖家；不主动降价，也不乱涨价")
+                     "这个模型没有别的卖家；不主动降价，也不乱抬价")
 
-    # 市场主力价（跳过零星小档）；没有主力档时才退回最便宜那一档。
+    # 市场主力档（跳过零星小档）；没有主力档时才退回最便宜那一档。
     # 为什么要这样：实测 cbcn/deepseek-v4-pro 上只有 3 个散户跟我同价，而市场主力在
     # 94.3%（178 家）/93.5%（1180 家）。拿"最便宜那一档"当参照，会被这几个散户牵着
     # 鼻子走，把自己钉在一个只有市场价 43% 的位置上（白送上倍利润）。
-    ref = facts.ref_price or floor
-    ref_pct = _pct_of_price(official, ref) or _pct_of_price(official, floor)
-    floor_pct = _pct_of_price(official, floor)
+    mp = market_pcts(facts)
+    ref_pct = mp["ref"]
+    floor_pct = mp["low"]
 
     # ---- 4) 恶意砸价 / 僵尸挂单（只解释，不另开门）-------------------------
     note_head = _join(note_head, facts.market_note)
@@ -515,7 +544,7 @@ def decide(facts, est, p: dict) -> Decision:
     # ---- 6) 策略锚点：把挂价对齐到"目标 × 策略 × 幅度"该在的那一格 ---------
     if anchor is None:
         return _hold(base, Reason.HOLD_NO_COMPETITION, note_head,
-                     "读不到市场主力价（簿是空的）：先不动")
+                     "读不到市场主力档（簿是空的）：先不动")
 
     if my_pct is None:
         # 平台给了挂单价却没给 pctOff（极少数行）：直接挂到锚点，不猜方向
@@ -540,18 +569,18 @@ def decide(facts, est, p: dict) -> Decision:
                          note_head, up=cut, capped=True, text=line)
         return _hold(
             base, Reason.HOLD_AT_TARGET, note_head,
-            f"{who}：已经停在 {fmt(my_pct, 1)}%（主力价 {fmt(ref_pct, 1)}%），不动",
+            f"{who}：已经停在 {fmt(my_pct, 1)}%（主力档 {fmt(ref_pct, 1)}%），不动",
             text=f"{who} 已对齐：{fmt(my_pct, 1)}% 就是锚点"
                  f"（主力 {fmt(ref_pct, 1)}%）")
 
-    cut = drift > 0                        # 锚点比现在更便宜 -> 让价
+    cut = drift > 0                        # 锚点比现在更便宜 -> 压价
     # 真正落点（可能被最高折扣 / 绝对底价 / 平台最贵价夹住）。
-    # **方向按落点判，不按锚点判** —— 夹回来之后实际是在抬价，就不能还说自己在让价。
+    # **方向按落点判，不按锚点判** —— 夹回来之后实际是在抬价，就不能还说自己在压价。
     want = finalize_pct(anchor, bounds.lo, bounds.hi, up=cut)
     actual_cut = want > float(my_pct) + 1e-9
 
     if actual_cut:
-        # 「同价」落到更便宜的位置（比如目标=最低价）也只是一次对齐，不算发起价格战
+        # 「同价」落到更便宜的位置（比如目标=最便宜档）也只是一次对齐，不算发起价格战
         reason = Reason.MATCH if action == "match" else Reason.UNDERCUT
     else:
         reason = Reason.RAISE_MARKET
@@ -559,7 +588,7 @@ def decide(facts, est, p: dict) -> Decision:
     clamped = abs(want - anchor) > 1e-9
     head = f"{who}：锚点 {fmt(anchor, 1)}%"
     tail = (f"（被折扣范围夹到 {fmt(want, 1)}%）" if clamped
-            else f"（主力价 {fmt(ref_pct, 1)}%）")
+            else f"（主力档 {fmt(ref_pct, 1)}%）")
     note = _join(note_head, f"{who}（锚点 {fmt(anchor, 1)}%）")
     return _emit(base, want, bounds, reason, note,
                  up=actual_cut, capped=clamped,
@@ -596,14 +625,14 @@ def _bounds(facts, p: dict) -> Bounds:
 def _ladder(facts) -> tuple:
     """对手簿里**真实存在**的价位（折扣 %，升序）。
 
-    档位"就近取一个挡位"就落在这上面（`anchor_pct`）。用的是 `clean_book`
+    档位"就近取一个档位"就落在这上面（`anchor_pct`）。用的是 `clean_book`
     （已经剔掉恶意竞价/僵尸挂单），否则档位会落到一条没人真在卖的僵尸价上。
 
     ⚠ **不按用户的折扣范围过滤**（2026-12-15 线上教训）：范围是护栏（最后夹住落点），
     不是"把范围外的市场档位从市场里删掉"。以前在选基准档前就把范围外的档过滤掉：
-    市场最低价 90%、用户最高折扣 89.9% 时，90% 那档被删掉 → "最低价"落到下一档
+    市场最便宜档 90%、用户最高折扣 89.9% 时，90% 那档被删掉 → "最便宜档"落到下一档
     85.1% -> 压价兜底 85.2%，把价**抬高**到 85.2%（用户要的是夹在 89.9%）。
-    现在先按真实市场算锚点（最低价 90% -> 压价 90.1%），再由 bounds 夹到 89.9%。
+    现在先按真实市场算锚点（最便宜档 90% -> 压价 90.1%），再由 bounds 夹到 89.9%。
     """
     out = []
     for price, count in facts.clean_book or ():
@@ -621,7 +650,7 @@ def _emit(base: Decision, target_pct: float, bounds: Bounds,
           capped: Optional[bool] = None, text: str = "") -> Decision:
     """把"想去哪"变成合法、落 0.1 网格、且在边界内的目标价。
 
-    up=True 时吸附到"更便宜"那一格（让价），False 时吸附到"更贵"那一格（抬价）——
+    up=True 时吸附到"更便宜"那一格（压价），False 时吸附到"更贵"那一格（抬价）——
     锚点可能是从真实价格算出来的非整数折扣，吸附方向不能搞反。
     """
     want = finalize_pct(target_pct, bounds.lo, bounds.hi, up=up)
@@ -658,7 +687,7 @@ def _emit(base: Decision, target_pct: float, bounds: Bounds,
                        capped=(capped and not at_lo),
                        range_clamped=capped or at_lo or base.range_clamped)
     price = price_of(official, want)
-    # delta = 我的折扣 − 目标折扣：抬价（折扣变小）是正数，让价是负数。界面按这个上色。
+    # delta = 我的折扣 − 目标折扣：抬价（折扣变小）是正数，压价是负数。界面按这个上色。
     delta = None if my_pct is None else round(my_pct - want, 2)
     # 顶到 lo 那一端不是「封顶」（那是最低折扣 / 平台允许的最贵价）。
     capped = bool(capped) and not at_lo
@@ -676,11 +705,11 @@ def _pct_of_price(official: float, price: float) -> Optional[float]:
 
 
 def _market_note(facts, est=None) -> str:
-    """给用户看的"依据"：市场主力价在哪、有几家、对手一共几家。"""
+    """给用户看的"依据"：市场主力档在哪、有几家、对手一共几家。"""
     parts: List[str] = []
     ref_pct = _pct_of_price(facts.official, facts.ref_price) if facts.ref_price else None
     if ref_pct is not None:
-        parts.append(f"主力价 {fmt(ref_pct, 1)}%（{int(facts.ref_units or 0)} 家）")
+        parts.append(f"主力档 {fmt(ref_pct, 1)}%（{int(facts.ref_units or 0)} 家）")
     if facts.sellers:
         parts.append(f"对手共 {int(facts.sellers)} 家")
     return "｜".join(parts)

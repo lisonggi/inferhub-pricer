@@ -43,6 +43,8 @@
     "myUnits",
     "salesPer100",
     "strategyLabel",
+    "strategySource",
+    "strategyRule",
     "anchorPctOff",
     "action",
     "reason",
@@ -132,12 +134,12 @@
     "floor": {
       "from": "floor",
       "round": null,
-      "note": "市场最低价（含零星散单）"
+      "note": "市场最便宜档（含零星散单）"
     },
     "floorPctOff": {
       "from": "派生",
       "round": 2,
-      "note": "市场最低价对应的折扣 %"
+      "note": "市场最便宜档对应的折扣 %"
     },
     "second": {
       "from": "second",
@@ -162,22 +164,22 @@
     "refPrice": {
       "from": "ref_price",
       "round": null,
-      "note": "市场主力价（跳过零星小档）"
+      "note": "市场主力档（跳过零星小档）"
     },
     "refPctOff": {
       "from": "派生",
       "round": 2,
-      "note": "市场主力价的折扣 %——定价相对它来定"
+      "note": "市场主力档的折扣 %——定价相对它来定"
     },
     "refUnits": {
       "from": "ref_units",
       "round": null,
-      "note": "主力价那一档有几家"
+      "note": "主力档那一档有几家"
     },
     "thinUnits": {
       "from": "thin_units",
       "round": null,
-      "note": "比主力价更便宜的零星卖家数"
+      "note": "比主力档更便宜的零星卖家数"
     },
     "marketMin": {
       "from": "market_min",
@@ -277,7 +279,17 @@
     "strategyLabel": {
       "from": "strategy_label",
       "round": null,
-      "note": "这一行用的策略组合：目标价·让价/同价/压价·折扣/挡位（决定挂价相对哪个市场价位落在哪一格）"
+      "note": "这一行用的策略组合：基准档位·动作·幅度（决定挂价相对哪个对手档位落在哪一格）"
+    },
+    "strategySource": {
+      "from": "strategy_source",
+      "round": null,
+      "note": "这个策略组合来自哪一层：model=单模型 / upstream=平台 / global=全局"
+    },
+    "strategyRule": {
+      "from": "strategy_rule",
+      "round": null,
+      "note": "命中的条件规则是第几条（从 1 开始）；空 = 没命中规则，用的是默认组合"
     },
     "anchorPctOff": {
       "from": "anchor_pct_off",
@@ -362,7 +374,7 @@
     "pauseRefPct": {
       "from": "pause_ref_pct",
       "round": null,
-      "note": "停售那一刻的市场主力价（折扣 %）"
+      "note": "停售那一刻的市场主力档（折扣 %）"
     },
     "pauseGainedPp": {
       "from": "pause_gained_pp",

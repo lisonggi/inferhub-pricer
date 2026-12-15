@@ -2,7 +2,7 @@
 """InferHub 平台端点封装（管理 API + 公开目录）。
 
 管理 API 一律 `{base_url}` = https://inferhub.dev/api ：
-    GET  /market                                     公开：每个模型的最低价/最高价 + 最近成交价
+    GET  /market                                     公开：每个模型的最便宜档/最贵档 + 最近成交价
     GET  /catalog                                    我的目录卡：每个模型的 pricePointsIn/Out
     GET  /publisher/pool                             我的账号健康度 / 剩余额度
     GET  /publisher/upstreams/{slug}/asks            我自己的报价（pctOff）/ 平台硬限制

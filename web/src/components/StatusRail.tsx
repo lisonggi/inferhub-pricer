@@ -10,6 +10,7 @@ import { CircleDot, Loader2, Moon, Play, RefreshCw, Sun, Wallet } from "lucide-r
 import { AnimatedNumber } from "@/components/AnimatedNumber"
 import { Button } from "@/components/ui/button"
 import { cn, fmtFixed, fmtUsd, timeAgo } from "@/lib/utils"
+import { ACTION_LABEL, TARGET_LABEL, UNIT_LABEL } from "@/lib/strategy"
 import { useNow } from "@/lib/use-now"
 import { resolveTheme, type Theme } from "@/lib/theme"
 import type { PlatformInfo, Snapshot, Status, StrategyCombo } from "@/types"
@@ -33,9 +34,13 @@ interface Props {
   /** 只读一遍余额 / 收益 / 我的报价（不跑市场、不改价）：按钮就长在「收入」旁边 */
   onRefreshIncome?: () => void
   incomeBusy?: boolean
-  /** 当前策略组合（目标 × 策略 × 幅度）—— 已经按选中的平台解析过 */
+  /** 当前默认策略组合（基准档位 × 动作 × 幅度）—— 已经按选中的平台解析过 */
   strategy?: StrategyCombo
   onStrategy?: (combo: StrategyCombo) => void
+  /** 打开「条件策略」：全局 / 平台 / 模型的规则 + 默认组合 */
+  onStrategies?: () => void
+  /** 已配置的条件规则数量（只做提示） */
+  strategyRuleCount?: number
   /** 我能挂单的平台（多平台时才有切换器） */
   platforms?: PlatformInfo[]
   /** 当前只看哪个平台；"" = 全部 */
@@ -392,18 +397,18 @@ export function StatusRail(props: Props) {
           </div>
         )}
 
-        {/* 策略组合：目标 × 策略 × 幅度（三选一；改了立刻生效） */}
+        {/* 默认策略组合：基准 × 动作 × 幅度（改了立刻生效）；条件规则在「条件策略」里 */}
         {props.strategy && (
           <div
-            className="flex items-center gap-1 rounded-sm border border-border px-1 py-0.5"
-            aria-label="策略组合"
+            className="flex flex-wrap items-center gap-1 rounded-sm border border-border px-1 py-0.5"
+            aria-label="默认策略组合"
             title={
               props.platform
-                ? `只改 ${props.platform} 的策略：另一个平台的价一动不动`
-                : "改全局默认策略（没单独设过的平台跟着它）；手动价不会被解锁"
+                ? `只改 ${props.platform} 的默认组合（条件都没命中时用）：另一个平台的价一动不动`
+                : "改全局默认组合（没单独设过的平台/模型跟着它）；手动价不会被解锁"
             }
           >
-            <span className="text-[10px] text-muted-foreground">目标</span>
+            <span className="text-[10px] text-muted-foreground">基准</span>
             <select
               value={props.strategy.strategy_target}
               onChange={(e) =>
@@ -413,13 +418,13 @@ export function StatusRail(props: Props) {
                 })
               }
               className="rounded-sm border border-border bg-background px-1 py-[1px] text-[11px]"
-              aria-label="目标"
+              aria-label="基准档位"
             >
-              <option value="high">最高价</option>
-              <option value="ref">主力价</option>
-              <option value="low">最低价</option>
+              <option value="high">{TARGET_LABEL.high}</option>
+              <option value="ref">{TARGET_LABEL.ref}</option>
+              <option value="low">{TARGET_LABEL.low}</option>
             </select>
-            <span className="text-[10px] text-muted-foreground">策略</span>
+            <span className="text-[10px] text-muted-foreground">动作</span>
             <select
               value={props.strategy.strategy_action}
               onChange={(e) =>
@@ -429,11 +434,11 @@ export function StatusRail(props: Props) {
                 })
               }
               className="rounded-sm border border-border bg-background px-1 py-[1px] text-[11px]"
-              aria-label="策略"
+              aria-label="动作"
             >
-              <option value="raise">让价</option>
-              <option value="match">同价</option>
-              <option value="cut">压价</option>
+              <option value="raise">{ACTION_LABEL.raise}（更贵）</option>
+              <option value="match">{ACTION_LABEL.match}</option>
+              <option value="cut">{ACTION_LABEL.cut}（更便宜）</option>
             </select>
             <span className="text-[10px] text-muted-foreground">幅度</span>
             <select
@@ -447,9 +452,18 @@ export function StatusRail(props: Props) {
               className="rounded-sm border border-border bg-background px-1 py-[1px] text-[11px]"
               aria-label="幅度"
             >
-              <option value="pct">折扣</option>
-              <option value="tier">挡位</option>
+              <option value="pct">{UNIT_LABEL.pct}（固定）</option>
+              <option value="tier">{UNIT_LABEL.tier}</option>
             </select>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-6 px-2 text-[11px]"
+              onClick={() => props.onStrategies?.()}
+              title="设置条件策略：按对手档位价格自动切换策略组合；可按平台/单个模型单独设"
+            >
+              条件策略{props.strategyRuleCount ? ` · ${props.strategyRuleCount}` : ""}
+            </Button>
           </div>
         )}
 
@@ -594,7 +608,7 @@ export function StatusRail(props: Props) {
               label="熔断"
               value={halted}
               tone="down"
-              title="系统自己熔断了（连续同向让价触发，阈值在参数页「熔断阈值」设置，0 = 不熔断）：可以手动解除，或等它自己到点"
+              title="系统自己熔断了（连续同向压价触发，阈值在参数页「熔断阈值」设置，0 = 不熔断）：可以手动解除，或等它自己到点"
             />
           )}
           {dumping > 0 && (

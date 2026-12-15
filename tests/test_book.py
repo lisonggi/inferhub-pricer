@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""撮合簿 → 定价的整链测试：**市场主力价里不能有我，价格必须一轮收敛**。
+"""撮合簿 → 定价的整链测试：**市场主力档里不能有我，价格必须一轮收敛**。
 
 这两件事是用户最在意的（原话："如果把自己当成了主力整个策略就会出问题"）：
-  1. 扣得不够 -> 主力价变成我自己 -> 永远"已对齐"，或者抢单档追着自己的影子下滑；
+  1. 扣得不够 -> 主力档变成我自己 -> 永远"已对齐"，或者抢单档追着自己的影子下滑；
   2. 扣得太多 / 每轮扣法变一次 -> 参照价跳档 -> 每 5 分钟漂 0.1pp，永不停止。
 
 用的簿是 2026-11-22 03:20 UTC 线上 `cbcn/deepseek-v4-flash` 的真实档位。
@@ -81,15 +81,15 @@ class TestConvergence(unittest.TestCase):
         for mode in ("shy", "steady", "fast", "clear"):
             path = cycle(mode, 84.7)
             ends[mode] = path[-1][0]
-        self.assertLess(ends["shy"], ends["steady"])        # 让价更贵（pctOff 更小）
+        self.assertLess(ends["shy"], ends["steady"])        # 抬价更贵（pctOff 更小）
         self.assertLess(ends["steady"], ends["fast"])       # 压价更便宜
-        self.assertLessEqual(ends["fast"], ends["clear"])   # 目标=最低价 不会更贵
+        self.assertLessEqual(ends["fast"], ends["clear"])   # 目标=最便宜档 不会更贵
         self.assertAlmostEqual(ends["steady"], 85.3, places=1)
         self.assertAlmostEqual(ends["fast"], 85.4, places=1)
 
 
 class TestNeverMyOwnReference(unittest.TestCase):
-    """我是市场里最便宜的那个时，主力价必须来自**别人**。"""
+    """我是市场里最便宜的那个时，主力档必须来自**别人**。"""
 
     # 对手都比我贵（70.0% / 63.3% / 50.0%）
     OPP = ((0.066, 91), (0.08074, 202), (0.11, 181))
@@ -97,7 +97,7 @@ class TestNeverMyOwnReference(unittest.TestCase):
     def test_steady_raises_to_the_real_market_not_to_itself(self):
         path = cycle("steady", 85.0, opponents=self.OPP)
         self.assertEqual(path[0][2], control.SET)
-        self.assertAlmostEqual(path[0][1], 70.0, places=1)   # 抬到对手主力价
+        self.assertAlmostEqual(path[0][1], 70.0, places=1)   # 抬到对手主力档
         self.assertAlmostEqual(path[-1][0], 70.0, places=1)  # 然后停住
 
     def test_removed_equals_my_live_accounts(self):
@@ -106,11 +106,11 @@ class TestNeverMyOwnReference(unittest.TestCase):
         f = sensing.build(row, {"pricePointsIn": _book(85.0)}, {}, "cc/m1",
                           my_live=K, sales={})
         self.assertEqual(f.removed, K)
-        # 我这一档正好 44 家 -> 扣完就没了，主力价落到 85.3（别人的那一档）
+        # 我这一档正好 44 家 -> 扣完就没了，主力档落到 85.3（别人的那一档）
         self.assertAlmostEqual(pct_of(OFFICIAL, f.ref_price), 85.3, places=1)
 
     def test_rivals_sharing_my_price_survive(self):
-        """这一档 100 家、我只占 44 家 -> 剩下 56 家是对手，主力价就是我这个价。"""
+        """这一档 100 家、我只占 44 家 -> 剩下 56 家是对手，主力档就是我这个价。"""
         opponents = ((0.03366, 100 - K),) + OPPONENTS[3:]
         f = sensing.build(
             {"officialInputPerMtok": str(OFFICIAL), "pctOff": "84.7",
@@ -131,7 +131,7 @@ class TestSettleWindowDoesNotFlip(unittest.TestCase):
 
     修法：只扣**一份**（挑"家数最像我一整份挂单"的那档），绝不每档都扣 ——
     2026-11-30 线上事故就是"每档都扣"把一个 364 家的对手档抹掉了 199 家，
-    主力价从 86.3% 跳到 50.0%，两分钟一个 36pp 的来回。
+    主力档从 86.3% 跳到 50.0%，两分钟一个 36pp 的来回。
     """
 
     # 80% / 84.1%，再放一个更远的档位，保证卖家总数不被测试簿缩水
@@ -155,7 +155,7 @@ class TestSettleWindowDoesNotFlip(unittest.TestCase):
     def test_a_fat_opponent_cluster_is_never_deducted(self):
         """线上 2026-11-30：我在 86.3%（199 个号），旧价 50.0% 那档 364 家**全是对手**。
 
-        旧逻辑按"每档都扣"抹掉了 199 家对手 -> 主力价跳到 50.0% -> 引擎抬价到
+        旧逻辑按"每档都扣"抹掉了 199 家对手 -> 主力档跳到 50.0% -> 引擎抬价到
         50.0%（平台最贵价）-> 下一拍再让回 86.3%。这条钉住"只扣一份"。
         """
         book = [[price_of(OFFICIAL, 86.3), 199 + 16],      # 我 199 + 对手 16
@@ -167,14 +167,14 @@ class TestSettleWindowDoesNotFlip(unittest.TestCase):
                           my_live=199, also_mine=(50.0,), mine_age=8.0, sales={})
         self.assertEqual(f.removed, 199, "只扣我这一份")
         self.assertEqual(f.floor_units, 16, "我这一档里只剩 16 个对手")
-        # 扣完只剩 16 家（不到我 199 家的一半）-> 这一档不参与选主力价，
-        # 主力价落到下一个有分量的真对手档（见 market._reference / 2026-11-30）
+        # 扣完只剩 16 家（不到我 199 家的一半）-> 这一档不参与选主力档，
+        # 主力档落到下一个有分量的真对手档（见 market._reference / 2026-11-30）
         self.assertAlmostEqual(pct_of(OFFICIAL, f.ref_price), 67.8, places=1)
         self.assertEqual(f.sellers, 16 + 136 + 364, "对手的聚集档一家都不能少")
 
 
 class TestPlatformFieldGlitch(unittest.TestCase):
-    """线上 2026-11-30：`cheapestActivePct` 抽风，主力价变成平台最贵价，价格被顶到 50%。
+    """线上 2026-11-30：`cheapestActivePct` 抽风，主力档变成平台最贵价，价格被顶到 50%。
 
     用户看到的就是"价格从 86.3% 跳到 50%，过两分钟又跳回来，改档位/改最高折扣都没用"。
     """
@@ -197,12 +197,12 @@ class TestPlatformFieldGlitch(unittest.TestCase):
         for active_pct in (14, 50, 99.5, None):
             with self.subTest(cheapestActivePct=active_pct):
                 f = self._facts(active_pct)
-                # 我 199 家占着 86.3% 那一档（扣完只剩 16 家）-> 它不算主力价；
-                # 主力价是下一个有分量的真对手档 67.8%
+                # 我 199 家占着 86.3% 那一档（扣完只剩 16 家）-> 它不算主力档；
+                # 主力档是下一个有分量的真对手档 67.8%
                 self.assertAlmostEqual(pct_of(self.OFFICIAL, f.ref_price), 67.8, places=1)
                 d = control.decide(f, None, p)
                 self.assertNotEqual(d.target_pct_off, 50.0,
-                                    f"主力价被字段带偏了：{d.note}")
+                                    f"主力档被字段带偏了：{d.note}")
 
     def test_a_glitched_field_does_not_wipe_the_opponents(self):
         f = self._facts(50)
@@ -217,7 +217,7 @@ class TestCapIsAGuardrailNotAPrice(unittest.TestCase):
     """最高折扣只是护栏：收紧它把价格顶到上限，**取消后必须回到档位的锚点**。"""
 
     def test_tightening_then_clearing_the_cap_moves_the_price_both_ways(self):
-        # 先按稳价收敛到对手的主力价
+        # 先按稳价收敛到对手的主力档
         path = cycle("steady", 84.7, rounds=3)
         anchor = path[-1][0]
         self.assertAlmostEqual(anchor, 85.3, places=1)
@@ -247,8 +247,8 @@ class TestCapIsAGuardrailNotAPrice(unittest.TestCase):
 class TestMyBlockDoesNotPinThePrice(unittest.TestCase):
     """2026-11-30 线上：cbcn 价格被自己钉在 93.1%（比下一个卖家便宜 11.7pp）。
 
-    原因不是扣自己扣错了，而是**扣完还剩 55 家跟我同价** —— 主力价落在"我这一档"上，
-    `稳价` 永远"已对齐"。规则：我加进去会占 ≥ 2/3 的档不算主力价（market._reference）。
+    原因不是扣自己扣错了，而是**扣完还剩 55 家跟我同价** —— 主力档落在"我这一档"上，
+    `稳价` 永远"已对齐"。规则：我加进去会占 ≥ 2/3 的档不算主力档（market._reference）。
     """
 
     OFFICIAL = 1.4
@@ -290,7 +290,7 @@ class TestMyBlockDoesNotPinThePrice(unittest.TestCase):
         self.assertEqual(d.reason, control.Reason.HOLD_AT_TARGET)
 
     def test_a_single_account_platform_is_untouched(self):
-        """opencode-go 只有 1 个号：我占不到多数，主力价照旧是最便宜的有分量档。"""
+        """opencode-go 只有 1 个号：我占不到多数，主力档照旧是最便宜的有分量档。"""
         p = resolve({"strategy": "steady", "max_pct_off": 99.0}, "og/m1")
         book = [[0.0966, 8],        # 93.1%：我 1 家 + 7 个对手（真实市场）
                 [0.2604, 73],       # 81.4%
@@ -346,7 +346,7 @@ class TestStaleBook(unittest.TestCase):
         """稳定状态（上次改价是 15 分钟前）：簿里我已经在现价那一档，旧价那两档是对手。
 
         线上 2026-11-29 的 bug：额度被旧价档（其实全是对手）吃光了，我自己那 k 家
-        一个没扣 -> 界面"主力 71 家"里 53 家是我自己 -> 主力价就是我自己 -> 反复让价。
+        一个没扣 -> 界面"主力 71 家"里 53 家是我自己 -> 主力档就是我自己 -> 反复抬价。
         """
         current = round(price_of(OFFICIAL, 85.3), 8)   # 0.03234：我在这一档
         old = round(price_of(OFFICIAL, 85.2), 8)       # 0.03256：我上一轮的价，现在全是对手
@@ -398,7 +398,7 @@ class TestBookNotUpdated(unittest.TestCase):
 
         现价那一档 >= 在售数  ->  装得下我全部在售号，多出来的是同价对手（精确）
         现价那一档 <  在售数  ->  只有一部分号挂出去了；这一档的家数无从拆分。
-                                  整档都算我的（方向是主力价往上移 = 抬价，不亏钱）；
+                                  整档都算我的（方向是主力档往上移 = 抬价，不亏钱）；
                                   反过来把自己的价当市场价，就会跟着自己往下让（11-30 事故）。
     """
 
@@ -414,7 +414,7 @@ class TestBookNotUpdated(unittest.TestCase):
     def test_a_partial_book_is_treated_as_mine_not_as_rivals(self):
         """簿里这一档 203 家、在售 527：不知道拆几成，就整档当成我的。
 
-        方向是"主力价往上移"（抬价），而不是"把我自己的挂单算进市场"（跟跌）。
+        方向是"主力档往上移"（抬价），而不是"把我自己的挂单算进市场"（跟跌）。
         界面同时不给同价对手数（`rivals_at_mine` 空）—— 说不准就不编。
         """
         book = [[price_of(OFFICIAL, 95.0), 203],      # 远小于在售 527
@@ -431,7 +431,7 @@ class TestBookNotUpdated(unittest.TestCase):
         """在售 0（全抽干）时，簿里"我现价"那一档不可能是我的 —— 全是对手。
 
         2026-12-04 线上：170 个号全抽干，`asks` 仍报 50.1%，簿里 50.1% 有 134 家对手、
-        88% 那档 12 家。拿账号总数（170）当 k → 整档对手被当成我扣掉，主力价从 88%
+        88% 那档 12 家。拿账号总数（170）当 k → 整档对手被当成我扣掉，主力档从 88%
         跳到 50%，引擎"抬价"到平台允许的最贵价。在售 0 就该只按 1 家扣。
         """
         book = [[price_of(OFFICIAL, 88.0), 12],
@@ -441,7 +441,7 @@ class TestBookNotUpdated(unittest.TestCase):
         kept = {round(pct_of(OFFICIAL, p), 1): c for p, c in f.rival_book}
         self.assertEqual(kept.get(50.1), 133, "对手的聚集档一家都不能多扣")
         self.assertEqual(round(pct_of(OFFICIAL, f.ref_price), 1), 88.0,
-                         "主力价还是便宜那一档，不能被抬到最贵")
+                         "主力档还是便宜那一档，不能被抬到最贵")
 
     def test_a_stale_tier_reading_never_deducts_the_opponent_cluster(self):
         """稳定状态（不是刚写完）：写价那一刻的档位家数早被对手进出磨平了。
@@ -449,7 +449,7 @@ class TestBookNotUpdated(unittest.TestCase):
         2026-12-04 线上（在售只剩 1 个号）：旧价 81% 那一档有 145 家对手，现价 88%
         那一档 12 家（我 + 11 个同价对手）。`prev_tier` 记的是 12、现在还是 12 →
         "没涨" → 旧逻辑优先去扣**旧价**那一档（那个号是我），于是我留在现价档、
-        主力价又变成我自己的价。判据必须只在刚写完的 settle 窗口里用。
+        主力档又变成我自己的价。判据必须只在刚写完的 settle 窗口里用。
         """
         book = [[price_of(OFFICIAL, 81.0), 145],
                 [price_of(OFFICIAL, 88.0), 12]]
@@ -493,7 +493,7 @@ class TestBookLagOneStep(unittest.TestCase):
         50.0% × 682
 
     我把价从 50.1% 写到 67.8% 之后，簿还没刷新：67.8% 那一档"装得下我"（301 ≥ 299），
-    于是那 301 个对手被当成我的号扣掉 299 家 -> 剩下的 2 家让主力价跳到 50.1%
+    于是那 301 个对手被当成我的号扣掉 299 家 -> 剩下的 2 家让主力档跳到 50.1%
     -> 下一拍又抬回 50.1% -> 再下一拍再让回 67.8%：16 秒一个来回。
 
     判据不是"装得下"，而是**写之前那一档有几家**（`prev_tier`）：一点没涨 = 还没挂上去。
@@ -569,7 +569,7 @@ class TestMainPriceAfterStaleDrop(unittest.TestCase):
     def test_my_block_one_account_short_is_still_deducted(self):
         """在售 359、簿里我这一档 358（刷新时序差 1 家）：刚写完的 90 秒里也要扣掉。
 
-        2026-12-15 线上：358 < 359 -> minus_me 认不出，主力价=我的价；「压价」每拍 -0.1。
+        2026-12-15 线上：358 < 359 -> minus_me 认不出，主力档=我的价；「压价」每拍 -0.1。
         现在允许差 2%（`MY_BLOCK_TOLERANCE_PCT`）以内，358 就是我的块。
         """
         book = ((round(price_of(self.OFFICIAL, 85.1), 8), 358),

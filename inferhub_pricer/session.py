@@ -41,7 +41,7 @@ LEDGER_EVERY = 120.0        # 成交流水：统计量 + "成交"触发源（一
 PRUNE_EVERY = 300.0         # 过期记录清理
 RECHECK_EVERY = 600.0       # 账号重探的检查间隔（真正是否重探由 recheck_minutes 决定）
 # 账号池多旧就不能再用来决策：`routable` 是"扣自己"的唯一依据，用一份过期的
-# （比如 42 而实际是 199）会把 157 个自己的号留在簿里 -> 主力价变成我自己。
+# （比如 42 而实际是 199）会把 157 个自己的号留在簿里 -> 主力档变成我自己。
 POOL_FRESH_SECONDS = 180.0
 
 # 实时模式的策略：写去重（目标与上次写成功的价相同就不发）、统计量只在新成交时更新、
@@ -146,7 +146,7 @@ class PricingSession:
         now = self._cards_at or self.clock()
         if now - self._pool_at > POOL_FRESH_SECONDS:
             # 在架账号数是"扣自己"的唯一依据：用一份过期的池子会把我的号当成对手
-            # （2026-11-30 线上：池子停在 42，实际 199 —— 主力价就成了我自己的价）。
+            # （2026-11-30 线上：池子停在 42，实际 199 —— 主力档就成了我自己的价）。
             if now - self._pool_at > POOL_FRESH_SECONDS * 2:
                 self.log.warn(f"账号池已经 {int(now - self._pool_at)}s 没读到了，这一拍不决策")
             return {"ok": False, "reason": "stale_pool"}

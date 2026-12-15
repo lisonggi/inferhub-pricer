@@ -24,6 +24,7 @@ sys.path.insert(0, str(ROOT))
 
 import inferhub_pricer as ih
 from inferhub_pricer import webapp as srv
+from inferhub_pricer.store import Store
 from tests.fake_platform import FakeHub, SimPlatform
 
 MARKET_JSON = {
@@ -345,7 +346,7 @@ class TestPlatforms(ServerTestBase):
         self.assertEqual(ups["cc"]["strategy"],
                          {"strategy_target": "ref", "strategy_action": "cut",
                           "strategy_unit": "pct"})
-        self.assertEqual(ups["cc"]["strategyLabel"], "主力价·压价·折扣")
+        self.assertEqual(ups["cc"]["strategyLabel"], "主力档·压价·0.1pp")
         self.assertTrue(ups["cc"]["strategyOwn"])
         self.assertEqual(ups["cc"]["prefix"], "cc")
         self.assertGreater(ups["cc"]["models"], 0)
@@ -765,7 +766,7 @@ class TestSnapshotRevision(ServerTestBase):
 
 
 class TestSellStop(ServerTestBase):
-    """停售 / 恢复：单个 + 一键。停售要记停售记录（时长 + 当时的市场主力价）。"""
+    """停售 / 恢复：单个 + 一键。停售要记停售记录（时长 + 当时的市场主力档）。"""
 
     def setUp(self):
         self.console.cfg["dry_run"] = True        # 不发真请求（探测测试会把它改成 False）
@@ -801,7 +802,7 @@ class TestSellStop(ServerTestBase):
         self._wait_sell()
         self.assertEqual(self.console.sell_job["done"], 1)
         rec = self.console.state["paused"]["cc/a"]
-        self.assertAlmostEqual(rec["refPct"], 95.0)          # 记住了停售时的市场主力价
+        self.assertAlmostEqual(rec["refPct"], 95.0)          # 记住了停售时的市场主力档
         self.assertGreater(rec["until"], 0)
         self.assertNotIn("cc/b", self.console.state["paused"])
 
@@ -1298,7 +1299,7 @@ class TestMine(ServerTestBase):
         rev0 = c.rev
         c._refresh_desk(cards)
         row = c.last["rows"][0]
-        self.assertAlmostEqual(row["floor"], 2.0)          # 簿变了 -> 最低价跟着变
+        self.assertAlmostEqual(row["floor"], 2.0)          # 簿变了 -> 最便宜档跟着变
         self.assertGreater(row["floorUnits"], 0)
         self.assertLess(row["sellers"], 99)
         self.assertAlmostEqual(row["targetPctOff"], 60.0)  # 决策不许被改
@@ -1555,7 +1556,7 @@ class TestPublicMarket(ServerTestBase):
         """公开目录按价位聚合 -> 它拿不到「同一价位有几个卖家」。
 
         这一页只许说「档位数」。以前这里叫 floorUnits / sellers，界面上就成了
-        「最低价 1 家 / 卖家 21」这种假数字 —— 用户看到的数与事实不符。
+        「最便宜档 1 家 / 卖家 21」这种假数字 —— 用户看到的数与事实不符。
         """
         with self._patch():
             m = self.get("/api/market?force=1")
@@ -1568,7 +1569,7 @@ class TestPublicMarket(ServerTestBase):
         """公开行情里也有我自己：能定位到我的报价时，把我那一档摘掉。
 
         公开目录一个价位只有一个条目（我的所有账号都在同一个价），所以摘掉的那一条
-        就是我自己 —— 摘完之后最低价必须落到对手身上。
+        就是我自己 —— 摘完之后最便宜档必须落到对手身上。
         """
         self.console.last = {"rows": [{"model": "cc/opus", "myPctOff": 97.0}]}
         try:
@@ -1579,7 +1580,7 @@ class TestPublicMarket(ServerTestBase):
         opus = next(r for r in m["rows"] if r["model"] == "cc/opus")
         self.assertEqual(opus["myPctOff"], 97.0)
         self.assertEqual(opus["levels"], 2)              # 3 - 我那一档
-        self.assertAlmostEqual(opus["floorIn"], 0.5)     # 我自己不是"市场最低价"
+        self.assertAlmostEqual(opus["floorIn"], 0.5)     # 我自己不是"市场最便宜档"
         self.assertGreater(opus["floorIn"], 0.15)
 
     def test_market_flags_dump(self):
@@ -1722,6 +1723,115 @@ class TestDemoIsolation(unittest.TestCase):
         self.assertFalse(c.demo)
         self.assertTrue(c.persist)
         self.assertIn("sk-airo-newkey-1234", p.read_text(encoding="utf-8"))
+
+
+class TestStrategyRulesApi(ServerTestBase):
+    """条件策略接口：读全部作用域 / 保存全局-平台-模型 / 继承清除 / 校验与冲突提示。"""
+
+    def tearDown(self):
+        self.put("/api/config", {
+            "strategy_rules": {}, "upstream_strategy": {},
+            "strategy_target": "ref", "strategy_action": "match", "strategy_unit": "pct",
+        })
+
+    @staticmethod
+    def _rule(market="low", op="gte", value=90.0, target="low", action="cut", unit="pct"):
+        return {"when": {"market": market, "op": op, "value": value},
+                "then": {"target": target, "action": action, "unit": unit}}
+
+    def test_settings_lists_global_upstreams_and_models(self):
+        self.post("/api/run-sync", {"live": False})
+        data = self.get("/api/strategies")
+        self.assertEqual(data["global"]["comboLabel"], "主力档·同价·0.1pp")
+        self.assertIn("cc", data["upstreams"])
+        self.assertTrue(data["knownModels"])
+        self.assertIn("models", data)
+        one = next(iter(data["models"].values()))
+        self.assertIn("effectiveCombo", one)
+        self.assertIn("conflicts", one)
+
+    def test_save_global_rules_and_conflict_warning(self):
+        rev0 = Store(self.console.state).strategy_rev()
+        rule1 = self._rule(op="lt", value=90.0, target="low", action="cut")
+        rule2 = self._rule(op="gte", value=85.0, target="high", action="raise")
+        r = self.post("/api/strategies/save", {
+            "scope": "global",
+            "combo": {"target": "high", "action": "raise", "unit": "tier"},
+            "rules": [rule1, rule2],
+        })
+        self.assertTrue(r["ok"])
+        s = r["settings"]
+        self.assertEqual(s["global"]["comboLabel"], "最贵档·抬价·相邻档")
+        self.assertEqual(len(s["global"]["rules"]), 2)
+        self.assertTrue(any("重叠" in c["text"] and "第 1 条优先" in c["text"]
+                            for c in s["global"]["conflicts"]))
+        cfg = self.get("/api/config")
+        self.assertEqual(cfg["strategy_target"], "high")
+        self.assertEqual(cfg["strategy_action"], "raise")
+        self.assertEqual(cfg["strategy_unit"], "tier")
+        self.assertEqual(len(cfg["strategy_rules"]["global"]), 2)
+        self.assertGreater(Store(self.console.state).strategy_rev(), rev0)
+
+    def test_save_upstream_and_model_overrides_then_inherit(self):
+        self.post("/api/run-sync", {"live": False})
+        model = self.get("/api/snapshot")["rows"][0]["model"]
+        r = self.post("/api/strategies/save", {
+            "scope": "upstream", "slug": "cc",
+            "combo": {"target": "low", "action": "cut", "unit": "pct"},
+            "rules": [self._rule()],
+        })
+        self.assertTrue(r["settings"]["upstreams"]["cc"]["ownCombo"])
+        self.assertTrue(r["settings"]["upstreams"]["cc"]["ownRules"])
+        cfg = self.get("/api/config")
+        self.assertEqual(cfg["upstream_strategy"], {"cc": "low:cut:pct"})
+        self.assertEqual(len(cfg["strategy_rules"]["upstreams"]["cc"]), 1)
+
+        r2 = self.post("/api/strategies/save", {
+            "scope": "model", "model": model,
+            "combo": {"target": "high", "action": "raise", "unit": "tier"},
+            "rules": [self._rule(market="high", op="lt", value=80.0,
+                                 target="high", action="match", unit="tier")],
+        })
+        m = r2["settings"]["models"][model]
+        self.assertTrue(m["ownCombo"])
+        self.assertTrue(m["ownRules"])
+        self.assertEqual(m["comboLabel"], "最贵档·抬价·相邻档")
+        cfg = self.get("/api/config")
+        self.assertEqual(cfg["strategy_rules"]["model_default"][model], "high:raise:tier")
+        self.assertEqual(len(cfg["strategy_rules"]["models"][model]), 1)
+
+        # 恢复跟随上级：清掉这一层两样设置
+        self.post("/api/strategies/save", {"scope": "model", "model": model, "inherit": True})
+        self.post("/api/strategies/save", {"scope": "upstream", "slug": "cc", "inherit": True})
+        cfg = self.get("/api/config")
+        self.assertNotIn(model, cfg["strategy_rules"]["model_default"])
+        self.assertNotIn(model, cfg["strategy_rules"]["models"])
+        self.assertNotIn("cc", cfg["upstream_strategy"])
+        self.assertNotIn("cc", cfg["strategy_rules"]["upstreams"])
+
+    def test_save_rejects_bad_rules_and_unknown_scope(self):
+        r = self.post("/api/strategies/save", {
+            "scope": "global", "rules": [self._rule(value=20.0)],
+        }, expect=400)
+        self.assertIn("第 1 条", r["error"])
+        r2 = self.post("/api/strategies/save", {"scope": "nope"}, expect=400)
+        self.assertIn("作用域", r2["error"])
+
+    def test_rule_effective_in_decision_after_run(self):
+        model = "cc/opus"
+        self.post("/api/run-sync", {"live": False})
+        self.post("/api/strategies/save", {
+            "scope": "global",
+            "combo": {"target": "ref", "action": "match", "unit": "pct"},
+            "rules": [self._rule(market="low", op="gte", value=90.0,
+                                 target="low", action="match", unit="pct")],
+        })
+        self.post("/api/run-sync", {"live": False})
+        rows = {r["model"]: r for r in self.get("/api/snapshot")["rows"]}
+        row = rows.get(model) or next(iter(rows.values()))
+        self.assertEqual(row["strategyLabel"], "最便宜档·同价·0.1pp")
+        self.assertEqual(row["strategySource"], "global")
+        self.assertEqual(row["strategyRule"], 1)
 
 
 if __name__ == "__main__":

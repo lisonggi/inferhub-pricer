@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """停售：记录、恢复判定、停售行的形状。
 
-为什么要有这个模块：同一条规则（「市场主力价往回抬一格，或者停售时长到了，就恢复竞价」；
+为什么要有这个模块：同一条规则（「市场主力档往回抬一格，或者停售时长到了，就恢复竞价」；
 「一直停」只认手动恢复，市场回升也不自动开）
 以前写在两个地方 —— 引擎里一份、控制台后台探测里一份，公式一样、中文说明两份、
 阈值还被前端抄了第三份。改一次要改三处，测试也要写两遍。
@@ -26,7 +26,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 from .price import fmt
 
 # ---- 规则常数（不是用户设置；用户只选"停多久"）---------------------------
-RECOVER_PP = 0.1        # 市场主力价往回抬一格（0.1pp）就算回升 —— 折扣的步进就是 0.1
+RECOVER_PP = 0.1        # 市场主力档往回抬一格（0.1pp）就算回升 —— 折扣的步进就是 0.1
 DEFAULT_PAUSE_MINUTES = 3   # 没指定时长时停多久（分钟）。until=0 = 一直停，只能手动恢复
 
 # 平台说「这个模型不在本套餐里」（404 not served）时的说明。
@@ -44,7 +44,7 @@ class PauseRecord:
     uuid: str
     since: float                  # 什么时候停的
     until: float                  # 什么时候自动恢复；0 = 一直停（等我手动恢复）
-    ref_pct: Optional[float]      # 停售那一刻的市场主力价（折扣 %）
+    ref_pct: Optional[float]      # 停售那一刻的市场主力档（折扣 %）
     blocked: str = ""             # 非空 = 自动恢复被平台永久拒绝（如"不在本套餐里"），只能手动恢复
 
     # -- 序列化 ----------------------------------------------------------
@@ -104,7 +104,7 @@ def _gain_phrase(gained: float) -> str:
 def _market_phrase(gained: Optional[float]) -> str:
     """「一直停」时只播报行情，不许出现"还差多少才算回升"这种暗示自动恢复的话。"""
     if gained is None:
-        return "市场主力价还没读出来"
+        return "市场主力档还没读出来"
     if gained > 0:
         return f"市场回升了 {gained:.1f}pp"
     if gained == 0:
@@ -121,7 +121,7 @@ def should_resume(rec: Optional[PauseRecord], ref_pct: Optional[float],
          界面上写的就是"一直停（你手动恢复）"，自动恢复会和它自相矛盾
          （2026-12-02 线上：设了一直停，25 秒后"市场回升 0.3pp"就自己解开，
           用户再设一次又解开，看起来就是"总是自动解开"）。
-      1) 市场主力价往回抬了（对手的自动程序把价抬回去了）
+      1) 市场主力档往回抬了（对手的自动程序把价抬回去了）
       2) 停售时长到了（市场没回来也总比一直不卖好）
     「平台说本账号不提供这个模型」（rec.blocked）**一条都不认** —— 重试只会一直失败。
     """
@@ -134,14 +134,14 @@ def should_resume(rec: Optional[PauseRecord], ref_pct: Optional[float],
         tail = "" if gained is None else f"（{_market_phrase(gained)}）"
         return False, f"一直停：等你手动恢复{tail}"
     if rec.ready(ref_pct):
-        return True, (f"市场主力价从 {fmt(float(rec.ref_pct), 1)}% 回到 "
+        return True, (f"市场主力档从 {fmt(float(rec.ref_pct), 1)}% 回到 "
                       f"{fmt(float(ref_pct), 1)}%（对手抬回去了 "
                       f"{float(rec.gained_pp(ref_pct) or 0):.1f}pp）")
     if rec.expired(now):
         return True, "停售时长到了，先恢复竞价"
     if ref_pct is None or rec.ref_pct is None:
-        return False, "市场主力价还没读出来，再等一会儿"
-    return False, (f"市场还没回来：主力价 {fmt(float(ref_pct), 1)}%，"
+        return False, "市场主力档还没读出来，再等一会儿"
+    return False, (f"市场还没回来：主力档 {fmt(float(ref_pct), 1)}%，"
                    f"{_gain_phrase(float(rec.gained_pp(ref_pct) or 0.0))}")
 
 

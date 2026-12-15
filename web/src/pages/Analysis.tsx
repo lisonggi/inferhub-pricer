@@ -3,8 +3,8 @@
  *
  * 三份数据，各管一件事：
  *   · 窗口合计 / 逐模型销量金额单价 —— 平台 /publisher/analytics（精确，服务端已聚合）
- *   · 时间线（成交笔数 / 我的价 / 市场最低价 / 对手家数）—— 决策日志（`timeline.py`）
- *   · 当前撮合簿（我的折扣 / 主力价 / 价差 / 在售）—— 上一拍的行契约
+ *   · 时间线（成交笔数 / 我的价 / 市场最便宜档 / 对手家数）—— 决策日志（`timeline.py`）
+ *   · 当前撮合簿（我的折扣 / 主力档 / 价差 / 在售）—— 上一拍的行契约
  *
  * 平台**不给别人的成交量**，所以没有「市场销量」这条线；能比的只有价格与对手家数。
  * 时间线是稀疏采样（日志只在结论变化时写一行），所以线断在哪里就是哪里。
@@ -56,12 +56,12 @@ const VERDICT: Record<
   too_expensive: {
     label: "价贵了",
     tone: "warning",
-    why: "你比主力贵。想接单就得把折扣调到主力价那一档。",
+    why: "你比主力贵。想接单就得把折扣调到主力档那一档。",
   },
   borderline: {
     label: "几乎持平",
     tone: "outline",
-    why: "和主力价几乎持平（差不到 0.5pp），价格解释不了零成交 —— 更像需求问题。",
+    why: "和主力档几乎持平（差不到 0.5pp），价格解释不了零成交 —— 更像需求问题。",
   },
   not_listed: {
     label: "无在售",
@@ -407,7 +407,7 @@ export function Analysis({ upstream = "" }: { upstream?: string }) {
         />
       </div>
 
-      {/* 时间线：成交 + 对手 / 我的价 vs 市场最低价 */}
+      {/* 时间线：成交 + 对手 / 我的价 vs 市场最便宜档 */}
       <div className="grid shrink-0 border-b border-border lg:grid-cols-2">
         <div className="border-b border-border px-3 pb-1.5 pt-2 lg:border-b-0 lg:border-r">
           <div className="flex flex-wrap items-baseline justify-between gap-x-2">
@@ -436,7 +436,7 @@ export function Analysis({ upstream = "" }: { upstream?: string }) {
         </div>
         <div className="px-3 pb-1.5 pt-2">
           <div className="flex flex-wrap items-baseline justify-between gap-x-2">
-            <h2 className="text-[11px] font-medium">我的挂单价 vs 市场最低价（$/Mtok）</h2>
+            <h2 className="text-[11px] font-medium">我的挂单价 vs 市场最便宜档（$/Mtok）</h2>
             <span className="num flex items-center gap-2 text-[10px] text-muted-foreground">
               {active && last ? (
                 <>
@@ -452,7 +452,7 @@ export function Analysis({ upstream = "" }: { upstream?: string }) {
                     {last.gapPp == null
                       ? ""
                       : Math.abs(last.gapPp) < 0.05
-                        ? "重合（我在最低价）"
+                        ? "重合（我在最便宜档）"
                         : `${last.gapPp > 0 ? "便宜" : "贵"} ${Math.abs(last.gapPp).toFixed(1)}pp`}
                   </span>
                 </>
@@ -557,8 +557,8 @@ export function Analysis({ upstream = "" }: { upstream?: string }) {
                   {head("earnings", "收入")}
                   {head("unitPrice", "单价", "text-right", "这个窗口的实际卖出价（$/Mtok，含缓存命中）")}
                   <th scope="col" className="border-l border-border px-2 py-1.5 text-right font-normal text-muted-foreground">我的折扣</th>
-                  <th scope="col" className="px-2 py-1.5 text-right font-normal text-muted-foreground">主力价</th>
-                  {head("gap", "价差", "text-right", "我的折扣 − 主力价：正 = 我比主力便宜")}
+                  <th scope="col" className="px-2 py-1.5 text-right font-normal text-muted-foreground">主力档</th>
+                  {head("gap", "价差", "text-right", "我的折扣 − 主力档：正 = 我比主力便宜")}
                   {head("sellers", "对手", "text-right", "撮合簿里除我以外仍挂着的家数")}
                   <th scope="col" className="px-2 py-1.5 text-right font-normal text-muted-foreground" title="这个上游当前在售的账号数（平台口径 routable）">在售</th>
                   <th scope="col" className="px-2 py-1.5 text-left font-normal text-muted-foreground">结论</th>
@@ -640,7 +640,7 @@ export function Analysis({ upstream = "" }: { upstream?: string }) {
                       <th className="py-0.5 text-left font-normal">时间</th>
                       <th className="py-0.5 text-right font-normal">成交</th>
                       {active && <th className="py-0.5 text-right font-normal">我的价</th>}
-                      {active && <th className="py-0.5 text-right font-normal">最低价</th>}
+                      {active && <th className="py-0.5 text-right font-normal">最便宜档</th>}
                       <th className="py-0.5 text-right font-normal">对手</th>
                       <th className="py-0.5 text-right font-normal">价差</th>
                     </tr>
@@ -732,8 +732,8 @@ function Detail({ row }: { row: AnalysisModelRow | null }) {
 
       <dl className="grid grid-cols-2 gap-x-3 gap-y-1 border-t border-border pt-2 text-[11px]">
         <Fact k="我的折扣" v={quote(row.myPct)} />
-        <Fact k="主力价" v={quote(row.refPct)} />
-        <Fact k="市场最低价" v={quote(row.floorPct)} />
+        <Fact k="主力档" v={quote(row.refPct)} />
+        <Fact k="市场最便宜档" v={quote(row.floorPct)} />
         <Fact
           k="价差"
           v={gap === null ? "—" : `${gap > 0 ? "+" : ""}${gap.toFixed(1)}pp`}

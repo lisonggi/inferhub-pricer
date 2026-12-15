@@ -2,9 +2,9 @@
  * 价尺：一行里最要紧的一件事 —— 「我」相对「市场主力」在哪。
  *
  * 横轴是折扣（pctOff，越大越便宜），左贵右便宜。三个刻度：
- *   最低（全市场最便宜的散户价）  市场主力价（跳过零星小档）  我（我的挂单）
+ *   最低（全市场最便宜的散户价）  市场主力档（跳过零星小档）  我（我的挂单）
  * 主力的位置画成一根竖线，我和它的差用色带表示：
- *   我在主力右边 = 比主力便宜（让价，红）；左边 = 比主力贵（可以抬，绿）。
+ *   我在主力右边 = 比主力便宜（压价，红）；左边 = 比主力贵（可以抬，绿）。
  */
 import { cn } from "@/lib/utils"
 
@@ -72,7 +72,7 @@ export function PriceRuler({ my, ref, floor, paused, size = "sm", ariaHidden, cl
         )}
       />
 
-      {/* 我 vs 主力的差：让价（红）/ 抬价空间（绿） */}
+      {/* 我 vs 主力的差：压价（红）/ 抬价空间（绿） */}
       {lead !== null && ref !== null && Math.abs(lead) > 0.05 && (
         <div
           className={cn(
@@ -87,7 +87,7 @@ export function PriceRuler({ my, ref, floor, paused, size = "sm", ariaHidden, cl
         />
       )}
 
-      {/* 最低价：一根短竖线（散户/僵尸挂单常在这里） */}
+      {/* 最便宜档：一根短竖线（散户/僵尸挂单常在这里） */}
       {floor !== null && (
         <div
           className="absolute top-1/2 h-2.5 w-px -translate-y-1/2 bg-muted-foreground/60"
@@ -96,7 +96,7 @@ export function PriceRuler({ my, ref, floor, paused, size = "sm", ariaHidden, cl
         />
       )}
 
-      {/* 主力价：全高竖线，市场的锚 */}
+      {/* 主力档：全高竖线，市场的锚 */}
       {ref !== null && (
         <>
           <div

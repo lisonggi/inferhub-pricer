@@ -2,6 +2,48 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [7.4.0] - 2026-12-15
+
+### 条件策略：按对手档位与折扣条件自动切换策略组合（全局 / 平台 / 模型）
+
+需求（用户）：对手机器人总在压 0.1pp，希望在可接受的折扣范围内跟着压（例如最高折扣 89.9%），
+对手超过范围（到 90%）就停在封顶、让对手去卖；并且不同模型可以各设各的规则，不要更多旋钮。
+
+实现：
+- 新增 `strategy_rules.py`：条件规则的唯一实现 —— 校验 / 规范化（折扣 pctOff 0.1 网格）、
+  `rule_matches()` / `match_rules()`（按列表从上到下，第一条命中生效）、`conflicts()`
+  （同档位区间重叠提示「第 a 条优先」）、组合解析。
+  条件 = 对手档位 `low` 最便宜档 / `ref` 主力档 / `high` 最贵档 + 比较方式
+  `gt/gte/lt/lte/eq/between` + 折扣阈值 %；结果 = 策略组合 `基准 × 动作 × 幅度`。
+- 隐藏参数 `strategy_rules`：`{global: [], upstreams: {slug: []}, models: {model: []},
+  model_default: {model: "ref:cut:pct"}}`；模型 key 支持通配符；非法规则明确报错（含第几条）。
+- `strategy.py`：`resolve_for(cfg, slug, model_key, market_pcts)` 按 **模型 > 平台 > 全局**
+  解析默认组合与条件规则（某一层写了 key，哪怕 `[]` 就不继承上级）；`settings()` 输出
+  各作用域快照与冲突；`adopt()` 保留并适配新结构。
+- `control.py`：新增 `market_pcts(facts)`（扣掉我之后的三个档位折扣 %）；
+  `pricing.evaluate` 每次先解析命中的策略组合再交给 `control.decide`，控制层仍不知道规则存在。
+- `rowview.py`：决策行新增 `strategySource`（model/upstream/global）与 `strategyRule`
+  （命中第几条，空 = 默认组合）；`Inspector` 显示来源。
+- 控制台：`GET /api/strategies`、`POST /api/strategies/save`；
+  状态条「条件策略」弹窗（`StrategyDialog.tsx`）支持全局/平台/模型切换、默认组合与规则分别
+  单独设置或恢复继承、规则排序、实时校验与重叠提示；改规则/默认组合同样 bump `strategy_rev`，
+  但不能解锁手动价。优先级保持不变：**手动价 > 折扣范围 > 条件策略/策略组合**。
+
+### 术语统一：一个词一个方向
+
+- 新词表：**最贵档 / 主力档 / 最便宜档**、**抬价 / 同价 / 压价**、**0.1pp / 相邻档**、
+  **基准 / 动作 / 幅度**、**条件策略 / 条件规则 / 默认组合 / 作用域**；
+  淘汰「让价 / 最高价 / 最低价 / 主力价 / 挡位」并加入 `tests/test_terms.py` 的 BANNED。
+- 前后端文案、原因说明、注释、配置示例、`docs/glossary.md` / `docs/core-logic.md` /
+  `README.md` / `AGENTS.md` 同步；`conflicts` 与规则标签常量以后端单一真源为准。
+
+测试 699 -> 723（新增 `tests/test_strategy_rules.py` 19 条：
+校验/操作符/匹配顺序/冲突/三级作用域/默认兜底/决策集成（含 89.9% 封顶场景）/
+Pricing 接入；新增 `TestStrategyRulesApi` 5 条接口与继承清除、失败校验）。
+前端构建通过（gzip 约 152KB）。
+
+---
+
 ## [7.3.3] - 2026-12-15
 
 ### 修复：弹窗超出屏幕

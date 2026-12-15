@@ -8,7 +8,7 @@
     farm_sales    我最近窗口（默认 30 分钟）的成交笔数
     my_price      我的挂单价（$/Mtok）
     my_pct_off    我的折扣
-    floor         市场最低价（$/Mtok）
+    floor         市场最便宜档（$/Mtok）
     sellers       对手家数
     last_rate     市场最近一笔成交价
 
@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Deque, Dict, Iterable, List, Optional, Sequence, Tuple
 
-# (ts, 成交笔数, 成交速率, 我的价, 市场最低价, 我的折扣, 最低价折扣, 对手家数)
+# (ts, 成交笔数, 成交速率, 我的价, 市场最便宜档, 我的折扣, 最便宜档折扣, 对手家数)
 Point = Tuple[float, int, Optional[float], Optional[float], Optional[float],
               Optional[float], Optional[float], Optional[int]]
 
@@ -62,7 +62,7 @@ def _ts(text) -> Optional[float]:
 
 
 def floor_pct(floor: Optional[float], official: Optional[float]) -> Optional[float]:
-    """市场最低价换算成折扣（%），和我的 pctOff 同一把尺子。"""
+    """市场最便宜档换算成折扣（%），和我的 pctOff 同一把尺子。"""
     if not floor or not official or official <= 0:
         return None
     return round(100.0 * (1.0 - float(floor) / float(official)), 2)

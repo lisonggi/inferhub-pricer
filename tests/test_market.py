@@ -51,7 +51,7 @@ class TestCollapse(unittest.TestCase):
 
 
 class TestView(unittest.TestCase):
-    """view 就是「市场主力价」的唯一算法：跳过零星小档，取第一个有分量的价位。"""
+    """view 就是「市场主力档」的唯一算法：跳过零星小档，取第一个有分量的价位。"""
 
     def test_skips_thin_tiers(self):
         """真实的 deepseek-v4-pro 档位（已剔除我的 73 个号）：3/1 家的零星档跳过。"""
@@ -59,7 +59,7 @@ class TestView(unittest.TestCase):
         v = view(tiers, 0.0397)
         self.assertAlmostEqual(v.ref_price, 0.03762, places=9)
         self.assertEqual(v.ref_units, 178)
-        self.assertEqual(v.thin_units, 4)          # 比主力价便宜、但只是零星的卖家
+        self.assertEqual(v.thin_units, 4)          # 比主力档便宜、但只是零星的卖家
 
     def test_floor_is_the_cheapest_tier_even_if_thin(self):
         v = view([(1.0, 1), (2.0, 50), (3.0, 40)], 10.0)
@@ -88,12 +88,12 @@ class TestView(unittest.TestCase):
         """线上真实簿（2026-11-22 12:00，deepseek-v4-flash，已扣我）。
 
         18 家（602 家卖家里的 3%）挂在 95.1%，100 家挂在 93.1%。
-        拿那 18 家当市场主力价，就是让 82 个号跟着 3% 的尾巴一路往下让。
+        拿那 18 家当市场主力档，就是让 82 个号跟着 3% 的尾巴一路往下让。
         """
         tiers = [(0.01078, 18), (0.01496, 1), (0.01518, 100), (0.0352, 102),
                  (0.04092, 82), (0.0418, 40), (0.044, 12), (0.08052, 111), (0.11, 137)]
         v = view(tiers, 0.22)
-        self.assertAlmostEqual(v.floor, 0.01078, places=9)      # 最低价照旧如实
+        self.assertAlmostEqual(v.floor, 0.01078, places=9)      # 最便宜档照旧如实
         self.assertAlmostEqual(v.ref_price, 0.01078, places=9)  # 1% 门槛下 18 家也算"有分量"
         self.assertEqual(v.ref_units, 18)
 
@@ -122,7 +122,7 @@ class TestView(unittest.TestCase):
         """线上 2026-11-30：`cheapestActivePct` 从 14 跳到 50（平台在重算）。
 
         旧实现"比它便宜的全剔"会把 86.3%（215 家）/ 67.8%（136）/ 50.1%（145）
-        三档真实对手一起抹掉，整本簿只剩 50.0% 那一档 —— 主力价变成平台最贵价，
+        三档真实对手一起抹掉，整本簿只剩 50.0% 那一档 —— 主力档变成平台最贵价，
         引擎就"抬价"到 50%。这里钉住：有分量的档一家都不能少。
         """
         official = 1.4
@@ -146,11 +146,11 @@ class TestView(unittest.TestCase):
 
 
 class TestMyBlockDoesNotSetTheMarket(unittest.TestCase):
-    """我占多数的档不能当主力价（线上 2026-11-30：cbcn 价格被自己钉在 93.1%）。
+    """我占多数的档不能当主力档（线上 2026-11-30：cbcn 价格被自己钉在 93.1%）。
 
     实测簿（`deepseek-v4-flash`，官方价 1.4，已扣掉我的 199 家）：
         93.1% × 55（剩下的跟价）/ 81.4% × 73 / 67.8% × 136 / 50.1% × 145 / 50.0% × 209
-    93.1% 那一档本来是「我 199 + 跟价 55」—— 拿它当主力价，`稳价` 永远"已对齐"。
+    93.1% 那一档本来是「我 199 + 跟价 55」—— 拿它当主力档，`稳价` 永远"已对齐"。
     规则（`market._reference`）：同一价上的对手不到我这份挂单的 1/3（199/3 ≈ 66），
     这一档就不算市场 —— 55 家跳过，73 家的 81.4% 算市场。
     """
@@ -166,7 +166,7 @@ class TestMyBlockDoesNotSetTheMarket(unittest.TestCase):
         v = view(self.RIVALS, self.OFFICIAL, my_block=199)
         self.assertAlmostEqual(v.ref_price, 0.2604, places=9)     # 81.4%
         self.assertEqual(v.ref_units, 73)
-        # 最低价照旧如实：那是我的价，界面/不领跌都还要它
+        # 最便宜档照旧如实：那是我的价，界面/不领跌都还要它
         self.assertAlmostEqual(v.floor, 0.0966, places=9)
 
     def test_a_small_block_does_not_skip_anything(self):
@@ -178,7 +178,7 @@ class TestMyBlockDoesNotSetTheMarket(unittest.TestCase):
         """抬到 81.4% 之后（那一档变成 73 家对手 + 我 199）就停住，不往上再跳一档。
 
         扣完我之后，抬价前/后的对手簿是同一本（{55, 73, 136, 145, 209}），
-        所以主力价仍然是 81.4% —— 而那时它就是我的价，下一拍 anchor == 我的价 -> 不动。
+        所以主力档仍然是 81.4% —— 而那时它就是我的价，下一拍 anchor == 我的价 -> 不动。
         少这一条就会变成棘轮：每次跳一档，一路跳到平台允许的最贵价。
         """
         v = view(self.RIVALS, self.OFFICIAL, my_block=199)
@@ -261,7 +261,7 @@ class TestDropMyStale(unittest.TestCase):
 
         2026-12-15 线上：刚把 85.1 改到 85.0，簿里 85.0 只有 93 家同价对手，
         85.1 那 358 家才是我的旧块；以前"现价在簿里就 return"会放过 358 家，
-        主力价掉回我自己的旧价 -> 压价档每拍 -0.1。
+        主力档掉回我自己的旧价 -> 压价档每拍 -0.1。
         """
         tiers = ((0.02235, 358), (0.0225, 93), (0.043, 3684))
         kept, dropped = drop_my_stale(
@@ -330,7 +330,7 @@ class TestFlag(unittest.TestCase):
 
 
 class TestOneImplementation(unittest.TestCase):
-    """「市场主力价」只有这一份：老的两份实现必须已经不在了。"""
+    """「市场主力档」只有这一份：老的两份实现必须已经不在了。"""
 
     def test_sensing_no_longer_owns_the_algorithm(self):
         import inferhub_pricer.sensing as sensing

@@ -33,7 +33,7 @@ def rec(ref_pct=95.0, minutes=DEFAULT_PAUSE_MINUTES, now=NOW, model="cc/m1"):
 
 
 class TestShouldResume(unittest.TestCase):
-    """一条规则：市场主力价往回抬一格（或者到点）就恢复。"""
+    """一条规则：市场主力档往回抬一格（或者到点）就恢复。"""
 
     def test_one_tick_of_recovery_is_enough(self):
         """0.1pp 就算回升 —— 折扣的步进就是 0.1，等 1pp 几乎等不到。"""
@@ -63,7 +63,7 @@ class TestShouldResume(unittest.TestCase):
     def test_manual_pause_ignores_market_recovery(self):
         """「一直停」也不认"市场回升"那条 —— 2026-12-02 线上就是这么自己解开的。
 
-        实测日志：19:51:38 停售（一直停）-> 19:52:03 "自动恢复竞价 —— 市场主力价从
+        实测日志：19:51:38 停售（一直停）-> 19:52:03 "自动恢复竞价 —— 市场主力档从
         95.3% 回到 95%（对手抬回去了 0.3pp）"，25 秒就解开；用户再设一次又解开。
         """
         ok, why = should_resume(rec(ref_pct=95.3, minutes=0), 95.0, NOW + 10)

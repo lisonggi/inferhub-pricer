@@ -39,6 +39,8 @@ from .api import PUBLIC_CATALOG_URL, ApiError, Hub, get_public_json, is_not_serv
 from . import income as income_mod
 from . import account_pool as account_pool_mod
 from . import analysis as analysis_mod
+from . import strategy as strategy_mod
+from . import strategy_rules as rules_mod
 from . import timeline as timeline_mod
 from . import bounds as bounds_mod
 from . import control, ladder, market as market_mod, rowview, sensing
@@ -99,7 +101,7 @@ def mask_key(key: str | None) -> str:
 class PublicMarket:
     """/api/market（最低/最高挂单 + 最近成交） + /v1/models（每个卖家的全部挂单价）。
 
-    两份合起来就能算出完整竞价阶梯：最低价、最低价上的卖家数、总卖家数、次低、价差、是否疑似砸价。
+    两份合起来就能算出完整竞价阶梯：最便宜档、最便宜档上的卖家数、总卖家数、次低、价差、是否疑似砸价。
     策略：stale-while-revalidate —— 有数据立刻返回，过期就在后台刷新，永不阻塞请求。
     """
 
@@ -602,9 +604,10 @@ class Console:
         result.raise_if_invalid()
         before_combo = global_combo(self.cfg)
         before_per = dict(self.cfg.get("upstream_strategy") or {})
+        before_rules = rules_mod.safe_config(self.cfg.get("strategy_rules"))
         audit_keys = ("dry_run", "auto_run", "realtime_repricing",
                       "strategy_target", "strategy_action", "strategy_unit",
-                      "upstream_strategy", "max_pct_off", "min_pct_off",
+                      "upstream_strategy", "strategy_rules", "max_pct_off", "min_pct_off",
                       "interval_seconds", "proxy_url", "max_requests_per_minute")
         before = {k: self.cfg.get(k) for k in audit_keys}
         before_key = self.cfg.get("api_key")
@@ -617,6 +620,8 @@ class Console:
                     self.log.info("配置已更新：切换到「演练模式」—— 不再向平台改价")
                 else:
                     self.log.warn("⚠ 配置已更新：切换到「实盘」—— 引擎会真的改价")
+            elif key == "strategy_rules":
+                self.log.info("配置已更新：条件策略规则 / 单模型默认组合")
             else:
                 self.log.info(f"配置已更新：{key} {old} -> {new}")
         # 换策略组合 = 一条新指令：版本号 +1。
@@ -631,6 +636,10 @@ class Console:
         # 每个平台各自的组合：只要这张表真的变了，也算一条新指令
         if "upstream_strategy" in result.applied \
                 and dict(result.applied["upstream_strategy"]) != before_per:
+            Store(self.state).bump_strategy_rev()
+        # 条件策略规则 / 单模型默认组合变了：同样视为一条新策略指令
+        if "strategy_rules" in result.applied \
+                and rules_mod.safe_config(result.applied["strategy_rules"]) != before_rules:
             Store(self.state).bump_strategy_rev()
         if result.applied.get("api_key") and result.applied["api_key"] != before_key:
             self.demo = False                 # 一旦填入真实 key 就退出 DEMO
@@ -1087,6 +1096,124 @@ class Console:
         return {"ok": True, "slug": slug or None, "strategy": combo,
                 "label": label, "cleared": cleared, "strategies": self.strategy_map()}
 
+    # ---------- 条件策略（全局 / 平台 / 模型）----------
+    def strategy_settings(self) -> dict:
+        """给「条件策略」弹窗用：各作用域当前默认组合、规则、继承关系、冲突提示。"""
+        slugs = set()
+        model_slugs: dict = {}
+        for r in ((self.last or {}).get("rows") or []):
+            slug = str(r.get("slug") or "")
+            model = str(r.get("model") or "")
+            if slug:
+                slugs.add(slug)
+            if model:
+                model_slugs[model] = slug
+                if slug:
+                    slugs.add(slug)
+        for u in ((self._acct.get("agg") or {}).get("upstreams") or []):
+            if u.get("slug"):
+                slugs.add(str(u["slug"]))
+        for u in ((self.mine.get("pool") or {}).get("upstreams") or []):
+            if u.get("upstreamSlug"):
+                slugs.add(str(u["upstreamSlug"]))
+        slugs |= set((self.cfg.get("upstream_strategy") or {}).keys())
+        conf = rules_mod.config_of(self.cfg)
+        slugs |= set((conf.get("upstreams") or {}).keys())
+        for model in list((conf.get("models") or {}).keys()) + list((conf.get("model_default") or {}).keys()):
+            model_slugs.setdefault(str(model), "")
+        return strategy_mod.settings(self.cfg, sorted(slugs), model_slugs)
+
+    def set_strategy_scope(self, payload: dict) -> dict:
+        """保存某个作用域的默认组合 / 条件规则；`inherit=True` 清除这一层的单独设置。"""
+        payload = payload if isinstance(payload, dict) else {}
+        scope = str(payload.get("scope") or "global").strip().lower()
+        inherit = bool(payload.get("inherit"))
+        has_combo = "combo" in payload
+        has_rules = "rules" in payload
+        conf = rules_mod.normalize_config(self.cfg.get("strategy_rules"))
+        patch: dict = {}
+        rules_dirty = False
+
+        if scope == "global":
+            if has_combo and payload.get("combo") is not None:
+                target, action, unit = rules_mod.parse_combo(payload.get("combo"))
+                patch.update({"strategy_target": target, "strategy_action": action,
+                              "strategy_unit": unit})
+            if has_rules:
+                conf["global"] = rules_mod.normalize_rules(payload.get("rules") or [])
+                rules_dirty = True
+            if not patch and not rules_dirty:
+                raise RuntimeError("没有要保存的全局策略")
+        elif scope == "upstream":
+            slug = str(payload.get("slug") or "").strip()
+            if not slug:
+                raise RuntimeError("缺少平台 slug")
+            table = dict(self.cfg.get("upstream_strategy") or {})
+            if inherit:
+                if slug in table:
+                    table.pop(slug, None)
+                    patch["upstream_strategy"] = table
+                if slug in conf["upstreams"]:
+                    conf["upstreams"].pop(slug, None)
+                    rules_dirty = True
+            else:
+                if not has_combo and not has_rules:
+                    raise RuntimeError("没有要保存的平台策略")
+                if has_combo:
+                    if payload.get("combo") is None:
+                        if slug in table:
+                            table.pop(slug, None)
+                            patch["upstream_strategy"] = table
+                    else:
+                        table[slug] = rules_mod.combo_key(payload.get("combo"))
+                        patch["upstream_strategy"] = table
+                if has_rules:
+                    if payload.get("rules") is None:
+                        if slug in conf["upstreams"]:
+                            conf["upstreams"].pop(slug, None)
+                            rules_dirty = True
+                    else:
+                        conf["upstreams"][slug] = rules_mod.normalize_rules(payload.get("rules"))
+                        rules_dirty = True
+        elif scope == "model":
+            model = str(payload.get("model") or "").strip()
+            if not model:
+                raise RuntimeError("缺少模型名")
+            if inherit:
+                if model in conf["model_default"]:
+                    conf["model_default"].pop(model, None)
+                    rules_dirty = True
+                if model in conf["models"]:
+                    conf["models"].pop(model, None)
+                    rules_dirty = True
+            else:
+                if not has_combo and not has_rules:
+                    raise RuntimeError("没有要保存的模型策略")
+                if has_combo:
+                    if payload.get("combo") is None:
+                        if model in conf["model_default"]:
+                            conf["model_default"].pop(model, None)
+                            rules_dirty = True
+                    else:
+                        conf["model_default"][model] = rules_mod.combo_key(payload.get("combo"))
+                        rules_dirty = True
+                if has_rules:
+                    if payload.get("rules") is None:
+                        if model in conf["models"]:
+                            conf["models"].pop(model, None)
+                            rules_dirty = True
+                    else:
+                        conf["models"][model] = rules_mod.normalize_rules(payload.get("rules"))
+                        rules_dirty = True
+        else:
+            raise RuntimeError("作用域只能是 global / upstream / model")
+
+        if rules_dirty:
+            patch["strategy_rules"] = conf
+        if patch:
+            self.update_cfg(patch)
+        return {"ok": True, "settings": self.strategy_settings()}
+
     # ---------- 折扣范围（最低 / 最高折扣）：挂单决策页统一设置 ----------
     def range_set(self, models, low=None, high=None, band=None) -> dict:
         """给一批模型设折扣范围（写进 config.model_min_pct_off / model_max_pct_off）。
@@ -1233,7 +1360,7 @@ class Console:
     def sell(self, models=None, enabled: bool = False, minutes=None) -> dict:
         """停售 / 恢复竞价。models 为空 = 对当前所有模型一键操作。
 
-        停售会顺便记一条"停售记录"（停售那一刻的市场主力价 + 到点时间）：
+        停售会顺便记一条"停售记录"（停售那一刻的市场主力档 + 到点时间）：
         停售期间引擎只读观察，等对手的自动程序把价抬回去（或到点）就自动恢复竞价。
         """
         if self._no_platform_writes():
@@ -1686,7 +1813,7 @@ class Console:
                           upstream: str = "") -> dict:
         """一个模型（或全部模型合计）的时间线 —— 直接读决策日志，不额外打接口。
 
-        日志里每个 decision 行都带着当时的成交笔数 / 我的价 / 市场最低价 / 对手家数，
+        日志里每个 decision 行都带着当时的成交笔数 / 我的价 / 市场最便宜档 / 对手家数，
         所以这里能回答「销量掉的那几个小时，市场在干什么」。只读、增量读尾巴。
         """
         try:
@@ -1819,7 +1946,7 @@ class Console:
     def _refresh_desk(self, cards) -> bool:
         """用刚读到的撮合簿，把决策页每一行的**市场数字**刷成最新的。
 
-        只改市场侧（最低价 / 档数 / 卖家数 / 主力价 …）：目标价、原因、动作都属于
+        只改市场侧（最便宜档 / 档数 / 卖家数 / 主力档 …）：目标价、原因、动作都属于
         上一轮决策，绝不能在这里变 —— 那会变成"没跑一轮却偷偷改了决策"。
         """
         last = self.last
@@ -1855,7 +1982,7 @@ class Console:
             if not card or not ask:
                 continue
             # 这一刷新也要和"决策那一拍"用同一套口径：同一个 k（在售数）、
-            # 同一份"写价前的档位家数"。否则每 7 秒刷一次，主力价/对方家数会被另一套
+            # 同一份"写价前的档位家数"。否则每 7 秒刷一次，主力档/对方家数会被另一套
             # k（在售数）重算一遍 —— 界面上一行里两个数互相打架（2026-12-02）。
             model_key = str(row.get("model") or "")
             rec = store.model(model_key)
@@ -1990,7 +2117,7 @@ class Console:
         by_uuid, by_upid = Engine._card_index(cards)
         now = time.time()
         # 市场快照必须**扣掉我自己**：平台把我们的每个在架账号都算一个卖家，
-        # 不扣的话"主力价回升了没"其实是在拿我自己的价跟自己比。
+        # 不扣的话"主力档回升了没"其实是在拿我自己的价跟自己比。
         live = {u.get("upstreamSlug"): u.get("routable")
                 for u in ((self.mine.get("pool") or {}).get("upstreams") or [])}
         my_asks = self.mine.get("asks") or {}
@@ -2242,6 +2369,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(CONSOLE.accounts((q.get("slug") or [""])[0]))
             if path == "/api/pool":
                 return self._json(CONSOLE.pool_snapshot())
+            if path == "/api/strategies":
+                return self._json(CONSOLE.strategy_settings())
             if path == "/api/logs":
                 return self._json(CONSOLE.logs(int((q.get("since") or ["0"])[0])))
             if path == "/api/events":
@@ -2289,6 +2418,8 @@ class Handler(BaseHTTPRequestHandler):
                     target=str(body.get("target") or ""),
                     action=str(body.get("action") or ""),
                     unit=str(body.get("unit") or "")))
+            if path == "/api/strategies/save":
+                return self._json(CONSOLE.set_strategy_scope(body))
             # ---- 账号管理 ----
             if path == "/api/accounts/add":
                 return self._json(CONSOLE.account_add(str(body.get("slug") or ""),

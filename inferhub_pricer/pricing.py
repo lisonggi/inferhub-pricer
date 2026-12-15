@@ -9,7 +9,7 @@
     sensing.build   只读平台数据，产出 ModelFacts（撮合簿已扣掉我自己）
     estimate.update 维护在线统计量（成交速率 / 变化点）
     control.decide  纯函数，六道门：给定事实 + 估计 -> 该干什么
-    safety.screen   屏蔽器：只在大约要写的时候过，因为它会扣让价额度、涨同向连击
+    safety.screen   屏蔽器：只在大约要写的时候过，因为它会扣压价额度、涨同向连击
 
 跨轮记忆全部走 Store 的类型化记录（`store.py`）：记录的形状与过期规则只有那里知道。
 """
@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from . import control, estimate, pause as pause_mod, rowview, safety, sensing
 from . import learning as learning_mod
 from . import market as market_mod
+from . import strategy as strategy_mod
 from .api import is_not_served
 from .control import HOLD, SET, Decision, Reason
 from .intent import WriteIntent
@@ -114,6 +115,8 @@ class ModelResult:
     action_label: str = "不动"
     anchor_pct_off: Optional[float] = None
     strategy_label: str = ""
+    strategy_source: str = "global"
+    strategy_rule: Optional[int] = None
     manual_until: Optional[float] = None
     manual_permanent: bool = False
 
@@ -143,10 +146,10 @@ def paused_market(card: Optional[dict], official: float,
 
     **必须把我自己从簿里扣掉**：平台把我们的每一个在架账号都算一个卖家，
     不扣的话"主力家数"里有我一半（实测 2026-11-29：53 家是我 + 18 家对手 = 71）。
-    停售恢复的判据就是"主力价回升了没"，拿含我自己的数去比没有任何意义。
+    停售恢复的判据就是"主力档回升了没"，拿含我自己的数去比没有任何意义。
 
     返回 `market.MarketView`（None = 这张卡没有可用的簿）。停售行的每一个数
-    （主力价/家数、最低价/家数、零星、对手总数、次低）都从这一份视图取 ——
+    （主力档/家数、最便宜档/家数、零星、对手总数、次低）都从这一份视图取 ——
     否则就会出现"主力 95.9% / 131 家，最低也是 95.9% / 0 家"这种自相矛盾
     （2026-12-02 用户指出的）。
     """
@@ -168,7 +171,7 @@ def paused_market(card: Optional[dict], official: float,
 def market_snapshot(card: Optional[dict], official: float,
                     my_pct: Optional[float] = None, my_live: Optional[int] = None,
                     my_total: Optional[int] = None):
-    """目录卡 -> (主力价折扣%, 主力档家数, 最低价折扣%)。停售恢复判定用这三个数。"""
+    """目录卡 -> (主力档折扣%, 主力档家数, 最便宜档折扣%)。停售恢复判定用这三个数。"""
     view = paused_market(card, official, my_pct, my_live, my_total)
     if view is None:
         return None, 0, None
@@ -337,12 +340,6 @@ class Pricing:
                                 upid=upid, card=card, now=now)
 
         p = resolve(self.cfg, model_key)
-        # 每个平台可以各设各的组合：这个平台单独设过就用它的（slug = 这一行所属 upstream）
-        per_up = upstream_strategy(self.cfg, ctx.slug)
-        if per_up:
-            p.update(per_up)
-        else:
-            p.update(global_combo(self.cfg))
         cap_pct, cap_src = effective_max_pct(self.cfg, model_key)
         sales = ctx.sales or {}
 
@@ -385,6 +382,11 @@ class Pricing:
                 pass
 
         est = self._estimate(ctx, facts, model_key)
+        # 条件策略：用扣掉我之后的三个对手档位判断命中的规则 → 选这次用的策略组合。
+        # 规则都没命中 / 没配规则 → 默认组合（模型 > 平台 > 全局）。
+        resolved = strategy_mod.resolve_for(self.cfg, ctx.slug, model_key,
+                                            control.market_pcts(facts))
+        p.update(resolved["combo"])
         d = control.decide(facts, est, p)
         d.reason_text = d.reason_text or control.text_for(d.reason)
 
@@ -404,6 +406,8 @@ class Pricing:
         result.action_label = control.short_label(d.reason, d.capped)
         result.anchor_pct_off = d.anchor_pct_off
         result.strategy_label = d.strategy
+        result.strategy_source = str(resolved.get("source") or "global")
+        result.strategy_rule = resolved.get("ruleIndex")
         result.last_sale_ago = facts.last_sale_ago
         result.farm_sales = int((sales.get("window_by_model") or {}).get(model_key) or 0)
         result.income_total = (sales.get("amount_by_model") or {}).get(model_key)
@@ -431,7 +435,7 @@ class Pricing:
             self.log.warn(f"  {model_key}: 被安全层拦下 —— {blocked}")
         if d.reason is Reason.HOLD_SUSPICIOUS_FLOOR:
             self._notify_once(ctx, f"dump:{model_key}",
-                              f"⚠️ {model_key} 出现疑似恶意砸价: 最低价 {fmt(d.floor)}"
+                              f"⚠️ {model_key} 出现疑似恶意砸价: 最便宜档 {fmt(d.floor)}"
                               f"（官方 {fmt(facts.official)}），已拒绝跟随")
         if d.action != SET or d.target_pct_off is None:
             return result
@@ -449,7 +453,7 @@ class Pricing:
             target_price=d.target_price, result=result,
             line=(f"  {model_key}: pctOff {fmt(d.my_pct_off, 1)} -> {fmt(target, 1)}"
                   f"  (价 {fmt(d.my_price)} -> {fmt(d.target_price)},"
-                  f" 最低价 {fmt(d.floor)}, 最低档 {d.floor_units} 家,"
+                  f" 最便宜档 {fmt(d.floor)}, 最低档 {d.floor_units} 家,"
                   f" {d.reason_text or d.reason.value})"),
             prev_pcts=keep, reason=d.reason.value, at=now, seq=ctx.tick.next_seq(),
             tier=market_mod.count_at(facts.book_raw, d.target_price)))
@@ -629,6 +633,8 @@ class Pricing:
             "market_min": facts.market_min, "last_rate": result.last_rate,
             "target_pct_off": d.target_pct_off, "target_price": d.target_price,
             "anchor_pct_off": d.anchor_pct_off, "strategy": d.strategy,
+            "strategy_source": result.strategy_source,
+            "strategy_rule": result.strategy_rule,
             "sales_rate": est.rate, "removed_mine": facts.removed,
             "stale_dropped": facts.stale,
             "safety_blocked": blocked or None,

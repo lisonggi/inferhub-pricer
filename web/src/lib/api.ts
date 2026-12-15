@@ -10,6 +10,8 @@ import type {
   MineSnapshot,
   Snapshot,
   Status,
+  StrategyRule,
+  StrategySettings,
 } from "@/types"
 
 // ---- 访问 token（绑定非本机地址时后端会要求）----
@@ -118,7 +120,7 @@ export const api = {
   job: () => req<Job>("/api/job"),
   setAuto: (enabled: boolean) =>
     req<Status>("/api/auto", { method: "POST", body: JSON.stringify({ enabled }) }),
-  /** 换策略组合：给 slug = 只改这个平台（不给 = 全局）。手动价不会被解锁 */
+  /** 换默认策略组合：给 slug = 只改这个平台（不给 = 全局）。手动价不会被解锁 */
   setStrategy: (combo: { target: string; action: string; unit: string }, slug = "") =>
     req<{ ok: boolean; slug: string | null; strategy: Record<string, string>; label: string }>(
       "/api/strategy",
@@ -132,6 +134,21 @@ export const api = {
         }),
       }
     ),
+  /** 条件策略（全局 / 平台 / 模型 三级）：读全部作用域 + 规则 + 冲突提示 */
+  strategySettings: () => req<StrategySettings>("/api/strategies"),
+  /** 保存某个作用域：inherit=true 清除这一层单独设置；combo/rules 传 null = 取消该层覆盖 */
+  saveStrategyScope: (p: {
+    scope: "global" | "upstream" | "model"
+    slug?: string
+    model?: string
+    inherit?: boolean
+    combo?: { target: string; action: string; unit: string } | null
+    rules?: StrategyRule[] | null
+  }) =>
+    req<{ ok: boolean; settings: StrategySettings }>("/api/strategies/save", {
+      method: "POST",
+      body: JSON.stringify(p),
+    }),
   ask: (p: {
     slug: string
     uuid: string
@@ -331,7 +348,7 @@ export function reasonTone(
   if (kind === "capped" || capped) return "warning"
   if (kind === "action") {
     // deltaPp = 我的折扣 − 目标折扣：> 0 = 折扣变小 = 抬价（安全，绿）；
-    // < 0 = 折扣变大 = 让价（有风险，黄）
+    // < 0 = 折扣变大 = 压价（有风险，黄）
     return (deltaPp ?? 0) > 0 ? "success" : "warning"
   }
   return "secondary"

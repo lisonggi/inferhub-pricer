@@ -29,7 +29,7 @@ def P(**kw) -> dict:
 
 
 def cut(**kw):
-    """造一个"往下让价"的决策。
+    """造一个"往下抬价"的决策。
 
     官方价 10、簿里最低 1.4（= 折扣 86%）、我在 84%（更贵）-> 稳价档要把我让到 86%。
     """
@@ -40,9 +40,9 @@ def cut(**kw):
 
 
 def deep_cut(**kw):
-    """比市场最低价还深 0.2pp 的让价（抢单/压价/清仓档那种）。
+    """比市场最便宜档还深 0.2pp 的抬价（抢单/压价/清仓档那种）。
 
-    预算和熔断都只盯"比最低价还便宜"的部分 —— 从 84% 一步跟到最低价 86% 不算让价。
+    预算和熔断都只盯"比最便宜档还便宜"的部分 —— 从 84% 一步跟到最便宜档 86% 不算抬价。
     """
     d = cut(**kw)
     pct = round(pct_of(d.official, d.floor) + 0.2, 1)
@@ -53,7 +53,7 @@ def deep_cut(**kw):
 
 
 def raise_(**kw):
-    """造一个"往上抬价"的决策：我比市场主力价便宜。"""
+    """造一个"往上抬价"的决策：我比市场主力档便宜。"""
     facts = make_facts(my_pct=94.0, book=((2.0, 300),), **kw)
     d = decide(facts, make_est(facts.model), P(max_pct_off=99.9))
     assert d.action == SET, d
@@ -70,7 +70,7 @@ class TestShielding(unittest.TestCase):
         self.assertEqual(why, "")
 
     def test_target_far_below_floor_in_pp_is_rejected(self):
-        """目标折扣比市场最低价那一档还便宜 3pp 以上 -> 只有算错了才会这样，直接拒。"""
+        """目标折扣比市场最便宜档那一档还便宜 3pp 以上 -> 只有算错了才会这样，直接拒。"""
         d = cut()
         d.target_pct_off = round(pct_of(d.official, d.floor) + 5.0, 1)
         d.target_price = price_of(d.official, d.target_pct_off)
@@ -80,14 +80,14 @@ class TestShielding(unittest.TestCase):
         self.assertIn("便宜太多", out.reason_text)
 
     def test_a_raise_that_is_still_deeper_than_the_floor_is_allowed(self):
-        """我本来就比市场最低价还深（历史遗留），往上抬回 90% 是**抬价**，不是算错。
+        """我本来就比市场最便宜档还深（历史遗留），往上抬回 90% 是**抬价**，不是算错。
 
-        90% 仍然比最低价 80% 深 10pp —— 以前不分方向，深价永远抬不回来
+        90% 仍然比最便宜档 80% 深 10pp —— 以前不分方向，深价永远抬不回来
         （「折扣范围」被当成价格异常，2026-12-01 用户报的）。
         """
         facts = make_facts(official=10.0, my_pct=95.0, book=((2.0, 300),), my_live=1)
         d = decide(facts, make_est(facts.model), P(max_pct_off=99.9))
-        # 目标 90% 仍然比最低价 80% 深 10pp，但方向是抬价（95% -> 90%）
+        # 目标 90% 仍然比最便宜档 80% 深 10pp，但方向是抬价（95% -> 90%）
         d.action, d.reason = SET, Reason.UNDERCUT
         d.target_pct_off = 90.0
         d.target_price = price_of(d.official, 90.0)
@@ -99,7 +99,7 @@ class TestShielding(unittest.TestCase):
     def test_a_price_clamped_into_the_users_range_is_not_absurd(self):
         """用户把折扣范围设成 90~99、平台上的价是 83.3（太贵）：引擎把它收进区间到 90。
 
-        90% 比市场最低价 83.3% 深 6.7pp —— 但这是**用户自己设的范围**，不是算错。
+        90% 比市场最便宜档 83.3% 深 6.7pp —— 但这是**用户自己设的范围**，不是算错。
         以前这一条会被判成「价格异常」，价格永远收不进区间（2026-12-01 用户报的）。
         """
         facts = make_facts(official=10.0, my_pct=83.3, book=((1.667, 400),), my_live=1)
@@ -113,14 +113,14 @@ class TestShielding(unittest.TestCase):
         self.assertAlmostEqual(out.target_pct_off, 90.0, places=6)
 
     def test_wrong_price_magnitude_is_rejected(self):
-        """价格量级错（不到最低价的一半）也要拦 —— 那是字段/单位混了，不是让价。"""
+        """价格量级错（不到最便宜档的一半）也要拦 —— 那是字段/单位混了，不是抬价。"""
         d = cut()
         d.target_price = float(d.floor) * 0.4
         out, why = screen(d, {}, now=NOW)
         self.assertEqual((out.action, why), (HOLD, "below_floor"))
 
-    def test_两格让价在深折扣下不算算错(self):
-        """线上真事故：官方价 1.5、最低价 $0.0276（折扣 98.16%），目标 $0.0247（98.37%）。
+    def test_两格抬价在深折扣下不算算错(self):
+        """线上真事故：官方价 1.5、最便宜档 $0.0276（折扣 98.16%），目标 $0.0247（98.37%）。
 
         只差 0.21pp —— 正常的让两格。可它在**价格**上便宜了 11%，于是旧护栏（按价格 10% 判）
         把它判成"算错了，已拒绝"，14/19 个模型每轮都这样，一动不动。
@@ -136,7 +136,7 @@ class TestShielding(unittest.TestCase):
                      target_price=price_of(official, target_pct))
         self.assertLess(d.target_price, float(d.floor) * 0.9)   # 价格上确实便宜了 10% 以上
         out, why = screen(d, {}, now=NOW)
-        self.assertEqual((out.action, why), (SET, ""), "这是正常让价，不该被当成算错了")
+        self.assertEqual((out.action, why), (SET, ""), "这是正常抬价，不该被当成算错了")
 
     def test_blocked_reason_is_not_at_threshold(self):
         """安全层拦下的原因码不能是 hold_at_threshold（那是"已经到最高折扣"）。
@@ -162,10 +162,10 @@ class TestShielding(unittest.TestCase):
 
 
 class TestBudget(unittest.TestCase):
-    """让价预算：低于市场最低价的部分才记账（跟平价不算让价）。"""
+    """抬价预算：低于市场最便宜档的部分才记账（跟平价不算抬价）。"""
 
     def _deep_cut(self):
-        """比市场最低价再深 1pp（10 格）= 真让价，花预算；但没有离谱到"算错了"。"""
+        """比市场最便宜档再深 1pp（10 格）= 真抬价，花预算；但没有离谱到"算错了"。"""
         d = cut()
         d.target_pct_off = round(pct_of(d.official, d.floor) + 1.0, 1)
         d.target_price = price_of(d.official, d.target_pct_off)
@@ -198,9 +198,9 @@ class TestBudget(unittest.TestCase):
         self.assertGreater(state["safety"]["cut_ticks"], 10 ** 6, "账还是要记")
 
     def test_matching_floor_does_not_burn_budget(self):
-        """跟到最低价（不比它更深）不算让价，不花预算。"""
+        """跟到最便宜档（不比它更深）不算抬价，不花预算。"""
         d = cut()
-        d.target_pct_off = pct_of(d.official, d.floor)   # 正好等于市场最低价
+        d.target_pct_off = pct_of(d.official, d.floor)   # 正好等于市场最便宜档
         state = {}
         out, why = screen(d, state, now=NOW)
         self.assertEqual((out.action, why), (SET, ""))
@@ -217,7 +217,7 @@ class TestHalt(unittest.TestCase):
     """熔断：某个模型连着往便宜里调 -> 它自己停手 30 分钟，到点恢复。"""
 
     def _halt_one(self, state):
-        """把这个模型连续深层让价直到它被熔断。"""
+        """把这个模型连续深层抬价直到它被熔断。"""
         d = deep_cut()
         for _ in range(MAX_DIRECTION_STREAK):
             out, why = screen(d, state, now=NOW)
@@ -246,7 +246,7 @@ class TestHalt(unittest.TestCase):
         other = raise_()                                 # 另一个模型的抬价
         out, why = screen(other, state, now=NOW + 60)
         self.assertEqual((out.action, why), (SET, ""))
-        # 另一个模型自己的让价也不受影响
+        # 另一个模型自己的抬价也不受影响
         state["safety"]["halted"].pop(d.model)
         other_cut = deep_cut()
         other_cut.model = "cc/m2"
@@ -282,7 +282,7 @@ class TestHalt(unittest.TestCase):
         self.assertEqual(screen(other_cut, state, now=NOW + 60)[1], "halted")
 
     def test_clear_never_refunds_todays_budget(self):
-        """解除停手只清停手状态，不退还已经花掉的让价额度。"""
+        """解除停手只清停手状态，不退还已经花掉的抬价额度。"""
         from inferhub_pricer.safety import clear
         state = {}
         self._halt_one(state)
@@ -301,7 +301,7 @@ class TestHalt(unittest.TestCase):
         self.assertEqual(state, {})
 
     def test_custom_streak_limit_trips_at_configured_count(self):
-        """用户把阈值设成 3：第 3 次连续让价才熔断（不是固定 12）。"""
+        """用户把阈值设成 3：第 3 次连续抬价才熔断（不是固定 12）。"""
         state = {}
         d = deep_cut()
         for i in range(2):

@@ -119,11 +119,90 @@ export interface PoolSummary {
   }>
 }
 
-/** 「目标 × 策略 × 幅度」组合（后端唯一真源，前端只负责显示和选择）。 */
+/** 策略组合：基准档位 × 动作 × 幅度（后端唯一真源，前端只负责显示和选择）。 */
+export type StrategyTarget = "high" | "ref" | "low"
+export type StrategyAction = "raise" | "match" | "cut"
+export type StrategyUnit = "pct" | "tier"
+
 export interface StrategyCombo {
-  strategy_target: "high" | "ref" | "low"
-  strategy_action: "raise" | "match" | "cut"
-  strategy_unit: "pct" | "tier"
+  strategy_target: StrategyTarget
+  strategy_action: StrategyAction
+  strategy_unit: StrategyUnit
+}
+
+/** 条件策略的一条规则：当某个对手档位满足条件时，采用一个策略组合。 */
+export type RuleMarket = "low" | "ref" | "high"
+export type RuleOp = "gt" | "gte" | "lt" | "lte" | "eq" | "between"
+
+export interface StrategyRuleWhen {
+  market: RuleMarket
+  op: RuleOp
+  /** 单值比较（gt/gte/lt/lte/eq）时使用 */
+  value?: number
+  /** 区间（between，含端点）时使用 */
+  min?: number
+  max?: number
+}
+
+export interface StrategyRuleThen {
+  target: StrategyTarget
+  action: StrategyAction
+  unit: StrategyUnit
+}
+
+export interface StrategyRule {
+  id?: string
+  when: StrategyRuleWhen
+  then: StrategyRuleThen
+}
+
+export interface RuleConflict {
+  a: number
+  b: number
+  text: string
+}
+
+export interface ScopeStrategyBase {
+  ownCombo: boolean
+  /** 单独设的默认组合（follow 时为 null） */
+  combo: StrategyCombo | null
+  /** 上级的默认组合（关掉"单独设默认组合"时会继承它） */
+  parentCombo: StrategyCombo
+  /** 当前实际生效的默认组合（自己的或继承来的） */
+  effectiveCombo: StrategyCombo
+  comboLabel: string
+  ownRules: boolean
+  /** 单独设的规则（继承时为 null） */
+  rules: StrategyRule[] | null
+  /** 当前实际生效的规则（自己的或继承来的） */
+  effectiveRules: StrategyRule[]
+  rulesSource: "model" | "upstream" | "global"
+  conflicts: RuleConflict[]
+}
+
+export interface StrategyScopeGlobal {
+  combo: StrategyCombo
+  comboLabel: string
+  rules: StrategyRule[]
+  conflicts: RuleConflict[]
+}
+
+export interface StrategyScopeUpstream extends ScopeStrategyBase {
+  slug: string
+}
+
+export interface StrategyScopeModel extends ScopeStrategyBase {
+  model: string
+  slug: string
+  defaultSource: "model" | "upstream" | "global"
+}
+
+export interface StrategySettings {
+  global: StrategyScopeGlobal
+  upstreams: Record<string, StrategyScopeUpstream>
+  models: Record<string, StrategyScopeModel>
+  knownUpstreams: string[]
+  knownModels: string[]
 }
 
 /**
@@ -197,12 +276,12 @@ export interface Row {
   marketMinPctOff: number | null
   lastRate: number | null
   lastRatePctOff: number | null
-  /** 市场主力价（跳过零星小档）：定价就是相对它来定的 */
+  /** 市场主力档（跳过零星小档）：定价就是相对它来定的 */
   refPrice: number | null
   refPctOff: number | null
-  /** 主力价那一档有几家 */
+  /** 主力档那一档有几家 */
   refUnits: number | null
-  /** 比主力价更便宜、但只是零星几家的卖家数（跟价机器人/僵尸挂单） */
+  /** 比主力档更便宜、但只是零星几家的卖家数（跟价机器人/僵尸挂单） */
   thinUnits: number | null
   /** 这个模型当前生效的最高折扣 */
   maxPctOff: number | null
@@ -246,8 +325,12 @@ export interface Row {
   manualUntil: number | null
   /** 手动价是不是永久有效（true = 只能点「解锁」才恢复策略） */
   manualPermanent: boolean
-  /** 这一行用的策略组合：目标·让价/同价/压价·折扣/挡位 */
+  /** 这一行用的策略组合：基准档位·动作·幅度（如 主力档·压价·相邻档） */
   strategyLabel: string | null
+  /** 策略组合来自哪一层：model = 单模型 / upstream = 平台 / global = 全局 */
+  strategySource: string
+  /** 命中的条件规则是第几条（从 1 开始）；空 = 没命中规则，用默认组合 */
+  strategyRule: number | null
   /** 这个组合该落在哪一格（折扣 %）：决策就是往它对齐 */
   anchorPctOff: number | null
   capped: boolean
@@ -255,7 +338,7 @@ export interface Row {
   modelEnabled: boolean
   /** 停售到点时间（秒级时间戳） */
   pauseUntil: number | null
-  /** 停售那一刻的市场主力价（折扣 %） */
+  /** 停售那一刻的市场主力档（折扣 %） */
   pauseRefPct: number | null
   /** 市场回来多少 pp（>0 = 对手把价抬回去了） */
   pauseGainedPp: number | null
@@ -321,15 +404,22 @@ export interface Config {
   has_key: boolean
   dry_run: boolean
   auto_run: boolean
-  /** 策略组合：目标（最高价/主力价/最低价）× 策略（让价/同价/压价）× 幅度（折扣/挡位） */
+  /** 策略组合：基准档位（最贵档/主力档/最便宜档）× 动作（抬价/同价/压价）× 幅度（0.1pp/相邻档） */
   strategy_target: "high" | "ref" | "low"
   strategy_action: "raise" | "match" | "cut"
   strategy_unit: "pct" | "tier"
   /**
-   * 每个平台各自的组合（`{"codebuddy-cn": "ref:match:pct"}`）。
+   * 每个平台各自的默认组合（`{"codebuddy-cn": "ref:match:pct"}`）。
    * 没写进这张表的平台用上面的全局三个值；改一个平台不会动另一个平台。
    */
   upstream_strategy?: Record<string, string>
+  /** 条件策略规则 + 单模型默认组合（由「条件策略」弹窗设置，普通参数面板不显示） */
+  strategy_rules?: {
+    global?: StrategyRule[]
+    upstreams?: Record<string, StrategyRule[]>
+    models?: Record<string, StrategyRule[]>
+    model_default?: Record<string, string>
+  }
   interval_seconds: number
   base_url: string
   upstreams: string[]
@@ -465,7 +555,7 @@ export interface AnalysisModelRow {
   myPct: number | null
   refPct: number | null
   floorPct: number | null
-  /** 我的折扣 - 主力价（pp）：> 0 = 我比主力便宜 */
+  /** 我的折扣 - 主力档（pp）：> 0 = 我比主力便宜 */
   gapPp: number | null
   /** 对手家数（已扣掉我自己） */
   sellers: number | null
@@ -517,11 +607,11 @@ export interface TimelinePoint {
   rate?: number | null
   /** 我的挂单价（$/Mtok） */
   my?: number | null
-  /** 市场最低价（$/Mtok） */
+  /** 市场最便宜档（$/Mtok） */
   floor?: number | null
   myPct?: number | null
   floorPct?: number | null
-  /** 我的折扣 − 最低价折扣（pp）：> 0 = 我比最低价便宜 */
+  /** 我的折扣 − 最便宜档折扣（pp）：> 0 = 我比最便宜档便宜 */
   gapPp?: number | null
 }
 

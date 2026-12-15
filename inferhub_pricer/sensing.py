@@ -90,10 +90,10 @@ class ModelFacts:
     not_priced: bool = False
     # 对手簿（已扣掉我，已剔恶意竞价）
     floor: Optional[float] = None          # 最低合法价
-    floor_units: int = 0                   # 最低价那一档几家
-    ref_price: Optional[float] = None       # 市场主力价（跳过零星小档）
+    floor_units: int = 0                   # 最便宜档几家
+    ref_price: Optional[float] = None       # 市场主力档（跳过零星小档）
     ref_units: int = 0                      # 主力那一档有几家
-    thin_units: int = 0                     # 比主力价更便宜、但只有零星几家的卖家数
+    thin_units: int = 0                     # 比主力档更便宜、但只有零星几家的卖家数
     second: Optional[float] = None          # 次低（对手）价
     sellers: int = 0                        # 剩下的卖家总数
     depth_below: int = 0                    # 比我更便宜的档位数（已扣我）
@@ -135,15 +135,15 @@ class ModelFacts:
 # 撮合簿 40~60 秒才刷新；这段时间里簿里还是我上一档的价（决定先扣哪一档）。
 BOOK_SETTLE_SECONDS = 90.0
 
-# 「剔除死挂单」最多允许把市场主力价挪动这么多 pp。平台那个字段（cheapestActivePct）
-# 偶尔会抽风（2026-11-30：14 -> 50），照它剔会把真实对手整片抹掉，主力价一次挪 18pp，
+# 「剔除死挂单」最多允许把市场主力档挪动这么多 pp。平台那个字段（cheapestActivePct）
+# 偶尔会抽风（2026-11-30：14 -> 50），照它剔会把真实对手整片抹掉，主力档一次挪 18pp，
 # 价格就被顶到平台的极端价位。字段只该用来清掉"便宜一点的零星僵尸单"，挪不动这么多。
 STALE_MAX_REF_SHIFT_PP = 2.5
 
 
 # 平台簿里"我这一块所在档"的家数允许比在售数少这么多：账号池 10 秒一刷、撮合簿 40~60 秒一刷，
-# 中间差 1~几家常事。差这一点点不缩小整块，就会把**自己的挂单**当成对手留成主力价
-# （2026-12-15 线上：在售 359、簿里 358 -> minus_me 认不出我，主力价=我的价，压价档每拍 -0.1）。
+# 中间差 1~几家常事。差这一点点不缩小整块，就会把**自己的挂单**当成对手留成主力档
+# （2026-12-15 线上：在售 359、簿里 358 -> minus_me 认不出我，主力档=我的价，压价档每拍 -0.1）。
 MY_BLOCK_TOLERANCE_PCT = 0.02
 
 
@@ -195,9 +195,9 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
     at_mine = market_mod.count_at(book, my_ask)           # 现价那一档几家（含我）
     if my_live is not None and int(my_live) <= 0 and my_ask and at_mine > 0:
         # 在售是 0（全抽干）而簿里却有"我现价"那一档：那不可能是我（一个号都接不了单），
-        # 全是同价对手。这时拿账号总数当 k 会把整档对手当成自己 —— 主力价被抬到最贵、
+        # 全是同价对手。这时拿账号总数当 k 会把整档对手当成自己 —— 主力档被抬到最贵、
         # 价格还跟着跳（2026-12-04 线上：全抽干时把 50.1% 的 135 家对手扣掉，
-        # 主力价从 88% 跳到 50%）。只按 1 家扣（抬价方向），其余交给 drop_my_stale。
+        # 主力档从 88% 跳到 50%）。只按 1 家扣（抬价方向），其余交给 drop_my_stale。
         live_block = 1
     settle = mine_age is not None and float(mine_age) <= BOOK_SETTLE_SECONDS
     # 平台把我这次的价格挂上去了没有？拿"写之前那个价位的家数"和现在比：
@@ -206,7 +206,7 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
     # 只在**刚写完的 settle 窗口**里判：隔久了，这一档的家数早就被对手进出磨平了，
     # "没涨"再也不能说明"还没挂上"。而 `mine_published=False` 会让 `minus_me` 优先去扣
     # 旧价那一档 —— 在售只有 1~2 个号时任何档都"装得下我"，那就会去扣对手的聚集档、
-    # 把自己留在现价那一档，主力价又变成自己的价（2026-12-04 线上）。
+    # 把自己留在现价那一档，主力档又变成自己的价（2026-12-04 线上）。
     published: Optional[bool] = None
     moved = 0
     if (settle and prev_tier is not None and my_ask and my_pct is not None
@@ -224,12 +224,12 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
 
     block = live_block
     # 稳定状态下这一档装不下我全部在售号（这个模型上可能只挂出去一部分号）：
-    # 拆不开就别猜 —— **整档当成我的扣掉**。方向是主力价往上移（抬价），不亏钱；
-    # 反过来把这一档留成"对手"，主力价就是我自己的价，然后跟着自己的影子往下让。
+    # 拆不开就别猜 —— **整档当成我的扣掉**。方向是主力档往上移（抬价），不亏钱；
+    # 反过来把这一档留成"对手"，主力档就是我自己的价，然后跟着自己的影子往下让。
     #
     # 刚写完价的 90 秒里本来不缩小（簿慢一拍，怕把对手的同价聚集档当成我的），
     # 但**家数只比我这一整块少一点点**（账号池/簿刷新差几家）时必须缩小：
-    # 2026-12-15 线上在售 359、簿里 358 —— 认不出我，主力价=我的价，"压价"每拍往下让 0.1。
+    # 2026-12-15 线上在售 359、簿里 358 —— 认不出我，主力档=我的价，"压价"每拍往下让 0.1。
     if my_ask and 0 < at_mine < live_block:
         tolerance = max(1, int(math.ceil(live_block * MY_BLOCK_TOLERANCE_PCT)))
         nearly_mine = at_mine >= live_block - tolerance
@@ -263,8 +263,8 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
         mine_published=published)
     # 我的写入还没生效时（额度抽干 / 冷却），簿里某一档其实是我自己 —— 按
     # "最近写过的价 + 家数不超过我的账号总数 + 家数够我整块一半 + 最多只丢一档"认出来剔掉，
-    # 否则它会变成主力价；但只按"<=账号总数"删会把对手在我的历史价上的聚集档也误删
-    # （2026-12-15 线上：85% 的 97 家对手被删，71.3% 成了主力价）。
+    # 否则它会变成主力档；但只按"<=账号总数"删会把对手在我的历史价上的聚集档也误删
+    # （2026-12-15 线上：85% 的 97 家对手被删，71.3% 成了主力档）。
     #
     # 只在**一档都没认出来**时猜：`minus_me` 已经把我这一块扣掉了（removed > 0），
     # 剩下的档就是对手。否则对手里只要有人站在我上一轮的价上（跟价机器人很常见），
@@ -280,7 +280,7 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
             my_block=market_mod.my_units(my_live, my_total))
     # 剔掉接不了单的死挂单（额度抽干 / 冷却）。平台自己报了"最便宜的活跃价"，
     # 簿里比它便宜 1pp 以上的档是死挂单 —— 但只允许它剔"零星的一小撮"：
-    # 剔之前后主力价如果挪了 2.5pp 以上，说明这个字段说的不是这本簿（抽风），整体不剔。
+    # 剔之前后主力档如果挪了 2.5pp 以上，说明这个字段说的不是这本簿（抽风），整体不剔。
     stale_tiers, stale = market_mod.drop_stale(rival, official, row.get("cheapestActivePct"))
     if stale_tiers != rival:
         before = market_mod.view(rival, official, sus_pct=sus_pct, my_block=block,
@@ -294,8 +294,8 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
             stale_tiers, stale = rival, 0
     rival = stale_tiers
     stale += stale_mine
-    # 「市场价」的唯一算法。`my_block` 让"我占多数的档"不参与选主力价 ——
-    # 否则主力价就是我自己，价格被自己钉死（见 market._reference）。
+    # 「市场价」的唯一算法。`my_block` 让"我占多数的档"不参与选主力档 ——
+    # 否则主力档就是我自己，价格被自己钉死（见 market._reference）。
     view = market_mod.view(rival, official, sus_pct=sus_pct, my_block=block,
                            min_pct_of_mine=ref_min_pct_of_mine,
                            min_units=ref_min_units)

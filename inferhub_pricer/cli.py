@@ -68,18 +68,18 @@ def selftest() -> int:
         ("无竞品->不动", facts(book=()), P0, HOLD, Reason.HOLD_NO_COMPETITION, None),
         ("整档都是我->没对手不动", facts(my_pct=80.0, book=((2.0, 54),), my_live=54),
          P0, HOLD, Reason.HOLD_NO_COMPETITION, None),
-        ("我和对手同价->主力价就在这", facts(my_pct=80.0, book=((2.0, 100),), my_live=54),
+        ("我和对手同价->主力档就在这", facts(my_pct=80.0, book=((2.0, 100),), my_live=54),
          P0, HOLD, Reason.HOLD_AT_TARGET, None),
         # ---- 卖法（档位）：同一份市场（主力 80%），只换档位 ------------------
         ("稳价·我比主力贵->跟平", facts(my_pct=78.0, book=((2.0, 30),)),
          P0, SET, Reason.MATCH, 80.0),
-        ("稳价·我更便宜->抬回主力价", facts(my_pct=85.0, book=((2.0, 30),)),
+        ("稳价·我更便宜->抬回主力档", facts(my_pct=85.0, book=((2.0, 30),)),
          P0, SET, Reason.RAISE_MARKET, 80.0),
         ("抢单·比主力低一格", facts(my_pct=78.0, book=((2.0, 30),)),
          p(strategy="fast"), SET, Reason.UNDERCUT, 80.1),
         ("压价·比主力低一格", facts(my_pct=78.0, book=((2.0, 30),)),
          p(strategy="push"), SET, Reason.UNDERCUT, 80.1),
-        ("让价·比主力贵一格", facts(my_pct=78.0, book=((2.0, 30),)),
+        ("抬价·比主力贵一格", facts(my_pct=78.0, book=((2.0, 30),)),
          p(strategy="shy"), SET, Reason.UNDERCUT, 79.9),
         ("清仓·压过全场最低", facts(my_pct=78.0, book=((1.8, 5), (2.0, 30))),
          p(strategy="clear"), SET, Reason.UNDERCUT, 82.1),
@@ -107,14 +107,14 @@ def selftest() -> int:
         ("清仓不追僵尸单", facts(my_pct=60.0, book=((0.05, 2), (2.0, 10))),
          p(strategy="clear"), SET, Reason.UNDERCUT, 80.1),
         # ---- 边界：护城河 / 单模型最高折扣 / 未上架 ----------------------
-        ("护城河挡住让价", facts(my_pct=92.0, book=((0.6, 300),)),
+        ("护城河挡住抬价", facts(my_pct=92.0, book=((0.6, 300),)),
          p(max_pct_off=92.0), HOLD, Reason.HOLD_AT_THRESHOLD, None),
         ("单模型最高折扣卡住", facts(my_pct=98.0, book=((0.15, 300),)),
          P0, HOLD, Reason.HOLD_AT_THRESHOLD, None),
         ("单模型最高折扣=99.9 就能让", facts(my_pct=98.0, book=((0.15, 300),)),
          resolve({"model_max_pct_off": {"cc/demo": 99.9}}, "cc/demo"),
          SET, Reason.MATCH, 98.5),
-        ("散户压着->抬到主力价", facts(official=0.66, my_pct=97.2, my_live=73,
+        ("散户压着->抬到主力档", facts(official=0.66, my_pct=97.2, my_live=73,
                                 book=((0.01848, 76), (0.02376, 3), (0.033, 1),
                                       (0.03762, 178), (0.04092, 27), (0.0429, 1180))),
          P0, SET, Reason.RAISE_MARKET, 94.3),
@@ -142,7 +142,7 @@ def print_dump(report) -> None:
     if not report.rows:
         print("（没有可展示的模型）")
         return
-    hdr = (f"{'模型':<34}{'官方':>9}{'我的价':>9}{'最低价':>9}{'对手':>7}"
+    hdr = (f"{'模型':<34}{'官方':>9}{'我的价':>9}{'最便宜档':>9}{'对手':>7}"
            f"{'次低':>9}{'决策':>28}{'目标pctOff':>11}")
     print(hdr)
     print("-" * 118)

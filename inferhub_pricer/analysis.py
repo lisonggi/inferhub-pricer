@@ -6,7 +6,7 @@
     GET /publisher/analytics   每个 upstream / 每个模型 × 24h/7d/30d/all：
                                reqs（成交笔数）、inputTokens、outputTokens、收入
                                外加最近 30 天的日收入
-    GET /catalog               当前的对手簿（我的价、主力价、对手数）
+    GET /catalog               当前的对手簿（我的价、主力档、对手数）
     GET /publisher/pool        在架账号数 / 剩余额度
 
 **平台不给"别人卖了多少"**，所以这里不编市场成交量。判断"是市场没需求还是我贵了"
@@ -49,7 +49,7 @@ def unit_price(earnings: Optional[float], tokens: Optional[int]) -> Optional[flo
 
 
 def gap_pp(my: Optional[float], ref: Optional[float]) -> Optional[float]:
-    """我的折扣 - 主力价（pp）。正数 = 我比主力便宜（折扣更大 = 价格更低）。"""
+    """我的折扣 - 主力档（pp）。正数 = 我比主力便宜（折扣更大 = 价格更低）。"""
     if my is None or ref is None:
         return None
     return round(float(my) - float(ref), 1)
@@ -85,7 +85,7 @@ def models(payload: Optional[dict], window: str,
            capacity: Optional[Dict[str, dict]] = None) -> List[dict]:
     """一张表：每个模型在这个窗口卖了多少、现在什么位置、为什么。
 
-    `live`     {model_key: 行契约里的那一行}（给"我现在的价 / 主力价 / 对手数"）
+    `live`     {model_key: 行契约里的那一行}（给"我现在的价 / 主力档 / 对手数"）
     `capacity` {upstream_slug: {onsale, quota}}
     """
     payload = payload or {}

@@ -6,7 +6,7 @@
 
     熔断      连续同向改价触发，持续 30 分钟，**可以解除**
     防砸价    有人挂出离谱低价，这单不跟        —— 当轮判断，下一轮重判
-    额度用完  今天的让价额度花光了              —— 明天自动恢复
+    额度用完  今天的抬价额度花光了              —— 明天自动恢复
     价格异常  算出来的目标价离谱，拒绝执行      —— 当轮判断
 
 后三种没有"解除"这个动作。所以每行必须由后端说清：halted（能不能解除）、dumping（防砸价）、
@@ -68,7 +68,7 @@ class TestHaltedIsARealState(unittest.TestCase):
         # day 必须是"今天"：跨天那一轮安全层会把预算清零（顺带清掉旧的 halted 记录）
         state = {"safety": {"day": safety._today(time.time()), "cut_ticks": 0, "models": {},
                             "halted": {"cc/m1": time.time() + 600}, "streaks": {}}}
-        # 让这一轮的决策是"想深层让价"（清仓档：比最低价还便宜一格），熔断才会挡在它前面
+        # 让这一轮的决策是"想深层抬价"（清仓档：比最便宜档还便宜一格），熔断才会挡在它前面
         hub = hub_for([row(pct=84.0)], points=((1.4, 300),))
         report = ih.Engine(hub, cfg(strategy="clear"), state, LOG).run(live=True)
         r = report.rows[0]
@@ -96,7 +96,7 @@ class TestDumpingIsNotAHalt(unittest.TestCase):
         并把这一行标成「有人砸价」（界面上的计数靠它）。
         """
         rows = [row(pct=84.0)]                             # 我 1.6
-        # 最低价 0.02 = 官方价的 0.2%，低于默认砸价线 0.5% -> 绝对线判砸价
+        # 最便宜档 0.02 = 官方价的 0.2%，低于默认砸价线 0.5% -> 绝对线判砸价
         hub = hub_for(rows, points=((0.02, 10), (5.0, 50)))
         state = {}
         report = ih.Engine(hub, cfg(), state, LOG).run(live=True)

@@ -60,7 +60,7 @@ class TimelineTest(unittest.TestCase):
         self.assertEqual(list(self.t.points), ["cbcn/a"])
 
     def test_floor_price_is_converted_to_the_same_scale_as_my_discount(self):
-        """floor=0.027 / official=0.22 -> 最低价折扣 87.73%，和我 82% 同一把尺子。"""
+        """floor=0.027 / official=0.22 -> 最便宜档折扣 87.73%，和我 82% 同一把尺子。"""
         p = tl.point_of(json.loads(decision(self.now, "cbcn/a")))
         self.assertIsNotNone(p)
         self.assertAlmostEqual(p[6], 87.73, places=2)
@@ -121,7 +121,7 @@ class TimelineTest(unittest.TestCase):
         self.assertEqual(len(rows), 3)
         self.assertEqual(rows[-1]["n"], 12)
         self.assertEqual(rows[-1]["myPct"], 84.0)
-        self.assertEqual(rows[-1]["gapPp"], -3.73)          # 我比最低价贵 3.7pp
+        self.assertEqual(rows[-1]["gapPp"], -3.73)          # 我比最便宜档贵 3.7pp
 
     def test_series_window_drops_the_old_points(self):
         self.write([decision(self.now - 7200, "cbcn/a", farm=1),

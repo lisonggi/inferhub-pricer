@@ -3,7 +3,7 @@
  *
  * 两张图共用一条时间轴（数据都来自决策日志，见 inferhub_pricer/timeline.py）：
  *   VolumeChart  我的成交笔数（面积）+ 对手家数（右轴线）
- *   PriceChart   我的挂单价 vs 市场最低价
+ *   PriceChart   我的挂单价 vs 市场最便宜档
  *
  * 日志只在「结论变化」时写一行，所以这是稀疏采样：线连起来、不补零、不插值；
  * 每个采样点都能悬停看到具体数值。
@@ -247,7 +247,7 @@ export function VolumeChart({ rows }: { rows: TimelinePoint[] }) {
 }
 
 // ---------------------------------------------------------------------------
-// 我的价 vs 市场最低价
+// 我的价 vs 市场最便宜档
 // ---------------------------------------------------------------------------
 export function PriceChart({ rows }: { rows: TimelinePoint[] }) {
   const [ref, measured] = useWidth<HTMLDivElement>()
@@ -271,7 +271,7 @@ export function PriceChart({ rows }: { rows: TimelinePoint[] }) {
 
   return (
     <div ref={ref} className="w-full">
-      <svg width={width} height={height} role="img" aria-label="我的挂单价与市场最低价">
+      <svg width={width} height={height} role="img" aria-label="我的挂单价与市场最便宜档">
         <Axis f={f} ticks={ticks} />
         <path d={floor} fill="none" stroke={MUTED} strokeWidth={1.3} strokeDasharray="4 3" />
         <path d={mine} fill="none" stroke={BRASS} strokeWidth={1.7} strokeLinejoin="round" />
@@ -297,7 +297,7 @@ export function PriceChart({ rows }: { rows: TimelinePoint[] }) {
               )}
               {r.floor != null && (
                 <circle cx={f.x(r.t)} cy={f.y(r.floor)} r={2.2} fill={MUTED}>
-                  <title>{`${new Date(r.t * 1000).toLocaleTimeString("zh-CN", { hour12: false })}\n市场最低 ${fmtPrice(r.floor, 6)} $/Mtok（${r.floorPct ?? "—"}%）${gap == null ? "" : `\n我比最低价 ${gap >= 0 ? "便宜" : "贵"} ${Math.abs(gap).toFixed(1)}pp`}`}</title>
+                  <title>{`${new Date(r.t * 1000).toLocaleTimeString("zh-CN", { hour12: false })}\n市场最低 ${fmtPrice(r.floor, 6)} $/Mtok（${r.floorPct ?? "—"}%）${gap == null ? "" : `\n我比最便宜档 ${gap >= 0 ? "便宜" : "贵"} ${Math.abs(gap).toFixed(1)}pp`}`}</title>
                 </circle>
               )}
             </g>
@@ -321,7 +321,7 @@ export function GapBar({ gap }: { gap: number | null }) {
   return (
     <span
       className="inline-flex w-[58px] items-center gap-1"
-      title="价差 = 我的折扣 − 主力价（正 = 我比主力便宜）"
+      title="价差 = 我的折扣 − 主力档（正 = 我比主力便宜）"
     >
       <svg width={30} height={8} aria-hidden="true" className="shrink-0">
         <line x1={15} x2={15} y1={0} y2={8} stroke="hsl(var(--border))" />

@@ -2,7 +2,7 @@
 """控制层测试：**档位决定锚点，护栏决定底线**。
 
 定价策略只有一个意图来源 —— 用户选的档位（惜售 / 稳价 / 抢单 / 压价 / 清仓）；
-其余全是护栏（最高折扣 / 绝对底价 / 让价额度 / 熔断 / 不领跌）与保护（砸价不跟）。
+其余全是护栏（最高折扣 / 绝对底价 / 抬价额度 / 熔断 / 不领跌）与保护（砸价不跟）。
 
 ⚠ 这里删掉了四样东西，都是有意的：
   1. 「产能吃满就自动涨价」—— 产能吃满只说明现在没货，不代表市场肯出更高价。
@@ -76,10 +76,10 @@ class TestStrategyLadder(unittest.TestCase):
         self.assertEqual(strategy_label({"strategy_target": "low",
                                          "strategy_action": "cut",
                                          "strategy_unit": "tier"}),
-                         "最低价·压价·挡位")
+                         "最便宜档·压价·相邻档")
 
     def test_match_follows_the_market_bulk(self):
-        """主力价·同价：我比主力贵 -> 跟到主力价（一分不多让）。"""
+        """主力档·同价：我比主力贵 -> 跟到主力档（一分不多让）。"""
         d = run(make_facts(my_pct=78.0, book=((2.0, 30),)))
         self.assertEqual((d.action, d.reason), (SET, Reason.MATCH))
         self.assertAlmostEqual(d.target_pct_off, 80.0, places=6)       # $2.00
@@ -89,11 +89,11 @@ class TestStrategyLadder(unittest.TestCase):
         d = run(make_facts(my_pct=80.0, book=((2.0, 30),)))
         self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_AT_TARGET))
         self.assertIsNone(d.target_pct_off)
-        self.assertIn("主力价", d.reason_text)
+        self.assertIn("主力档", d.reason_text)
         self.assertIn("80", d.reason_text)
 
     def test_match_raises_back_to_the_bulk(self):
-        """主力价·同价：我比主力便宜 -> 抬回主力价（不白送利润）。"""
+        """主力档·同价：我比主力便宜 -> 抬回主力档（不白送利润）。"""
         d = run(make_facts(my_pct=85.0, book=((2.0, 30),)))
         self.assertEqual((d.action, d.reason), (SET, Reason.RAISE_MARKET))
         self.assertAlmostEqual(d.target_pct_off, 80.0, places=6)
@@ -111,14 +111,14 @@ class TestStrategyLadder(unittest.TestCase):
         self.assertAlmostEqual(d.target_pct_off, 82.1, places=6)       # 没有更便宜的档 -> 一格
 
     def test_raise_stays_above_the_bulk(self):
-        """让价（更贵）：挂得比目标价贵一格（宁可不出单，也不贱卖）。"""
+        """抬价（更贵）：挂得比目标价贵一格（宁可不出单，也不贱卖）。"""
         d = run(make_facts(my_pct=78.0, book=((2.0, 30),)), S("shy"))
         self.assertEqual((d.action, d.reason), (SET, Reason.UNDERCUT))
         self.assertAlmostEqual(d.target_pct_off, 79.9, places=6)       # $2.01
-        self.assertGreater(d.target_price, 2.0, "让价必须比目标价贵")
+        self.assertGreater(d.target_price, 2.0, "抬价必须比目标价贵")
 
     def test_low_target_cuts_below_the_cheapest_seller(self):
-        """目标=最低价 + 压价：压过全场最低一格（簿里最低 1.8，目标 1.78）。"""
+        """目标=最便宜档 + 压价：压过全场最低一格（簿里最低 1.8，目标 1.78）。"""
         d = run(make_facts(my_pct=78.0, book=((1.8, 5), (2.0, 30))), S("clear"))
         self.assertEqual(d.reason, Reason.UNDERCUT)
         self.assertAlmostEqual(d.target_pct_off, 82.1, places=6)
@@ -194,7 +194,7 @@ class TestSelfRemoval(unittest.TestCase):
     def test_my_own_cheap_price_is_not_judged_as_a_dump(self):
         """线上真实故障：我停在自己的低价上（比全场便宜 13 倍）-> 被当成砸价。
 
-        扣掉我这一档之后，主力价应该是真正的人群，而不是我自己的影子。
+        扣掉我这一档之后，主力档应该是真正的人群，而不是我自己的影子。
         """
         f = make_facts(official=0.086, my_pct=98.6, my_live=54,
                        book=((0.001204, 54), (0.016254, 114), (0.01634, 72)))
@@ -238,7 +238,7 @@ class TestProtections(unittest.TestCase):
         self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_SUSPICIOUS_FLOOR))
 
     def test_thin_zombie_listing_is_simply_ignored(self):
-        """零星僵尸挂单（2 家）不算市场：不去跟它，按主力价那一档定价。"""
+        """零星僵尸挂单（2 家）不算市场：不去跟它，按主力档那一档定价。"""
         d = run(make_facts(my_pct=60.0, book=((0.05, 2), (2.0, 10))))
         self.assertGreater(d.target_price or 0, 0.05 * 10)
         self.assertEqual(d.reason, Reason.MATCH)
@@ -249,7 +249,7 @@ class TestProtections(unittest.TestCase):
         self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_SUSPICIOUS_FLOOR))
 
     def test_clear_does_not_chase_a_thin_zombie(self):
-        """清仓是唯一会去跟"全场最低价"的档位 —— 那条尾巴像僵尸单时改用主力价。"""
+        """清仓是唯一会去跟"全场最便宜档"的档位 —— 那条尾巴像僵尸单时改用主力档。"""
         book = ((0.5, 2), (1.0, 20), (1.02, 20), (1.05, 20))
         d = run(make_facts(my_pct=60.0, book=book), S("clear"))
         self.assertEqual(d.action, SET)
@@ -264,7 +264,7 @@ class TestProtections(unittest.TestCase):
         self.assertAlmostEqual(d.target_pct_off, 92.1, places=6)
 
     def test_a_big_cheap_tier_is_the_market_not_a_dump(self):
-        """大几十家撑着的便宜档就是市场 —— 不能一边说它是主力价、一边说它是砸价。"""
+        """大几十家撑着的便宜档就是市场 —— 不能一边说它是主力档、一边说它是砸价。"""
         book = ((0.5, 50), (1.0, 5), (1.02, 5), (1.05, 5))
         d = run(make_facts(my_pct=60.0, book=book))
         self.assertEqual((d.action, d.reason), (SET, Reason.MATCH))
@@ -273,14 +273,14 @@ class TestProtections(unittest.TestCase):
     def test_prices_against_market_bulk_not_thin_tails(self):
         """真实局面：3 个散户跟我同价，市场主力在 94.3%（178 家）。
 
-        参照价必须取市场主力价，不能被零星小档牵着走。
+        参照价必须取市场主力档，不能被零星小档牵着走。
         """
         book = ((0.01848, 76), (0.02376, 3), (0.033, 1), (0.03762, 178),
                 (0.04092, 27), (0.0429, 1180))
         d = run(make_facts(official=0.66, my_pct=97.2, book=book, my_live=73))
         self.assertEqual(d.action, SET)
         self.assertEqual(d.reason, Reason.RAISE_MARKET)
-        self.assertAlmostEqual(d.target_pct_off, 94.3, places=6)       # 主力价那一档
+        self.assertAlmostEqual(d.target_pct_off, 94.3, places=6)       # 主力档那一档
         self.assertAlmostEqual(d.anchor_pct_off, 94.3, places=6)
         self.assertGreater(d.target_price or 0, 0.01848 * 1.9)         # 价格翻倍
 
@@ -314,7 +314,7 @@ class TestBounds(unittest.TestCase):
 
     def test_tier_falls_back_to_one_tick_when_the_next_tier_is_far(self):
         """隔着一整簇（>5pp）不算"相邻档"：退回 0.1pp，别一把跳到几十 pp 外。"""
-        # 主力 82.8%，市场另一簇在 50% —— 让价不该跳到 50
+        # 主力 82.8%，市场另一簇在 50% —— 抬价不该跳到 50
         self.assertEqual(anchor_pct("ref", "raise", "tier", 82.8, 82.8, (50.0, 82.8)), 82.7)
         self.assertEqual(anchor_pct("ref", "cut", "tier", 50.0, 50.0, (50.0, 95.0)), 50.1)
 
@@ -371,23 +371,23 @@ class TestInvariants(unittest.TestCase):
             self.assertAlmostEqual(round(t * 10) / 10, t, places=9)        # 落 0.1 网格
             need = official * p["min_price_pct_of_official"] / 100.0
             self.assertGreaterEqual(d.target_price, need - 1e-9)          # 不破底价
-            if d.reason is Reason.UNDERCUT:                               # 让价必须真便宜
+            if d.reason is Reason.UNDERCUT:                               # 抬价必须真便宜
                 self.assertLess(d.delta_pp, 0)
             if d.reason is Reason.RAISE_MARKET:                           # 抬价必须真变贵
                 self.assertGreater(d.delta_pp, 0)
 
 
 class TestNotes(unittest.TestCase):
-    """给用户看的说明必须说清「主力价在哪、对手几家、落到哪一格」。"""
+    """给用户看的说明必须说清「主力档在哪、对手几家、落到哪一格」。"""
 
     def test_mentions_the_market_and_the_rivals(self):
         d = run(make_facts(my_pct=75.0, book=((2.0, 20),)))
-        self.assertIn("主力价", d.note)
+        self.assertIn("主力档", d.note)
         self.assertIn("对手共", d.note)
 
     def test_explains_the_ladder_and_the_anchor(self):
         d = run(make_facts(my_pct=75.0, book=((2.0, 20),)), S("fast"))
-        self.assertIn("「主力价·压价·折扣」", d.note)
+        self.assertIn("「主力档·压价·0.1pp」", d.note)
         self.assertIn("锚点", d.note)
 
 
@@ -402,7 +402,7 @@ class TestStateGates(unittest.TestCase):
         self.assertEqual((d.action, d.reason), (HOLD, Reason.HOLD_MANUAL))
         self.assertIn("手动", d.reason_text)
         self.assertEqual(state_label(d.reason), "手动锁")
-        self.assertIn("主力价·压价·折扣", d.note)   # 说明里要写清组合本来想挂哪一格
+        self.assertIn("主力档·压价·0.1pp", d.note)   # 说明里要写清组合本来想挂哪一格
 
     def test_manual_lock_lets_go_when_it_expires(self):
         f = make_facts(my_pct=90.0, book=((2.0, 30),))
@@ -419,7 +419,7 @@ if __name__ == "__main__":
     unittest.main()
 
 class TestComboLandsOnRealTiers(unittest.TestCase):
-    """组合落在市场**真实存在**的价位上；幅度=挡位 时取相邻真实档。"""
+    """组合落在市场**真实存在**的价位上；幅度=档位 时取相邻真实档。"""
 
     LADDER = (80.0, 88.0, 90.0, 95.0)      # 真实价位（折扣 %，升序 = 从贵到便宜）
 
@@ -452,7 +452,7 @@ class TestComboLandsOnRealTiers(unittest.TestCase):
         self.assertTrue(d.capped)
 
     def test_lowest_cut_tier_is_clamped_by_max_pct_off_not_jumped_dearer(self):
-        """2026-12-15 线上：最低价 90%、最高折扣 89.9%、「最低价·压价·挡位」。
+        """2026-12-15 线上：最便宜档 90%、最高折扣 89.9%、「最便宜档·压价·相邻档」。
 
         市场真实最低档 90% 不能被范围提前删掉；锚点应是 90% 压一格 = 90.1%，
         再被范围夹到 89.9%。我本来就在 89.9% -> 封顶不动，不能抬到 85.2%。
@@ -479,7 +479,7 @@ class TestComboLandsOnRealTiers(unittest.TestCase):
         self.assertIn("89.9", d.reason_text)
 
     def test_high_target_is_clamped_at_min_pct_off_not_skipped_dearer(self):
-        """「最高价」同理：最贵的真实档在范围外（低于最低折扣）时，夹到边界，
+        """「最贵档」同理：最贵的真实档在范围外（低于最低折扣）时，夹到边界，
         不能跳过它去选更便宜、范围里的下一档。"""
         facts = make_facts(official=10.0, my_pct=92.0, my_live=1,
                            book=((1.2, 1), (1.5, 7), (1.6, 8)))     # 最高档 85% 低于 lo=88

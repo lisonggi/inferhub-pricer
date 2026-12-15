@@ -41,7 +41,7 @@ def snap_down(x: float) -> float:
 def next_cheaper_pct(x) -> float:
     """严格大于 x 的最小 0.1 格 —— 即"价格严格低于 x 对应的折扣"。
 
-    这是「压一格」和「涨到仍然最便宜的最高价」共用的唯一落点：
+    这是「压一格」和「涨到仍然最便宜的最贵档」共用的唯一落点：
     它就是"刚好比对方便宜一格"的那个 pctOff。
     """
     if x is None:

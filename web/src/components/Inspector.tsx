@@ -51,7 +51,7 @@ export function Inspector(props: Props) {
   if (!row) {
     return (
       <aside className="hidden w-[380px] shrink-0 border-l border-border px-4 py-6 text-[12px] text-muted-foreground xl:block">
-        点左边任意一行，这里会摊开它的决策依据：市场主力价、对手几家、为什么不动或动多少。
+        点左边任意一行，这里会摊开它的决策依据：市场主力档、对手几家、为什么不动或动多少。
       </aside>
     )
   }
@@ -112,7 +112,7 @@ export function Inspector(props: Props) {
           </div>
           <div
             className="num text-[10px] text-muted-foreground"
-            title="这个模型此刻在售（能接单）的账号数 —— 决策扣自己、算主力价用的就是这个数"
+            title="这个模型此刻在售（能接单）的账号数 —— 决策扣自己、算主力档用的就是这个数"
           >
             在售 {row.onsaleUnits ?? "—"} 家
           </div>
@@ -154,7 +154,7 @@ export function Inspector(props: Props) {
       {off && (
         <div className="mt-3 rounded-sm border border-destructive/40 bg-destructive/[0.06] p-2 text-[11px]">
           <div className="flex items-center justify-between">
-            <span className="text-muted-foreground">停售时的主力价</span>
+            <span className="text-muted-foreground">停售时的主力档</span>
             <span className="num">{fmtPct(row.pauseRefPct)}</span>
           </div>
           <div className="flex items-center justify-between">
@@ -270,7 +270,17 @@ export function Inspector(props: Props) {
         <Field
           label="策略组合"
           value={row.strategyLabel || "—"}
-          title="目标（最高价 / 主力价 / 最低价）× 策略（让价 / 同价 / 压价）× 幅度（折扣 / 挡位）"
+          title="基准档位（最贵档 / 主力档 / 最便宜档）× 动作（抬价 / 同价 / 压价）× 幅度（0.1pp / 相邻档）"
+        />
+        <Field
+          label="策略来源"
+          value={
+            (row.strategySource === "model"
+              ? "单模型"
+              : row.strategySource === "upstream" ? "平台" : "全局") +
+            (row.strategyRule ? ` · 命中第 ${row.strategyRule} 条规则` : " · 默认组合")
+          }
+          title="规则按从上到下判断，第一条命中生效；没有命中就用这一层的默认组合"
         />
         <Field
           label="锚点"
@@ -301,7 +311,7 @@ export function Inspector(props: Props) {
           value={`${row.onsaleUnits ?? "—"} 个`}
           title={
             "这个平台此刻在售（启用 + key 有效 + 没耗尽 + 不在冷却）的账号数 —— 平台自己算的，" +
-            "实时刷新。决策扣自己、算主力价用的就是它（撮合簿里我那一块的家数）。"
+            "实时刷新。决策扣自己、算主力档用的就是它（撮合簿里我那一块的家数）。"
           }
         />
         <Field

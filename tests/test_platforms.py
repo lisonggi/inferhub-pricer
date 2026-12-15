@@ -82,15 +82,15 @@ class TestPerPlatformStrategy(unittest.TestCase):
                "upstream_strategy": {"oc": "low:cut:tier"}}
         cc = self._run("cc", "cc", "cc-m1", cfg)
         oc = self._run("oc", "oc", "oc-m1", cfg)
-        self.assertEqual(cc.strategy_label, "主力价·同价·折扣")
-        self.assertEqual(oc.strategy_label, "最低价·压价·挡位")
+        self.assertEqual(cc.strategy_label, "主力档·同价·0.1pp")
+        self.assertEqual(oc.strategy_label, "最便宜档·压价·相邻档")
         self.assertNotEqual(cc.anchor_pct_off, oc.anchor_pct_off)
 
     def test_without_an_override_it_follows_the_global_combo(self):
         r = self._run("zz", "zz", "zz-m1",
                       {"strategy_target": "ref", "strategy_action": "cut",
                        "strategy_unit": "pct"})
-        self.assertEqual(r.strategy_label, "主力价·压价·折扣")
+        self.assertEqual(r.strategy_label, "主力档·压价·0.1pp")
 
 
 class TestStrategyChangePerPlatform(unittest.TestCase):

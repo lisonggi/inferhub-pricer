@@ -53,9 +53,14 @@ class TestFrontendDoesNotBranchOnCodes(unittest.TestCase):
         for path in sorted((ROOT / "web" / "src").rglob("*.ts*")):
             text = io.open(path, encoding="utf-8").read()
             for i, line in enumerate(text.splitlines(), 1):
-                # 策略组合的取值（让价/同价/压价）不是原因码：它们是参数，不是状态
+                # 策略组合的取值（基准/动作/幅度）不是原因码：它们是参数，不是状态
                 if ("strategy_action" in line or 'value="raise"' in line
                         or 'value="match"' in line or 'value="cut"' in line):
+                    continue
+                if re.search(r'(?:value|action|strategy_action)\s*[:=]\s*["\']'
+                             r'(?:raise|match|cut)["\']', line):
+                    continue
+                if re.search(r'StrategyAction\s*=.*"raise".*"match".*"cut"', line):
                     continue
                 if self.CODE.search(line):
                     offenders.append(f"{path.name}:{i}: {line.strip()[:90]}")

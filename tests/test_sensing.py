@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """感知层测试：事实构造 + 「把我在撮合簿里扣掉」。
 
-这一层决定「市场主力价 / 最低价」是不是真的市场，算错了后面全错：
-扣得不够，我自己的价会变成"市场主力价"，于是档位永远已对齐、抢单档一路滑到底；
-扣得过头，市场主力价会往上移，白抬价。规则只有一份：`market.minus_me`。
+这一层决定「市场主力档 / 最便宜档」是不是真的市场，算错了后面全错：
+扣得不够，我自己的价会变成"市场主力档"，于是档位永远已对齐、抢单档一路滑到底；
+扣得过头，市场主力档会往上移，白抬价。规则只有一份：`market.minus_me`。
 """
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ class TestRemoveSelf(unittest.TestCase):
     def test_zero_live_still_removes_one(self):
         """`routable = 0` 只说明"现在没额度能接单"，不代表挂单不在簿里。
 
-        真扣 0 家的话，我那一档就会被当成市场主力价 —— 策略就会跟自己的挂单同价。
+        真扣 0 家的话，我那一档就会被当成市场主力档 —— 策略就会跟自己的挂单同价。
         """
         kept, removed = minus_me(((2.0, 20),), (2.0,), 0)
         self.assertEqual((kept, removed), (((2.0, 19),), 1))
@@ -134,7 +134,7 @@ class TestBuild(unittest.TestCase):
         self.assertEqual(f.floor_units, 19)
 
     def test_market_reference_skips_thin_tails(self):
-        """零星小档不能当市场主力价。"""
+        """零星小档不能当市场主力档。"""
         f = make_facts(my_pct=90.0,
                        book=((0.4, 1), (0.5, 2), (2.0, 300)))
         self.assertAlmostEqual(f.ref_price, 2.0, places=9)
@@ -143,7 +143,7 @@ class TestBuild(unittest.TestCase):
     def test_three_percent_tail_does_not_set_the_reference(self):
         """线上真实故障：18 家（3%）挂在 95.1%，把我们一路拖到 95%。
 
-        扣掉我之后，主力价必须是 100 家那一档（93.1%），不是那 18 家的尾巴。
+        扣掉我之后，主力档必须是 100 家那一档（93.1%），不是那 18 家的尾巴。
         """
         f = make_facts(official=0.22, my_pct=94.8, my_live=39, active_pct=7, book=(
             (0.01078, 18), (0.01144, 39), (0.01496, 1), (0.01518, 100),
@@ -154,7 +154,7 @@ class TestBuild(unittest.TestCase):
         self.assertEqual(f.ref_units, 100)
 
     def test_zero_live_never_leaves_my_own_tier_untouched(self):
-        """routable=0 时也要扣 1 家，否则我那一档就是"市场主力价"。"""
+        """routable=0 时也要扣 1 家，否则我那一档就是"市场主力档"。"""
         f = make_facts(my_pct=80.0, my_live=0, book=((2.0, 40), (3.0, 10)))
         self.assertEqual(f.removed, 1)
         self.assertEqual(f.floor_units, 39)
@@ -164,7 +164,7 @@ class TestBuild(unittest.TestCase):
 
         实测（2026-11-22 12:13，hy4flash-free）：我写 81.1%，簿里最便宜那档是
         81.4% × 82 家 —— 82 正好是我的账号数。只看价格永远对不上，于是那一档
-        成了市场主力价，策略就跟自己的影子同价。
+        成了市场主力档，策略就跟自己的影子同价。
         平台给的 `cheapestActivePct`（20% = 80% 折扣）能把这档判成"接不了单的死挂单"。
         """
         f = make_facts(official=0.086, my_pct=81.1, my_live=0, my_total=82,

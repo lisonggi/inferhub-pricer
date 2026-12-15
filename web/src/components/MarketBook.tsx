@@ -1,7 +1,7 @@
 /**
- * 全市场订单簿：公开目录里 200+ 个模型的当前最低价、价位密度、价差。
+ * 全市场订单簿：公开目录里 200+ 个模型的当前最便宜档、价位密度、价差。
  *
- * 这里不看「我的决策」，只看市场长什么样 —— 用来核对「我的模型」页里的市场主力价。
+ * 这里不看「我的决策」，只看市场长什么样 —— 用来核对「我的模型」页里的市场主力档。
  * 数据来自 /v1/models + /market（后端 stale-while-revalidate，前端只管排序与筛选）。
  *
  * ⚠ 公开目录**按价位聚合**：一个价位只有一个条目，拿不到"同一价位有几个卖家"。
@@ -128,7 +128,7 @@ export function MarketBook({ market, loading, onRefresh }: Props) {
               <th scope="col" className="px-2 py-1.5 text-left font-normal text-muted-foreground">家族</th>
               {th("pct", "最低折扣")}
               {th("levels", "档位数")}
-              <th scope="col" className="px-2 py-1.5 text-right font-normal text-muted-foreground">最低价</th>
+              <th scope="col" className="px-2 py-1.5 text-right font-normal text-muted-foreground">最便宜档</th>
               <th scope="col" className="px-2 py-1.5 text-right font-normal text-muted-foreground">次低</th>
               {th("spread", "价差")}
               {th("rate", "最近成交")}
@@ -164,7 +164,7 @@ export function MarketBook({ market, loading, onRefresh }: Props) {
                   {r.flag ? (
                     <span
                       className="rounded-sm border border-warning/50 bg-warning/[0.12] px-1 text-[10px] text-warning"
-                      title={r.flag === "dump" ? "最低价低于你的恶意砸价线：不跟" : "最低价比次低便宜 4 倍以上：疑似僵尸挂单"}
+                      title={r.flag === "dump" ? "最便宜档低于你的恶意砸价线：不跟" : "最便宜档比次低便宜 4 倍以上：疑似僵尸挂单"}
                     >
                       {r.flag === "dump" ? "砸价" : "离群"}
                     </span>

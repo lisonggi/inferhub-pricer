@@ -12,6 +12,7 @@ import { DiscountRangeDialog } from "@/components/DiscountRangeDialog"
 import { RangeDialog } from "@/components/RangeDialog"
 import { SettingsPanel } from "@/components/SettingsPanel"
 import { StatusRail, type View } from "@/components/StatusRail"
+import { StrategyDialog } from "@/components/StrategyDialog"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -24,16 +25,13 @@ import {
 import { Toaster } from "@/components/ui/sonner"
 import { api, withToken } from "@/lib/api"
 import { applyTheme, getTheme, watchSystemTheme, type Theme } from "@/lib/theme"
+import { comboLabel } from "@/lib/strategy"
 import { cn, fmtUsd, logMatchesPlatform, timeAgo } from "@/lib/utils"
 import { Analysis } from "@/pages/Analysis"
 import type {
   AccountInfo, Config, LogLine, ManualValidity, MarketSnapshot, Row, Schema, Snapshot,
   Status, StrategyCombo,
 } from "@/types"
-
-const TARGET_TEXT: Record<string, string> = { high: "最高价", ref: "主力价", low: "最低价" }
-const ACTION_TEXT: Record<string, string> = { raise: "让价", match: "同价", cut: "压价" }
-const UNIT_TEXT: Record<string, string> = { pct: "折扣", tier: "挡位" }
 
 /**
  * 只挑出**真的改过**的键。
@@ -69,6 +67,7 @@ export default function App() {
   const [priceRow, setPriceRow] = useState<Row | null>(null)
   const [rangeModels, setRangeModels] = useState<string[] | null>(null)
   const [accountsOpen, setAccountsOpen] = useState(false)
+  const [strategiesOpen, setStrategiesOpen] = useState(false)
   const [confirmLive, setConfirmLive] = useState(false)
   /**
    * 当前只看哪个平台（"" = 全部）。
@@ -723,6 +722,14 @@ export default function App() {
 
   // ---- 平台（upstream）：切换器 / 过滤 / 各自的策略 ----
   const platforms = status?.upstreams ?? []
+  const ruleCount = useMemo(() => {
+    const sr = cfg?.strategy_rules
+    if (!sr) return 0
+    const n = (sr.global?.length ?? 0) +
+      Object.values(sr.upstreams ?? {}).reduce((sum, list) => sum + (list?.length ?? 0), 0) +
+      Object.values(sr.models ?? {}).reduce((sum, list) => sum + (list?.length ?? 0), 0)
+    return n
+  }, [cfg])
   const platformInfo = useMemo(
     () => platforms.find((p) => p.slug === platform) ?? null,
     [platforms, platform]
@@ -782,9 +789,7 @@ export default function App() {
   /** 换策略组合：选了平台 = 只改这个平台（另一个平台一动不动） */
   const setStrategy = useCallback(
     async (combo: StrategyCombo) => {
-      const name = `${TARGET_TEXT[combo.strategy_target] ?? combo.strategy_target}·${
-        ACTION_TEXT[combo.strategy_action] ?? combo.strategy_action
-      }·${UNIT_TEXT[combo.strategy_unit] ?? combo.strategy_unit}`
+      const name = comboLabel(combo)
       try {
         await api.setStrategy(
           {
@@ -845,6 +850,8 @@ export default function App() {
           strategy_unit: cfg?.strategy_unit ?? "pct",
         }}
         onStrategy={(combo) => void setStrategy(combo)}
+        onStrategies={() => setStrategiesOpen(true)}
+        strategyRuleCount={ruleCount}
         platforms={platforms}
         platform={platform}
         onPlatform={setPlatform}
@@ -1014,6 +1021,21 @@ export default function App() {
         onOpenChange={setAccountsOpen}
         slug={platform}
         slugs={platforms.map((p) => p.slug)}
+      />
+
+      <StrategyDialog
+        open={strategiesOpen}
+        onOpenChange={setStrategiesOpen}
+        platform={platform}
+        onSaved={async () => {
+          const cf = await api.config().catch(() => null)
+          if (cf) {
+            setCfg(cf)
+            setOrig(cf)
+          }
+          await refreshStatus()
+          await refreshLive(true)
+        }}
       />
 
       <Dialog open={confirmLive} onOpenChange={setConfirmLive}>

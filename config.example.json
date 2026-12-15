@@ -1,5 +1,5 @@
 {
-  "_说明": "把 api_key 换成你自己的 sk-airo- 密钥（建议 kind=config：能读价、能改价，但不能花钱/提现）。真正跟钱有关的只有三项：max_pct_off（最多便宜到哪）、min_price_pct_of_official（绝对底价）、suspicious_price_pct_of_official（什么价算恶意砸价）；策略由 strategy_target（最高价/主力价/最低价）× strategy_action（让价/同价/压价）× strategy_unit（折扣/挡位）组合决定（多平台可用 upstream_strategy 按平台覆盖）。含义见 README.md 与 docs/glossary.md。",
+  "_说明": "把 api_key 换成你自己的 sk-airo- 密钥（建议 kind=config：能读价、能改价，但不能花钱/提现）。真正跟钱有关的只有三项：max_pct_off（最多便宜到哪）、min_price_pct_of_official（绝对底价）、suspicious_price_pct_of_official（什么价算恶意砸价）；策略由默认组合 strategy_target（最贵档/主力档/最便宜档）× strategy_action（抬价/同价/压价）× strategy_unit（0.1pp/相邻档）决定，并支持按平台（upstream_strategy）和按模型/条件规则（strategy_rules）覆盖。含义见 README.md 与 docs/glossary.md。",
   "dry_run": true,
   "auto_run": false,
   "realtime_repricing": false,
@@ -30,5 +30,6 @@
   "webhook_url": "",
   "upstreams": [],
   "log_file": "pricing.log.jsonl",
-  "state_file": "state.json"
+  "state_file": "state.json",
+  "strategy_rules": {}
 }

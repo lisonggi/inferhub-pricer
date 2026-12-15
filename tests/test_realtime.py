@@ -380,7 +380,7 @@ class TestSession(unittest.TestCase):
         """2026-11-30 线上：一个平台的报价接口一直失败、沿用了几十分钟前的旧价。
 
         以前"最后一次成功读取"是全局的 —— 另一个平台刷成功就把时间刷新了，
-        于是过期平台照样参与决策（簿和我的价都停在旧快照上，主力价成了我自己）。
+        于是过期平台照样参与决策（簿和我的价都停在旧快照上，主力档成了我自己）。
         现在每个 upstream 各自记新鲜度：坏的那个跳过，好的照常定价。
         """
         rows_cc = [row("m1", "cc-m1", 60.0)]
@@ -593,7 +593,7 @@ class TestStreakWindow(unittest.TestCase):
         later = self.NOW + safety_mod.STREAK_WINDOW_SECONDS + 60
         for i in range(6):
             out, why = safety_mod.screen(self._cut(), state, now=later + i)
-            self.assertEqual(why, "", "11 分钟前的让价不该算进这一窗")
+            self.assertEqual(why, "", "11 分钟前的抬价不该算进这一窗")
 
     def test_raising_price_does_not_count(self):
         state: dict = {}

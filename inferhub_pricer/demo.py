@@ -14,30 +14,30 @@ from typing import Dict, List, Optional
 
 # comps_in 的元素可以是 float（1 个卖家）或 (价位, 卖家数)
 DEMO_MODELS: List[dict] = [
-    # 1) 最低价档位上有 300 家在卖 -> 货多 -> 让价抢单
+    # 1) 最便宜档上有 300 家在卖 -> 货多 -> 压价抢单
     dict(slug="cbcn", upid="deepseek-v4-flash", official_in=0.22, official_out=0.88,
          my_pct=95.1, comps_in=[(0.01056, 300), (0.01078, 107), (0.0154, 71)],
          last_rate=0.0105, avg_in=0.012, providers=107),
-    # 2) 最低价只有 2 家 -> 货少 -> 跟价，不白让
+    # 2) 最便宜档只有 2 家 -> 货少 -> 跟价，不白让
     dict(slug="cbcn", upid="glm-5.2", official_in=1.4, official_out=5.6,
          my_pct=96.0, comps_in=[(0.0546, 2), (0.06, 40)], last_rate=0.055, avg_in=0.08,
          providers=107),
-    # 3) 我比最低价贵一点，货少 -> 直接跟价
+    # 3) 我比最便宜档贵一点，货少 -> 直接跟价
     dict(slug="cbcn", upid="kimi-k3", official_in=3.0, official_out=15.0,
          my_pct=96.5, comps_in=[(0.081, 1), (0.102, 60)], last_rate=0.081, avg_in=0.12,
          providers=107),
-    # 4) 我已经是最便宜 -> 涨价到"刚好还是最便宜"
+    # 4) 我已经是最便宜 -> 抬价到"刚好还是最便宜"
     dict(slug="cc", upid="claude-opus-5", official_in=5.0, official_out=25.0,
          my_pct=98.0, comps_in=[(1.20, 5), (1.50, 3)], last_rate=9.19, avg_in=1.35,
          providers=4),
     # 5) 只有我一家在卖 -> 默认保持不动（平台的默认折扣是 100，不能拿来当目标）
     dict(slug="kiro", upid="kimi-k5", official_in=3.0, official_out=15.0,
          my_pct=90.0, comps_in=[], last_rate=3.70, avg_in=1.20, providers=2),
-    # 6) 最低价离谱低（低于官方价 0.05%）-> 疑似恶意砸价，不跟 + 告警
+    # 6) 最便宜档离谱低（低于官方价 0.05%）-> 疑似恶意砸价，不跟 + 告警
     dict(slug="cx", upid="gpt-6-luna", official_in=10.0, official_out=40.0,
          my_pct=95.0, comps_in=[(0.0022, 1), (0.35, 30), (0.42, 12)],
          last_rate=0.0192, avg_in=0.30, providers=3),
-    # 7) 让价会击穿自己的最高折扣 -> 停在阈值并标记 capped
+    # 7) 压价会击穿自己的最高折扣 -> 停在阈值并标记 capped
     dict(slug="ag", upid="gemini-3-flash", official_in=0.6, official_out=2.4,
          my_pct=95.0, comps_in=[(0.01, 40), (0.011, 8)], last_rate=0.0031, avg_in=0.02,
          providers=6),

@@ -74,7 +74,7 @@ def run(hub, state, **kw):
 
 
 def mark_steady(state) -> None:
-    """告诉引擎"上一轮就是 主力价·同价·折扣"：否则第一轮会被当成升级上来的那一次。"""
+    """告诉引擎"上一轮就是 主力档·同价·0.1pp"：否则第一轮会被当成升级上来的那一次。"""
     Store(state).put_strategy_seen(0, {"cc": "ref:match:pct"})
 
 
@@ -162,7 +162,7 @@ class TestRowSaysTheTruth(unittest.TestCase):
         self.assertEqual(r.action_label, "已对齐")
         projected = r.row()
         self.assertEqual(projected["stateLabel"], "已对齐")
-        self.assertIn("主力价", projected["reasonText"])
+        self.assertIn("主力档", projected["reasonText"])
 
     def test_cut_moves_even_when_tied_with_the_cheapest(self):
         """用户选了压价：即使市场就在我的价上，也要按策略便宜一格。"""
