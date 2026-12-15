@@ -325,8 +325,8 @@ export function AccountsDialog({
               </div>
             )}
             <div className="text-[10px] text-muted-foreground">
-              只频繁检查「监控」里的少量账号（`usage-windows` 一次批量读），不扫全部账号；
-              低额度时先加新号，**旧号不停用**。演练模式只检查、不补号。
+              只频繁检查监控中的少量账号（usage-windows 一次批量读），不扫全部账号。
+              低额度时只加新号，旧号不停用。演练模式只检查、不补号。
             </div>
           </div>
         )}

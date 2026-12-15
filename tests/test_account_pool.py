@@ -23,6 +23,7 @@ def account(pid, slug="cbcn", **kw):
 
 
 def windows(remaining, limit=100000):
+    limit = max(limit, remaining)        # 剩余不能超过总额度，否则会被夹成 limit
     return [{"windowKind": "monthly", "limitTokens": limit,
              "usedTokens": max(0, limit - remaining)}]
 
@@ -98,6 +99,18 @@ class TestGuard(unittest.TestCase):
         self.assertIn("acc-2", self.store.monitored("cbcn"))
         self.assertNotIn("new", self.store.monitored("cbcn"))          # 低额度号移出监控
 
+    def test_transient_add_failure_keeps_the_token_for_next_round(self):
+        """网络/429 这类失败不能把备用 token 吃掉（只有平台明确说 key 不行才删）。"""
+        self._enable()
+        self.hub.accounts_data = []
+        self.store.add_tokens("cbcn", "sk-pool1111")
+        def boom(slug, keys, label=""):
+            raise RuntimeError("429 too many requests")
+        self.hub.add_providers = boom
+        out = self.guard.check(force=True, now=self.now)
+        self.assertIn("已保留", out[0]["error"])
+        self.assertEqual(len(self.store.snapshot()["tokens"]), 1)
+
     def test_new_account_is_not_refilled_twice_before_it_shows_up(self):
         """刚补的号平台还没出现在列表里时，不能被当成"又不健康"再补一个。"""
         self._enable()
@@ -110,6 +123,16 @@ class TestGuard(unittest.TestCase):
         self.guard.check(force=True, now=self.now + 10)
         self.assertEqual(self.hub.added, 1, "新号的乐观窗口内不能再补第二个")
         self.assertEqual(len(self.store.snapshot()["tokens"]), 1)
+
+    def test_zero_threshold_still_refills_a_drained_account(self):
+        """阈值 0 不是“永不补”：剩余 0 的号必须换掉，否则平台不派单、挂单价消失。"""
+        self.store.set_upstream("cbcn", enabled=True, target=1,
+                                minRemaining=0, checkSeconds=5)
+        self.hub.accounts_data = [account("new")]
+        self.hub.windows_data = {"new": windows(0)}
+        self.store.add_tokens("cbcn", "sk-pool1111")
+        self.guard.check(force=True, now=self.now)
+        self.assertEqual(self.hub.added, 1)
 
     def test_dry_run_never_adds_and_keeps_the_token(self):
         self._enable()

@@ -373,9 +373,9 @@ class AccountPoolGuard:
         for item in detail:
             pid = item["id"]
             if item["healthy"] and item.get("remaining") is not None \
-                    and item["remaining"] < need:
+                    and item["remaining"] <= need:
                 item["healthy"] = False
-                item["why"] = f"剩余 {item['remaining']} < 阈值 {int(need)}"
+                item["why"] = f"剩余 {item['remaining']} ≤ 阈值 {int(need)}"
             if item["healthy"]:
                 keep.append(pid)
 
@@ -392,8 +392,13 @@ class AccountPoolGuard:
             try:
                 res = hub.add_providers(slug, str(token.get("token")))
             except Exception as e:  # noqa: BLE001
-                self.store.consume_token(str(token.get("id")), False, f"{type(e).__name__}: {e}")
-                error = f"补号失败：{e}"
+                # 网络抖动 / 429 / 平台 5xx 不是 token 的错：token 留在池里下轮再试
+                # （只有平台明确回"这把 key 不行"才 consume_token 删掉）
+                error = f"补号失败（token 已保留，下轮重试）：{type(e).__name__}: {e}"
+                try:
+                    self.log.warn(f"备用账号池补号请求失败（{slug}）：{type(e).__name__}: {e}")
+                except Exception:  # noqa: BLE001
+                    pass
                 break
             created = int((res or {}).get("created") or 0)
             pid = ""
