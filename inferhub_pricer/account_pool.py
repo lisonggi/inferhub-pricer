@@ -12,8 +12,9 @@
     · 只频繁检查**当前监控的少量账号**（`usage-windows?ids=...` 一次请求），
       不扫全部账号；
     · 用**百分比**判断要不要补号（不依赖平台显示的剩余积分点数）：
-      已用达到 `maxUsedPct` **或者** 剩余降到 `minRemainingPct` 就补新号
-      （0 = 不按这个条件提前补；剩余 0 / 抽干 / 失效仍然会补）。
+      每个阈值二选一 —— `metric="used"` 时已用达到 `pct`% 就补号，
+      `metric="remaining"` 时剩余降到 `pct`% 就补号（`pct=0` = 不按这个条件提前补；
+      剩余 0 / 抽干 / 失效仍然会补）。
 """
 from __future__ import annotations
 
@@ -35,6 +36,7 @@ MIN_CHECK_SECONDS = 5
 MAX_CHECK_SECONDS = 300
 MAX_EVENTS = 80
 MAX_TIERS = 100
+METRICS = ("used", "remaining")
 
 
 def _pct(value, name: str = "百分比") -> float:
@@ -45,11 +47,37 @@ def _pct(value, name: str = "百分比") -> float:
     return round(max(0.0, min(100.0, num)), 1)
 
 
-def normalize_tiers(raw, max_tiers: int = MAX_TIERS) -> List[Dict[str, float]]:
-    """按账号额度区间配置的百分比档位；没匹配到就用 upstream 默认阈值。
+def _metric(value, default: str = "used") -> str:
+    """阈值口径二选一：used（已用达到）/ remaining（剩余降到）。"""
+    text = str(value or "").strip().lower()
+    if not text:
+        return default
+    if text not in METRICS:
+        raise ValueError("阈值口径只能是 used（已用达到）或 remaining（剩余降到）")
+    return text
 
-    每条规则：minLimit / maxLimit（0 = 这一侧不设限，闭区间）+ maxUsedPct / minRemainingPct。
-    从上到下匹配，第一条命中的生效。
+
+def _legacy_metric_pct(item: Dict[str, Any]) -> tuple:
+    """兼容 v7.5.0 的 maxUsedPct / minRemainingPct 两个字段（只保留一个）。"""
+    try:
+        used = float(item.get("maxUsedPct") or 0.0)
+    except (TypeError, ValueError):
+        used = 0.0
+    try:
+        rem = float(item.get("minRemainingPct") or 0.0)
+    except (TypeError, ValueError):
+        rem = 0.0
+    if rem > 0 and used <= 0:
+        return "remaining", rem
+    return "used", used
+
+
+def normalize_tiers(raw, max_tiers: int = MAX_TIERS) -> List[Dict[str, Any]]:
+    """按账号总积分（总额度 tokens）区间配置的百分比阈值；没匹配到用默认阈值。
+
+    每条规则：minLimit / maxLimit（总积分范围，闭区间；0 = 这一侧不设限；
+    minLimit == maxLimit 且 > 0 = 只匹配这个总积分的号）+ metric / pct（二选一：
+    已用达到 或 剩余降到）。从上到下匹配，第一条命中的生效。
     """
     if raw in (None, ""):
         return []
@@ -57,7 +85,7 @@ def normalize_tiers(raw, max_tiers: int = MAX_TIERS) -> List[Dict[str, float]]:
         raise ValueError("额度档位必须是列表")
     if len(raw) > max_tiers:
         raise ValueError(f"额度档位最多 {max_tiers} 条")
-    out: List[Dict[str, float]] = []
+    out: List[Dict[str, Any]] = []
     for idx, item in enumerate(raw, 1):
         if not isinstance(item, dict):
             raise ValueError(f"第 {idx} 条额度档位格式不对")
@@ -65,25 +93,31 @@ def normalize_tiers(raw, max_tiers: int = MAX_TIERS) -> List[Dict[str, float]]:
             lo = float(item.get("minLimit") or 0.0)
             hi = float(item.get("maxLimit") or 0.0)
         except (TypeError, ValueError):
-            raise ValueError(f"第 {idx} 条额度档位的额度上下限必须是数字") from None
+            raise ValueError(f"第 {idx} 条额度档位的总积分上下限必须是数字") from None
         if lo < 0 or hi < 0:
-            raise ValueError(f"第 {idx} 条额度档位的额度不能小于 0")
+            raise ValueError(f"第 {idx} 条额度档位的总积分不能小于 0")
         if hi > 0 and hi < lo:
             raise ValueError(f"第 {idx} 条额度档位的上限不能小于下限")
+        if "metric" in item or "pct" in item:
+            metric = _metric(item.get("metric"), "used")
+            pct = _pct(item.get("pct", 0.0), f"第 {idx} 条阈值")
+        else:
+            metric, pct = _legacy_metric_pct(item)
+            pct = _pct(pct, f"第 {idx} 条阈值")
         out.append({
             "minLimit": lo,
             "maxLimit": hi,
-            "maxUsedPct": _pct(item.get("maxUsedPct", 0.0), f"第 {idx} 条已用百分比"),
-            "minRemainingPct": _pct(item.get("minRemainingPct", 0.0),
-                                    f"第 {idx} 条剩余百分比"),
+            "metric": metric,
+            "pct": pct,
         })
     return out
 
 
 def thresholds_for(conf: Dict[str, Any], limit: Optional[float]) -> tuple:
-    """这个账号（总限额 limit）该用哪组阈值：(maxUsedPct, minRemainingPct)。
+    """这个账号（总积分 limit）该用哪个阈值：(metric, pct)。
 
-    按额度档位从上到下第一条命中的生效；没有匹配到（或没配档位）用 upstream 默认阈值。
+    按总积分区间从上到下第一条命中的生效；没有匹配到（或没配档位）用默认阈值。
+    metric = used（已用达到 pct%）或 remaining（剩余降到 pct%）。
     """
     tries = conf.get("tiers") or []
     lim = None
@@ -101,14 +135,35 @@ def thresholds_for(conf: Dict[str, Any], limit: Optional[float]) -> tuple:
             continue
         if lim is None:
             if lo == 0 and hi == 0:
-                return _pct(item.get("maxUsedPct", 0.0)), _pct(item.get("minRemainingPct", 0.0))
+                return _metric(item.get("metric")), _pct(item.get("pct", 0.0))
             continue
         if lo > 0 and lim < lo:
             continue
         if hi > 0 and lim > hi:
             continue
-        return _pct(item.get("maxUsedPct", 0.0)), _pct(item.get("minRemainingPct", 0.0))
-    return _pct(conf.get("maxUsedPct", 0.0)), _pct(conf.get("minRemainingPct", 0.0))
+        return _metric(item.get("metric")), _pct(item.get("pct", 0.0))
+    if "metric" in conf or "pct" in conf:
+        return _metric(conf.get("metric")), _pct(conf.get("pct", 0.0))
+    metric, pct = _legacy_metric_pct(conf)
+    return metric, _pct(pct)
+
+
+def _migrate_conf(conf: Dict[str, Any]) -> Dict[str, Any]:
+    """把 v7.5.0 的 maxUsedPct/minRemainingPct 二字段迁移成 metric/pct 单选。"""
+    item = dict(conf)
+    item.pop("minRemaining", None)          # 更老的绝对积分字段：不再使用
+    if "metric" not in item and "pct" not in item:
+        metric, pct = _legacy_metric_pct(item)
+        item["metric"] = metric
+        item["pct"] = _pct(pct)
+    item.pop("maxUsedPct", None)
+    item.pop("minRemainingPct", None)
+    raw_tiers = item.get("tiers")
+    try:
+        item["tiers"] = normalize_tiers(raw_tiers or [])
+    except ValueError:
+        item["tiers"] = []
+    return item
 
 
 def _empty() -> Dict[str, Any]:
@@ -179,10 +234,9 @@ class AccountPoolStore:
             for slug, conf in (data.get("upstreams") or {}).items():
                 if not isinstance(conf, dict):
                     continue
-                item = dict(conf)
-                item.pop("minRemaining", None)          # 老字段（绝对积分）：不再使用
-                item.setdefault("maxUsedPct", 0.0)
-                item.setdefault("minRemainingPct", 0.0)
+                item = _migrate_conf(conf)
+                item.setdefault("metric", "used")
+                item.setdefault("pct", 0.0)
                 item.setdefault("tiers", [])
                 upstreams[str(slug)] = item
             return {
@@ -261,9 +315,12 @@ class AccountPoolStore:
             if "target" in patch and patch["target"] is not None:
                 conf["target"] = max(0, min(10000, int(float(patch["target"]))))
             conf.pop("minRemaining", None)
-            for key in ("maxUsedPct", "minRemainingPct"):
-                if key in patch and patch[key] is not None:
-                    conf[key] = _pct(patch[key], key)
+            conf.pop("maxUsedPct", None)
+            conf.pop("minRemainingPct", None)
+            if "metric" in patch and patch["metric"] is not None:
+                conf["metric"] = _metric(patch["metric"])
+            if "pct" in patch and patch["pct"] is not None:
+                conf["pct"] = _pct(patch["pct"], "阈值")
             if "tiers" in patch and patch["tiers"] is not None:
                 conf["tiers"] = normalize_tiers(patch["tiers"])
             if "checkSeconds" in patch and patch["checkSeconds"] is not None:
@@ -272,8 +329,8 @@ class AccountPoolStore:
                                            min(MAX_CHECK_SECONDS, value))
             conf.setdefault("enabled", False)
             conf.setdefault("target", 1)
-            conf.setdefault("maxUsedPct", 0.0)
-            conf.setdefault("minRemainingPct", 0.0)
+            conf.setdefault("metric", "used")
+            conf.setdefault("pct", 0.0)
             conf.setdefault("tiers", [])
             conf.setdefault("checkSeconds", DEFAULT_CHECK_SECONDS)
             table[slug] = conf
@@ -475,8 +532,8 @@ class AccountPoolGuard:
     def _check_one(self, slug: str, conf: Dict[str, Any], now: float, live: bool):
         hub = self.hub_getter()
         target = max(1, int(conf.get("target") or 1))
-        default_used = _pct(conf.get("maxUsedPct", 0.0))
-        default_rem = _pct(conf.get("minRemainingPct", 0.0))
+        default_metric = _metric(conf.get("metric"))
+        default_pct = _pct(conf.get("pct", 0.0))
         tiers = conf.get("tiers") or []
         monitored = self.store.monitored(slug)
         rows = self._rows_for(hub, slug, now)
@@ -485,25 +542,27 @@ class AccountPoolGuard:
         by_id, detail = self._health(hub, slug, monitored, now)
 
         # 保留健康的监控号（把已经低额度/失效的移出监控，但不从平台停掉）
-        # 阈值用百分比：这个账号按它的总额度匹配额度档位（没匹配到用默认），
-        # 已用达到 maxUsedPct 或 剩余降到 minRemainingPct 就算不健康。
+        # 阈值用百分比：按这个账号的总积分匹配额度档位（没匹配到用默认），
+        # 口径二选一：已用达到 pct% 或 剩余降到 pct%。
         keep = []
         for item in detail:
             pid = item["id"]
             if item["healthy"] and item.get("remaining") is not None:
-                max_used, min_rem = thresholds_for(conf, item.get("limit"))
+                metric, pct = thresholds_for(conf, item.get("limit"))
                 rem = int(item["remaining"])
                 rem_pct = item.get("remainingPct")
                 used_pct = item.get("usedPct")
-                item["maxUsedPct"] = max_used
-                item["minRemainingPct"] = min_rem
+                item["metric"] = metric
+                item["pct"] = pct
                 why = ""
                 if rem <= 0:
                     why = "已用完（剩余 0）"
-                elif min_rem > 0 and rem_pct is not None and float(rem_pct) <= min_rem:
-                    why = f"剩余 {float(rem_pct):g}% ≤ 阈值 {min_rem:g}%"
-                elif max_used > 0 and used_pct is not None and float(used_pct) >= max_used:
-                    why = f"已用 {float(used_pct):g}% ≥ 阈值 {max_used:g}%"
+                elif pct > 0 and metric == "used" and used_pct is not None \
+                        and float(used_pct) >= pct:
+                    why = f"已用 {float(used_pct):g}% ≥ 阈值 {pct:g}%"
+                elif pct > 0 and metric == "remaining" and rem_pct is not None \
+                        and float(rem_pct) <= pct:
+                    why = f"剩余 {float(rem_pct):g}% ≤ 阈值 {pct:g}%"
                 if why:
                     item["healthy"] = False
                     item["why"] = why
@@ -549,9 +608,10 @@ class AccountPoolGuard:
             self._optimistic[pid] = now + 180
             self._rows.pop(slug, None)      # 下一拍重新读一次账号列表（新号可能晚几秒才出现）
             try:
+                label = "已用达到" if default_metric == "used" else "剩余降到"
                 self.log.warn(f"备用账号池补号（{slug}）：新增 {pid}（"
                               f"{token.get('hint')}），目标 {target}，"
-                              f"默认阈值 已用≥{default_used:g}% / 剩余≤{default_rem:g}%"
+                              f"默认阈值 {label} {default_pct:g}%"
                               f"（额度档位 {len(tiers)} 条）")
             except Exception:  # noqa: BLE001
                 pass
@@ -560,8 +620,8 @@ class AccountPoolGuard:
             "checkedAt": now,
             "healthy": len(keep),
             "target": target,
-            "maxUsedPct": default_used,
-            "minRemainingPct": default_rem,
+            "metric": default_metric,
+            "pct": default_pct,
             "tiers": tiers,
             "monitored": [dict(item, healthy=(item["id"] in keep)) for item in detail],
             "added": added,

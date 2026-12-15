@@ -57,59 +57,72 @@ class TestStore(unittest.TestCase):
 
     def test_upstream_config_clamps(self):
         conf = self.store.set_upstream("cbcn", enabled=True, target=1,
-                                       maxUsedPct=150, minRemainingPct=-5,
+                                       metric="remaining", pct=150,
                                        tiers=[{"minLimit": 0, "maxLimit": 20000,
-                                               "maxUsedPct": 70, "minRemainingPct": 15}],
+                                               "metric": "used", "pct": 70}],
                                        minRemaining=1234, checkSeconds=1)
         self.assertEqual(conf["target"], 1)
-        self.assertEqual(conf["maxUsedPct"], 100.0)
-        self.assertEqual(conf["minRemainingPct"], 0.0)
+        self.assertEqual(conf["metric"], "remaining")
+        self.assertEqual(conf["pct"], 100.0)
         self.assertNotIn("minRemaining", conf)                 # 老的绝对积分阈值不再保存
-        self.assertEqual(conf["tiers"][0]["maxUsedPct"], 70.0)
+        self.assertEqual(conf["tiers"][0]["metric"], "used")
+        self.assertEqual(conf["tiers"][0]["pct"], 70.0)
         self.assertGreaterEqual(conf["checkSeconds"], 5)
         snap = self.store.snapshot()["upstreams"]["cbcn"]
-        self.assertEqual(snap["maxUsedPct"], 100.0)
-        self.assertEqual(snap["minRemainingPct"], 0.0)
+        self.assertEqual(snap["metric"], "remaining")
+        self.assertEqual(snap["pct"], 100.0)
         self.assertEqual(len(snap["tiers"]), 1)
+        with self.assertRaises(ValueError):
+            self.store.set_upstream("cbcn", metric="both")
 
-    def test_legacy_snapshot_strips_absolute_threshold(self):
+    def test_legacy_snapshot_migrates_to_single_metric(self):
         self.path.write_text(
-            '{"upstreams":{"cbcn":{"enabled":true,"target":1,"minRemaining":15100}}}',
+            '{"upstreams":{"cbcn":{"enabled":true,"target":1,"minRemaining":15100,'
+            '"maxUsedPct":80,"minRemainingPct":0,'
+            '"tiers":[{"minLimit":0,"maxLimit":20000,"maxUsedPct":70,"minRemainingPct":0}]}}}',
             encoding="utf-8")
         conf = self.store.snapshot()["upstreams"]["cbcn"]
         self.assertNotIn("minRemaining", conf)
-        self.assertEqual((conf["maxUsedPct"], conf["minRemainingPct"]), (0.0, 0.0))
-        self.assertEqual(conf["tiers"], [])
+        self.assertNotIn("maxUsedPct", conf)
+        self.assertNotIn("minRemainingPct", conf)
+        self.assertEqual((conf["metric"], conf["pct"]), ("used", 80.0))
+        self.assertEqual(conf["tiers"][0]["metric"], "used")
+        self.assertEqual(conf["tiers"][0]["pct"], 70.0)
 
     def test_tiers_are_normalized_and_validated(self):
         tiers = normalize_tiers([
-            {"minLimit": "0", "maxLimit": 20000, "maxUsedPct": 150, "minRemainingPct": -1},
-            {"minLimit": 100000, "maxLimit": 0, "maxUsedPct": 95.5, "minRemainingPct": 5},
+            {"minLimit": "0", "maxLimit": 20000, "metric": "used", "pct": 150},
+            {"minLimit": 100000, "maxLimit": 0, "metric": "remaining", "pct": 5.5},
         ])
-        self.assertEqual(tiers[0]["maxUsedPct"], 100.0)
-        self.assertEqual(tiers[0]["minRemainingPct"], 0.0)
+        self.assertEqual(tiers[0]["metric"], "used")
+        self.assertEqual(tiers[0]["pct"], 100.0)
         self.assertEqual(tiers[1]["maxLimit"], 0.0)
-        self.assertEqual(tiers[1]["maxUsedPct"], 95.5)
+        self.assertEqual(tiers[1]["metric"], "remaining")
+        self.assertEqual(tiers[1]["pct"], 5.5)
         with self.assertRaises(ValueError):
             normalize_tiers([{"minLimit": 20000, "maxLimit": 10000}])
+        with self.assertRaises(ValueError):
+            normalize_tiers([{"minLimit": 0, "maxLimit": 100, "metric": "both", "pct": 5}])
         with self.assertRaises(ValueError):
             normalize_tiers("not a list")
 
     def test_thresholds_match_by_account_limit_and_fall_back_to_default(self):
         conf = {
-            "maxUsedPct": 90.0, "minRemainingPct": 10.0,
+            "metric": "used", "pct": 90.0,
             "tiers": [
-                {"minLimit": 0.0, "maxLimit": 20000.0, "maxUsedPct": 80.0, "minRemainingPct": 20.0},
-                {"minLimit": 100000.0, "maxLimit": 0.0, "maxUsedPct": 95.0, "minRemainingPct": 5.0},
+                {"minLimit": 0.0, "maxLimit": 20000.0, "metric": "used", "pct": 80.0},
+                {"minLimit": 100000.0, "maxLimit": 0.0, "metric": "remaining", "pct": 5.0},
+                {"minLimit": 50000.0, "maxLimit": 50000.0, "metric": "used", "pct": 60.0},
             ],
         }
-        self.assertEqual(thresholds_for(conf, 15500), (80.0, 20.0))     # 小额度账号
-        self.assertEqual(thresholds_for(conf, 20000), (80.0, 20.0))     # 闭区间
-        self.assertEqual(thresholds_for(conf, 500000), (95.0, 5.0))     # 大额度账号
-        self.assertEqual(thresholds_for(conf, 50000), (90.0, 10.0))     # 没匹配到用默认
-        self.assertEqual(thresholds_for(conf, None), (90.0, 10.0))      # 没读数用默认
-        self.assertEqual(thresholds_for({"maxUsedPct": 70, "minRemainingPct": 30}, 1),
-                         (70.0, 30.0))                               # 没配档位用默认
+        self.assertEqual(thresholds_for(conf, 15500), ("used", 80.0))     # 小额度账号
+        self.assertEqual(thresholds_for(conf, 20000), ("used", 80.0))     # 闭区间
+        self.assertEqual(thresholds_for(conf, 500000), ("remaining", 5.0))  # 大额度账号
+        self.assertEqual(thresholds_for(conf, 50000), ("used", 60.0))     # 只匹配这个总积分
+        self.assertEqual(thresholds_for(conf, 30000), ("used", 90.0))     # 没匹配到用默认
+        self.assertEqual(thresholds_for(conf, None), ("used", 90.0))      # 没读数用默认
+        self.assertEqual(thresholds_for({"metric": "remaining", "pct": 30}, 1),
+                         ("remaining", 30.0))                           # 没配档位用默认
 
 
 class TestGuard(unittest.TestCase):
@@ -126,9 +139,9 @@ class TestGuard(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def _enable(self, target=1, max_used=90, min_rem=0, tiers=None):
+    def _enable(self, target=1, metric="used", pct=90, tiers=None):
         self.store.set_upstream("cbcn", enabled=True, target=target,
-                                maxUsedPct=max_used, minRemainingPct=min_rem,
+                                metric=metric, pct=pct,
                                 tiers=tiers or [], checkSeconds=5)
 
     def test_monitors_existing_accounts_first_and_does_not_add_when_healthy(self):
@@ -181,7 +194,7 @@ class TestGuard(unittest.TestCase):
 
     def test_zero_threshold_still_refills_a_drained_account(self):
         """阈值 0 不是“永不补”：剩余 0 的号必须换掉，否则平台不派单、挂单价消失。"""
-        self._enable(max_used=0, min_rem=0)
+        self._enable(metric="used", pct=0)
         self.hub.accounts_data = [account("new")]
         self.hub.windows_data = {"new": windows(0)}
         self.store.add_tokens("cbcn", "sk-pool1111")
@@ -190,34 +203,47 @@ class TestGuard(unittest.TestCase):
 
     def test_used_percentage_triggers_refill_using_percent_not_points(self):
         """已用达到百分比就补号：平台点数不准也不影响（这里只给百分比读数）。"""
-        self._enable(max_used=90, min_rem=0)
+        self._enable(metric="used", pct=90)
         self.hub.accounts_data = [account("new")]
         self.hub.windows_data = {"new": windows(5000, limit=100000)}     # 已用 95%
         self.store.add_tokens("cbcn", "sk-pool1111")
         out = self.guard.check(force=True, now=self.now)
         self.assertEqual(self.hub.added, 1)
         self.assertIn("95%", out[0]["monitored"][0]["why"])
+        self.assertEqual(out[0]["monitored"][0]["metric"], "used")
 
     def test_remaining_percentage_triggers_refill(self):
-        self._enable(max_used=0, min_rem=10)
+        self._enable(metric="remaining", pct=10)
         self.hub.accounts_data = [account("new")]
         self.hub.windows_data = {"new": windows(8000, limit=100000)}     # 剩余 8%
         self.store.add_tokens("cbcn", "sk-pool1111")
-        self.guard.check(force=True, now=self.now)
+        out = self.guard.check(force=True, now=self.now)
         self.assertEqual(self.hub.added, 1)
+        self.assertIn("剩余 8%", out[0]["monitored"][0]["why"])
 
-    def test_healthy_percentage_does_not_refill(self):
-        self._enable(max_used=90, min_rem=10)
+    def test_metric_is_either_or_not_both(self):
+        """二选一：选了「已用达到」就不看剩余；选了「剩余降到」就不看已用。"""
+        self._enable(metric="used", pct=90)
         self.hub.accounts_data = [account("new")]
-        self.hub.windows_data = {"new": windows(20000, limit=100000)}    # 已用 80% / 剩 20%
+        # 已用 80%（没到 90）但剩余 20%：不应因为剩余少而补号
+        self.hub.windows_data = {"new": windows(20000, limit=100000)}
         self.store.add_tokens("cbcn", "sk-pool1111")
         self.guard.check(force=True, now=self.now)
         self.assertEqual(getattr(self.hub, "added", 0), 0)
 
+        # 反过来选「剩余降到 10%」：已用 95%（剩余 5%）会补；
+        # 但已用 50%（剩余 50%）不补，即使「已用达到」阈值设得很低也不受影响
+        self.store.set_upstream("cbcn", metric="remaining", pct=10, checkSeconds=5)
+        self.store.put_state("cbcn", [], {}, None)
+        self.guard._rows.clear()
+        self.hub.windows_data = {"new": windows(80000, limit=100000)}    # 剩余 80%
+        self.guard.check(force=True, now=self.now + 20)
+        self.assertEqual(getattr(self.hub, "added", 0), 0)
+
     def test_different_account_limits_use_matching_tier(self):
-        """小额度账号用档位 70%，没匹配到档位的大额度账号用默认 90%。"""
-        tiers = [{"minLimit": 0, "maxLimit": 20000, "maxUsedPct": 70, "minRemainingPct": 0}]
-        self._enable(max_used=90, min_rem=0, tiers=tiers)
+        """总积分 15500 的账号命中自己的档位 70%；没匹配到的用默认 90%。"""
+        tiers = [{"minLimit": 15500, "maxLimit": 15500, "metric": "used", "pct": 70}]
+        self._enable(metric="used", pct=90, tiers=tiers)
         self.hub.accounts_data = [account("small"), account("big")]
         self.hub.windows_data = {
             "small": windows(4000, limit=15500),     # 已用 74%：命中 70% 档位 → 补号
@@ -225,18 +251,19 @@ class TestGuard(unittest.TestCase):
         self.store.add_tokens("cbcn", "sk-pool1111")
         out = self.guard.check(force=True, now=self.now)
         self.assertEqual(self.hub.added, 1)
-        self.assertEqual(out[0]["monitored"][0]["maxUsedPct"], 70.0)
+        self.assertEqual(out[0]["monitored"][0]["metric"], "used")
+        self.assertEqual(out[0]["monitored"][0]["pct"], 70.0)
         self.assertEqual(out[0]["monitored"][0]["why"], "已用 74.2% ≥ 阈值 70%")
 
     def test_unmatched_limit_uses_default_threshold(self):
-        tiers = [{"minLimit": 0, "maxLimit": 20000, "maxUsedPct": 70, "minRemainingPct": 0}]
-        self._enable(max_used=90, min_rem=0, tiers=tiers)
+        tiers = [{"minLimit": 0, "maxLimit": 20000, "metric": "used", "pct": 70}]
+        self._enable(metric="used", pct=90, tiers=tiers)
         self.hub.accounts_data = [account("big")]
         self.hub.windows_data = {"big": windows(100000, limit=500000)}    # 已用 80% < 默认 90%
         self.store.add_tokens("cbcn", "sk-pool1111")
         out = self.guard.check(force=True, now=self.now)
         self.assertEqual(getattr(self.hub, "added", 0), 0)
-        self.assertEqual(out[0]["monitored"][0]["maxUsedPct"], 90.0)
+        self.assertEqual(out[0]["monitored"][0]["pct"], 90.0)
 
     def test_dry_run_never_adds_and_keeps_the_token(self):
         self._enable()

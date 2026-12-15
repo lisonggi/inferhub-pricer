@@ -2470,8 +2470,8 @@ class Handler(BaseHTTPRequestHandler):
                     str(body.get("slug") or ""),
                     enabled=body.get("enabled"),
                     target=body.get("target"),
-                    maxUsedPct=body.get("maxUsedPct"),
-                    minRemainingPct=body.get("minRemainingPct"),
+                    metric=body.get("metric"),
+                    pct=body.get("pct"),
                     tiers=body.get("tiers"),
                     checkSeconds=body.get("checkSeconds")))
             if path == "/api/pool/check":
