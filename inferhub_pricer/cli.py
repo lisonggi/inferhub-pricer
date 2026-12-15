@@ -64,12 +64,12 @@ def selftest() -> int:
 
     P0 = p()
     cases: List[tuple] = [
-        # ---- 没有别的卖家：设到允许的最便宜价（最高折扣/绝对底价）-----------
-        ("无竞品->收最低允许价", facts(book=()), P0, SET, Reason.SET_LOWEST, 98.0),
-        ("整档都是我->收最低允许价", facts(my_pct=80.0, book=((2.0, 54),), my_live=54),
-         P0, SET, Reason.SET_LOWEST, 98.0),
-        ("无竞品且在最低位->封顶不动", facts(my_pct=98.0, book=()),
-         P0, HOLD, Reason.HOLD_AT_THRESHOLD, None),
+        # ---- 没有别的卖家：设到最低折扣（允许的最贵一端）-------------------
+        ("无竞品->收最低折扣", facts(book=()), P0, SET, Reason.SET_LOWEST, 50.0),
+        ("整档都是我->收最低折扣", facts(my_pct=80.0, book=((2.0, 54),), my_live=54),
+         P0, SET, Reason.SET_LOWEST, 50.0),
+        ("无竞品且在最低折扣->最贵价不动", facts(my_pct=50.0, book=()),
+         P0, HOLD, Reason.HOLD_AT_CEILING, None),
         ("我和对手同价->主力档就在这", facts(my_pct=80.0, book=((2.0, 100),), my_live=54),
          P0, HOLD, Reason.HOLD_AT_TARGET, None),
         # ---- 卖法（档位）：同一份市场（主力 80%），只换档位 ------------------

@@ -8,14 +8,14 @@
     1  没官方价     算不出折扣                              -> skip
     2  没上架       ask=0（我没定价）                        -> skip，永不主动上架
     3  防砸价       整本簿低于砸价线（或主力档离谱）          -> 不跟
-    4  没对手       对手簿里一个别的卖家都没有                -> 设到允许的最便宜价（最高折扣/绝对底价）
+    4  没对手       对手簿里一个别的卖家都没有                -> 设到最低折扣（允许的最贵一端）
     5  手动价       用户手动定过价，且还在有效期内            -> 不动（手动 > 范围 > 策略）
     6  策略锚点     把挂价对齐到「目标 × 策略 × 幅度」算出的那一格 -> 改价 or 已对齐不动
 
 ## 为什么是这个顺序
 
 **先护栏，后赚钱**：前 4 条都是"这一轮不该动价"的理由（不参与 / 危险 /
-用户锁定）；没对手时不是不动，而是收进允许的最便宜价区间 —— 仍然先过手动锁与护栏。
+用户锁定）；没对手时不是不动，而是收进最低折扣（允许的最贵一端）—— 仍然先过手动锁与护栏。
 这些都在"对齐策略锚点"之前 —— 否则一次砸价就能把价格推到一个错误的位置。
 
 ## 价格只有一个意图来源：策略组合
@@ -100,7 +100,7 @@ class Reason(str, Enum):
     # 保护
     HOLD_SUSPICIOUS_FLOOR = "hold_suspicious_floor"
     # 主动动作
-    SET_LOWEST = "set_lowest"                         # 没对手：设到允许的最便宜价（最高折扣/绝对底价）
+    SET_LOWEST = "set_lowest"                         # 没对手：设到最低折扣（允许的最贵一端）
     RAISE_MARKET = "raise_market"                     # 比档位锚点便宜 -> 抬上去
     UNDERCUT = "undercut"
     MATCH = "match"
@@ -134,7 +134,7 @@ REASON_TEXT = {
     # 保护
     Reason.HOLD_SUSPICIOUS_FLOOR: "有人挂出离谱低价，判断是砸价，不跟",
     # 主动动作
-    Reason.SET_LOWEST: "没有别的卖家：按允许的最便宜价挂出（最高折扣/绝对底价）",
+    Reason.SET_LOWEST: "没有别的卖家：按允许的最低折扣挂出（最贵一端）",
     Reason.RAISE_MARKET: "按策略抬价，对齐到锚点",
     Reason.UNDERCUT: "按策略压价，对齐到锚点",
     Reason.MATCH: "对齐到策略锚点",
@@ -505,8 +505,8 @@ def decide(facts, est, p: dict) -> Decision:
         return _hold(base, Reason.HOLD_SUSPICIOUS_FLOOR,
                      facts.market_note or "整本簿低于恶意砸价线：不跟")
 
-    # ---- 4) 没有别的卖家：设到允许的最便宜价（折扣范围最便宜的一端） --------
-    # 对手簿空了不再"先不动"：直接收进 [最低折扣, 最高折扣/绝对底价] 的最便宜一端。
+    # ---- 4) 没有别的卖家：设到最低折扣（允许的最贵一端，min_pct_off） --------
+    # 对手簿空了不再"先不动"：直接收进 [最低折扣, 最高折扣/绝对底价] 的最贵一端。
     # 手动价仍然最高优先（手动 > 范围 > 策略）：有手动锁就保持手动价不动。
     who = f"「{label}」"
     locked = bool(getattr(facts, "manual_active", False))
@@ -518,11 +518,11 @@ def decide(facts, est, p: dict) -> Decision:
             return _hold(base, Reason.HOLD_MANUAL,
                          _join(note0, f"{who} 的手动价到期/解锁后才会重新按策略对齐"),
                          text=_manual_hold_text(facts, my_pct))
-        want = round(float(bounds.hi), 1)
+        want = round(float(bounds.lo), 1)
         return _emit(base, want, bounds, Reason.SET_LOWEST, note0,
-                     up=True, capped=True,
-                     text=(f"没有别的卖家：按允许的最便宜价挂到 {fmt(want, 1)}%"
-                           f"（最高折扣 {fmt(bounds.hi, 1)}%）"))
+                     up=False, capped=False,
+                     text=(f"没有别的卖家：按最低折扣挂到 {fmt(want, 1)}%"
+                           f"（最低折扣 {fmt(bounds.lo, 1)}%）"))
 
     # 市场主力档（跳过零星小档）；没有主力档时才退回最便宜那一档。
     # 为什么要这样：实测 cbcn/deepseek-v4-pro 上只有 3 个散户跟我同价，而市场主力在
