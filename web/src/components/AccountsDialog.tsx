@@ -366,7 +366,7 @@ export function AccountsDialog({
           <span className="text-xs text-muted-foreground">共 {rows.length} 个</span>
         </div>
 
-        <div className="max-h-[46vh] overflow-auto rounded-md border">
+        <div className="min-h-[140px] max-h-[38vh] overflow-auto rounded-md border">
           <Table>
             <TableHeader>
               <TableRow>
