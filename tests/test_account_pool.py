@@ -291,6 +291,22 @@ class TestGuard(unittest.TestCase):
         self.guard.check(force=True, now=self.now)
         self.assertEqual(seen["ids"], ["new"])
 
+    def test_log_explains_target_shortage_and_actual_tier(self):
+        """日志不能只打默认阈值：要说清为什么补（目标缺口 / 哪个号触发）以及命中的档位。"""
+        logs = []
+        self.log.warn = lambda *a, **k: logs.append(" ".join(str(x) for x in a))
+        tiers = [{"minLimit": 15000, "maxLimit": 0, "metric": "used", "pct": 14}]
+        self._enable(target=2, metric="used", pct=98, tiers=tiers)
+        self.hub.accounts_data = [account("new")]
+        self.hub.windows_data = {"new": windows(17000, limit=17550)}   # 已用 3.1%
+        self.store.add_tokens("cbcn", "sk-pool1111")
+        self.guard.check(force=True, now=self.now)
+        self.assertEqual(self.hub.added, 1)
+        self.assertIn("健康账号 1 个 < 目标 2", logs[-1])
+        self.assertIn("默认阈值 已用达到 98%", logs[-1])
+        self.assertIn("总积分 ≥15000 → 已用达到 14%", logs[-1])
+        self.assertEqual(self.store.snapshot()["upstreams"]["cbcn"]["tiers"][0]["pct"], 14.0)
+
     def test_no_token_means_error_not_loop(self):
         self._enable()
         self.hub.accounts_data = []

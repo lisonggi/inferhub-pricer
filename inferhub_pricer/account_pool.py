@@ -148,6 +148,30 @@ def thresholds_for(conf: Dict[str, Any], limit: Optional[float]) -> tuple:
     return metric, _pct(pct)
 
 
+def _tier_desc(tiers: List[Dict[str, Any]]) -> str:
+    """把总积分档位写成一句人能看懂的话（日志用）。"""
+    parts = []
+    for item in tiers or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            lo = float(item.get("minLimit") or 0.0)
+            hi = float(item.get("maxLimit") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if lo > 0 and hi <= 0:
+            span = f"≥{lo:g}"
+        elif lo <= 0 and hi > 0:
+            span = f"≤{hi:g}"
+        elif lo > 0 and hi > 0:
+            span = f"{lo:g}" if lo == hi else f"{lo:g}~{hi:g}"
+        else:
+            span = "任意"
+        label = "已用达到" if _metric(item.get("metric")) == "used" else "剩余降到"
+        parts.append(f"总积分 {span} → {label} {_pct(item.get('pct', 0.0)):g}%")
+    return "；".join(parts)
+
+
 def _migrate_conf(conf: Dict[str, Any]) -> Dict[str, Any]:
     """把 v7.5.0 的 maxUsedPct/minRemainingPct 二字段迁移成 metric/pct 单选。"""
     item = dict(conf)
@@ -571,6 +595,10 @@ class AccountPoolGuard:
 
         added = []
         error = ""
+        healthy_before = len(keep)
+        low = [f"{item.get('name') or item.get('id')}：{item.get('why')}"
+               for item in detail if not item.get("healthy") and item.get("why")]
+        why_text = "；".join(low) if low else f"健康账号 {healthy_before} 个 < 目标 {target}"
         while len(keep) < target:
             token = self.store.take_token(slug)
             if token is None:
@@ -609,10 +637,11 @@ class AccountPoolGuard:
             self._rows.pop(slug, None)      # 下一拍重新读一次账号列表（新号可能晚几秒才出现）
             try:
                 label = "已用达到" if default_metric == "used" else "剩余降到"
+                tier_text = _tier_desc(tiers) or "未配档位"
                 self.log.warn(f"备用账号池补号（{slug}）：新增 {pid}（"
-                              f"{token.get('hint')}），目标 {target}，"
-                              f"默认阈值 {label} {default_pct:g}%"
-                              f"（额度档位 {len(tiers)} 条）")
+                              f"{token.get('hint')}）；原因：{why_text}；"
+                              f"目标 {target}，默认阈值 {label} {default_pct:g}%；"
+                              f"档位：{tier_text}")
             except Exception:  # noqa: BLE001
                 pass
 
