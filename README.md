@@ -20,7 +20,8 @@
 - **条件策略**：按对手档位（最便宜档 / 主力档 / 最贵档）的折扣条件自动切换策略组合，
   支持 **全局 / 平台 / 单个模型** 三级作用域；按列表顺序第一条命中生效，没命中用默认组合
 - **备用账号池（自动补号）**：本地保存待用 token，只频繁检查**当前监控的少量账号**；
-  剩余积分低于阈值就自动加新号，**只加不停**（默认目标每条 upstream 1 个）
+  用**百分比**判断（已用达到阈值或剩余降到阈值）就自动加新号，不同额度的账号可按额度档位
+  配不同百分比，没匹配到用默认阈值；**只加不停**（默认目标每条 upstream 1 个）
 
 ---
 
@@ -223,7 +224,7 @@ docker run -d --name ih-pricer -p 8787:8787 -v "$PWD/data:/data" inferhub-pricer
 | 撮合簿 `/catalog` | 3 秒（gzip，约十几 KB） | 只更新市场侧那几个数（最便宜档 / 档数 / 主力档） |
 | 我的数据（`pool` + 我的 `asks`） | 6 秒 | 余额、收益、我的报价 |
 | 账号池 `/publisher/providers` | 30 秒 | 只做展示，绝不参与定价 |
-| 备用账号池额度（只查监控中的少量号） | 15 秒（可配 5~300） | `account_pool.json`；低额度补号，只加不停 |
+| 备用账号池额度（只查监控中的少量号） | 15 秒（可配 5~300） | `account_pool.json`；按百分比（已用/剩余阈值，可按额度档位）补号，只加不停 |
 | 跑一轮（目标价 / 原因 / 动作） | 只听 `interval_seconds` | 或 `realtime_repricing` 下的按模型事件 |
 | 全市场 / 分析页 | 进页面或点刷新 | 不在后台轮询（平台自己也有 2 分钟缓存） |
 
@@ -279,7 +280,7 @@ python scripts/check.py          # 语法检查 + 全部单元测试 + 决策自
 python scripts/check.py --web    # 再加上前端构建
 ```
 
-- 726 条测试全部**离线**：`tests/fake_platform.py` 提供 `FakeHub`（静态 / 可注入失败）
+- 734 条测试全部**离线**：`tests/fake_platform.py` 提供 `FakeHub`（静态 / 可注入失败）
   与 `SimPlatform`（会响应改价，用于闭环收敛仿真）。
 - 契约类测试：`test_rowview.py`（字段表 ↔ `types.ts` ↔ golden）、`test_terms.py`
   （一个词一个意思）、`test_reason_kind.py`（原因码必须分类）、`test_secrets.py`

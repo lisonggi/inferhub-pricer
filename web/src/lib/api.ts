@@ -230,7 +230,9 @@ export const api = {
     slug: string
     enabled?: boolean
     target?: number
-    minRemaining?: number
+    maxUsedPct?: number
+    minRemainingPct?: number
+    tiers?: PoolTier[]
     checkSeconds?: number
   }) => req<PoolUpstreamConf>("/api/pool/config", { method: "POST", body: JSON.stringify(p) }),
   poolCheck: () => req<{ results: PoolCheckResult[] }>("/api/pool/check", { method: "POST" }),
@@ -282,12 +284,27 @@ export interface PoolBackupToken {
   addedAt: number | null
 }
 
+export interface PoolTier {
+  /** 账号总额度下限（tokens；0 = 不设下限） */
+  minLimit: number
+  /** 账号总额度上限（tokens；0 = 不设上限） */
+  maxLimit: number
+  /** 已用达到这个百分比就补号（0 = 不启用） */
+  maxUsedPct: number
+  /** 剩余降到这个百分比就补号（0 = 不启用） */
+  minRemainingPct: number
+}
+
 export interface PoolUpstreamConf {
   enabled: boolean
   /** 目标：这条 upstream 要保持多少个「额度够用」的账号（大多 1） */
   target: number
-  /** 剩余积分低于这个数就提前补号 */
-  minRemaining: number
+  /** 默认阈值：已用达到这个百分比就补号（0 = 不启用） */
+  maxUsedPct: number
+  /** 默认阈值：剩余降到这个百分比就补号（0 = 不启用） */
+  minRemainingPct: number
+  /** 按账号总额度（tokens）区间覆盖的百分比档位；没匹配到用默认阈值 */
+  tiers: PoolTier[]
   /** 多久检查一次监控账号的额度（秒） */
   checkSeconds: number
 }
@@ -296,6 +313,12 @@ export interface PoolMonitored {
   id: string
   name: string
   remaining: number | null
+  limit: number | null
+  remainingPct: number | null
+  usedPct: number | null
+  /** 这个账号实际命中的阈值（额度档位命中或默认） */
+  maxUsedPct?: number
+  minRemainingPct?: number
   healthy: boolean
   why: string
 }
@@ -304,7 +327,9 @@ export interface PoolUpstreamStats {
   checkedAt: number
   healthy: number
   target: number
-  minRemaining: number
+  maxUsedPct: number
+  minRemainingPct: number
+  tiers: PoolTier[]
   monitored: PoolMonitored[]
   added: Array<{ id: string; hint: string }>
   error: string

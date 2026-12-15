@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
-import { api, type PoolSnapshot, type ProviderAccount } from "@/lib/api"
+import { api, type PoolSnapshot, type PoolTier, type ProviderAccount } from "@/lib/api"
 import { fmtTokens } from "@/lib/utils"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -41,7 +41,11 @@ export function AccountsDialog({
   const [poolBusy, setPoolBusy] = useState(false)
   const [poolKeys, setPoolKeys] = useState("")
   const [poolTarget, setPoolTarget] = useState("1")
-  const [poolMin, setPoolMin] = useState("100000")
+  const [poolUsed, setPoolUsed] = useState("0")
+  const [poolRem, setPoolRem] = useState("0")
+  const [poolTiers, setPoolTiers] = useState<
+    Array<{ minLimit: string; maxLimit: string; maxUsedPct: string; minRemainingPct: string }>
+  >([])
   const poolSeeded = useRef("")
   /** 新增到哪个平台：选了平台就用它，否则用下拉框选 */
   const [target, setTarget] = useState(slug || slugs[0] || "")
@@ -91,7 +95,16 @@ export function AccountsDialog({
     // 只在切平台 / 第一次读到配置时初始化输入框；轮询返回同一份状态不能覆盖正在输入的值
     poolSeeded.current = addTo
     setPoolTarget(String(conf?.target ?? 1))
-    setPoolMin(String(conf?.minRemaining ?? 0))
+    setPoolUsed(String(conf?.maxUsedPct ?? 0))
+    setPoolRem(String(conf?.minRemainingPct ?? 0))
+    setPoolTiers(
+      (conf?.tiers ?? []).map((t) => ({
+        minLimit: String(t.minLimit ?? 0),
+        maxLimit: String(t.maxLimit ?? 0),
+        maxUsedPct: String(t.maxUsedPct ?? 0),
+        minRemainingPct: String(t.minRemainingPct ?? 0),
+      }))
+    )
   }, [addTo, pool])
 
   useEffect(() => {
@@ -171,11 +184,19 @@ export function AccountsDialog({
     if (!addTo) return
     setPoolBusy(true)
     try {
+      const tiers: PoolTier[] = poolTiers.map((t) => ({
+        minLimit: Number(t.minLimit) || 0,
+        maxLimit: Number(t.maxLimit) || 0,
+        maxUsedPct: Number(t.maxUsedPct) || 0,
+        minRemainingPct: Number(t.minRemainingPct) || 0,
+      }))
       await api.poolConfig({
         slug: addTo,
         enabled,
         target: Number(poolTarget) || 1,
-        minRemaining: Number(poolMin) || 0,
+        maxUsedPct: Number(poolUsed) || 0,
+        minRemainingPct: Number(poolRem) || 0,
+        tiers,
       })
       toast.success(enabled ? "备用账号池已开启" : "备用账号池已关闭")
       await loadPool()
@@ -261,22 +282,98 @@ export function AccountsDialog({
                 onChange={(e) => setPoolTarget(e.target.value)}
                 aria-label="目标可用账号数"
               />
-              <span className="text-[11px] text-muted-foreground">个 · 剩余 &lt;</span>
-              <input
-                type="number"
-                min={0}
-                className="h-6 w-24 rounded-sm border border-input bg-background px-1.5 text-[11px] tabular-nums"
-                value={poolMin}
-                onChange={(e) => setPoolMin(e.target.value)}
-                aria-label="低额度阈值（tokens）"
-              />
-              <span className="text-[11px] text-muted-foreground">tokens 就补</span>
+              <span className="text-[11px] text-muted-foreground">个</span>
               <Button size="sm" variant="outline" onClick={() => void savePool(!!poolConf?.enabled)} disabled={poolBusy}>
                 保存设置
               </Button>
               <Button size="sm" variant="secondary" onClick={() => void checkPool()} disabled={poolBusy}>
                 立即检查
               </Button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              <span className="text-muted-foreground">默认阈值</span>
+              <span className="text-muted-foreground">已用 ≥</span>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                step={0.1}
+                className="h-6 w-16 rounded-sm border border-input bg-background px-1.5 text-[11px] tabular-nums"
+                value={poolUsed}
+                onChange={(e) => setPoolUsed(e.target.value)}
+                aria-label="默认已用百分比阈值"
+              />
+              <span className="text-muted-foreground">% 或 剩余 ≤</span>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                step={0.1}
+                className="h-6 w-16 rounded-sm border border-input bg-background px-1.5 text-[11px] tabular-nums"
+                value={poolRem}
+                onChange={(e) => setPoolRem(e.target.value)}
+                aria-label="默认剩余百分比阈值"
+              />
+              <span className="text-muted-foreground">% 就补号（0 = 不启用）</span>
+            </div>
+            <div className="space-y-1 rounded-sm border border-dashed p-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-muted-foreground">
+                  按账号总额度（tokens）使用不同百分比；从上到下第一条命中，没匹配到用默认阈值
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    setPoolTiers((prev) => [
+                      ...prev,
+                      { minLimit: "0", maxLimit: "0", maxUsedPct: "80", minRemainingPct: "0" },
+                    ])
+                  }
+                  disabled={poolBusy}
+                >
+                  添加额度档位
+                </Button>
+              </div>
+              {!!poolTiers.length && (
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2 text-[10px] text-muted-foreground">
+                    <span className="w-[72px]">额度下限</span>
+                    <span className="w-[72px]">额度上限</span>
+                    <span className="w-[72px]">已用 ≥ %</span>
+                    <span className="w-[72px]">剩余 ≤ %</span>
+                  </div>
+                  {poolTiers.map((t, i) => (
+                    <div key={i} className="flex flex-wrap items-center gap-2">
+                      {(["minLimit", "maxLimit", "maxUsedPct", "minRemainingPct"] as const).map((key) => (
+                        <input
+                          key={key}
+                          type="number"
+                          min={0}
+                          max={key === "minLimit" || key === "maxLimit" ? undefined : 100}
+                          step={key === "minLimit" || key === "maxLimit" ? 1 : 0.1}
+                          className="h-6 w-[72px] rounded-sm border border-input bg-background px-1.5 text-[11px] tabular-nums"
+                          value={t[key]}
+                          onChange={(e) =>
+                            setPoolTiers((prev) =>
+                              prev.map((row, idx) => (idx === i ? { ...row, [key]: e.target.value } : row))
+                            )
+                          }
+                          aria-label={`第 ${i + 1} 条额度档位 ${key}`}
+                        />
+                      ))}
+                      <button
+                        type="button"
+                        className="text-[11px] text-muted-foreground hover:text-destructive"
+                        onClick={() => setPoolTiers((prev) => prev.filter((_, idx) => idx !== i))}
+                      >
+                        删除
+                      </button>
+                    </div>
+                  ))}
+                  <div className="text-[10px] text-muted-foreground">额度上下限填 0 = 这一侧不设限</div>
+                </div>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
               <span>备用 token <b className="text-foreground">{poolTokens.length}</b></span>
@@ -290,6 +387,13 @@ export function AccountsDialog({
                 {poolStats.monitored.map((m) => (
                   <span key={m.id} className={m.healthy ? "text-muted-foreground" : "text-destructive"}>
                     {m.name}：{m.remaining === null ? "—" : fmtTokens(m.remaining)}
+                    {m.limit ? ` / ${fmtTokens(m.limit)}` : ""}
+                    {m.remainingPct !== null && m.remainingPct !== undefined
+                      ? `（剩 ${m.remainingPct}% · 已用 ${m.usedPct ?? 0}%）`
+                      : ""}
+                    {m.maxUsedPct || m.minRemainingPct
+                      ? ` 阈值 已用≥${m.maxUsedPct ?? 0}% / 剩余≤${m.minRemainingPct ?? 0}%`
+                      : ""}
                     {!m.healthy && m.why ? `（${m.why}）` : ""}
                   </span>
                 ))}
@@ -326,7 +430,8 @@ export function AccountsDialog({
             )}
             <div className="text-[10px] text-muted-foreground">
               只频繁检查监控中的少量账号（usage-windows 一次批量读），不扫全部账号。
-              低额度时只加新号，旧号不停用。演练模式只检查、不补号。
+              按百分比判断：已用达到阈值或剩余降到阈值就补号，不依赖平台显示的积分点数；
+              不同额度的账号按额度档位匹配，没匹配到用默认阈值。低额度时只加新号，旧号不停用。演练模式只检查、不补号。
             </div>
           </div>
         )}

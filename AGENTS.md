@@ -493,7 +493,7 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 | `inferhub_pricer/ladder.py` | 撮合簿解析 `[(价位, 卖家数)]`（`build_ladder` 只是 `market.minus_me` 的包装） | **不能去重**：最便宜档那档的家数才是"货多不多" |
 | `inferhub_pricer/price.py` | pctOff ↔ 价格、0.1 格取整、`finalize_pct`（夹进区间 + 吸附） | 所有价格必须落回 0.1 网格 |
 | `inferhub_pricer/pool.py` | **账号池唯一口径**：`aggregate(rows, summary, now, windows)` -> 账号数 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分 | 纯函数无 IO；计数用平台摘要，剩余积分按**每个账号的全部额度窗口**算（`usage-windows`；账号行只有其中一个窗口）；只做展示 |
-| `inferhub_pricer/account_pool.py` | **备用账号池**：本地 token（`account_pool.json`，不入库）+ 只查监控中的少量号 + 低额度自动补号 | 只加不停；演练不补号；换 key 清监控 id |
+| `inferhub_pricer/account_pool.py` | **备用账号池**：本地 token（`account_pool.json`，不入库）+ 只查监控中的少量号 + 按百分比阈值（可按账号总额度档位，没匹配用默认）自动补号 | 只加不停；演练不补号；换 key 清监控 id |
 | `inferhub_pricer/pause.py` | 停售：`PauseRecord`/`PauseStore`/`should_resume`/`status_text`/`row_fields` | **「回升一格就恢复」只此一份**；引擎与控制台都只调它 |
 | `inferhub_pricer/store.py` | **跨轮记忆的记录**：`ModelRecord`/`ManualRecord`/`RecheckRecord`/`Ledger` + `Store(state)` + `prune()`（顺手清老版本残留）+ 策略版本号 | 记录形状与过期规则只在这里；引擎里不许再 `setdefault(...)` 摸 state |
 | `inferhub_pricer/strategy.py` | **策略落地**：`resolve_for()` 按 模型 > 平台 > 全局 选默认组合 + 匹配条件规则；`adopt()` 记录默认组合变化；`settings()` 给界面 | 规则匹配不许在定价/控制里再写第二份 |
@@ -820,7 +820,7 @@ proxy_url = ""                  # SOCKS5 代理；留空 = 直连
 | 看自己的实测成交 | 决策台右栏「实测成交」：这个模型在每个价位挂了几小时、出了几单（只记自己的成交） |
 | 封顶的模型想再便宜一点 | 工具条「封顶的 N 个 → 放到 99.9%」（= 把它们的最高折扣放开） |
 | 看账号池 / 清掉失效账号 | 账号栏左侧「账号 / 在售 / 有效 / 失效 / 耗尽」+「清除失效」按钮 |
-| 用最少的号保持「一直有货」 | 「账号管理」→「备用账号池」：粘 token（只存本机 `data/account_pool.json`）、设目标（大多 1）和低额度阈值；引擎只频繁查监控中的少量号，低了就加新号，只加不停 |
+| 用最少的号保持「一直有货」 | 「账号管理」→「备用账号池」：粘 token（只存本机 `data/account_pool.json`）、设目标（大多 1）和**百分比**阈值（已用达到 / 剩余降到；不同额度账号可按额度档位配不同百分比，没匹配到用默认阈值）；引擎只频繁查监控中的少量号，低了就加新号，只加不停 |
 | 只读看一遍（不改价、不写状态） | 状态条「刷新」 |
 | 真的跑一轮 | 状态条「跑一轮」（只在实盘模式出现） |
 | 命令行跑一轮 | `python -m inferhub_pricer.cli --once`（加 `--live` 才真下发） |

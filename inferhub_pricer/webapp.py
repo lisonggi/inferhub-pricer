@@ -2470,7 +2470,9 @@ class Handler(BaseHTTPRequestHandler):
                     str(body.get("slug") or ""),
                     enabled=body.get("enabled"),
                     target=body.get("target"),
-                    minRemaining=body.get("minRemaining"),
+                    maxUsedPct=body.get("maxUsedPct"),
+                    minRemainingPct=body.get("minRemainingPct"),
+                    tiers=body.get("tiers"),
                     checkSeconds=body.get("checkSeconds")))
             if path == "/api/pool/check":
                 return self._json(CONSOLE.pool_check())
