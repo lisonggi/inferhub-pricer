@@ -924,10 +924,35 @@ class Console:
             })
         return {"accounts": out, "total": len(out)}
 
+    # -- 平台校验 ----------------------------------------------------------
+    def active_platform_slugs(self) -> set:
+        """此刻还能加账号的平台（以平台当前的 upstream 池为准，含刚跑过一轮的行）。
+
+        不能拿历史缓存/前端残留当依据：已经下线的 upstream 再加账号只会加到一个
+        不存在（或已停用）的平台里，平台回失败也看不出原因。
+        """
+        slugs = {str(p.get("slug")) for p in self.platforms() if p.get("slug")}
+        if self.cfg.get("api_key") or self.demo:
+            try:
+                pool = self.get_hub().pool() or {}
+                for u in (pool.get("upstreams") or []):
+                    slug = u.get("upstreamSlug") or u.get("slug")
+                    if slug:
+                        slugs.add(str(slug))
+            except Exception as e:  # noqa: BLE001
+                self.log.warn(f"读取平台列表失败（校验平台用）：{type(e).__name__}: {e}")
+        return slugs
+
+    def require_platform(self, slug: str) -> str:
+        if slug not in self.active_platform_slugs():
+            raise ValueError(f"平台 {slug} 不在当前账号池里（可能已下线），不能加到这个平台")
+        return slug
+
     def account_add(self, slug: str, keys: str, label_prefix: str = "") -> dict:
         """批量加账号（换行分隔的 key / access token / refresh token）。"""
         if not slug or not (keys or "").strip():
             raise RuntimeError("需要 upstreamSlug 和至少一行 key")
+        self.require_platform(slug)
         out = self.get_hub().add_providers(slug, keys, label_prefix)
         self.log.info(f"新增账号：成功 {out.get('created')} / 失败 {out.get('failed')}")
         self.bump()
@@ -966,6 +991,8 @@ class Console:
         return self.account_pool.snapshot()
 
     def pool_add_tokens(self, slug: str, keys: str) -> dict:
+        if slug:
+            self.require_platform(slug)
         out = self.account_pool.add_tokens(slug, keys)
         if out.get("added"):
             self.log.info(f"备用账号池：加入 {out['added']} 个 token"
@@ -979,6 +1006,7 @@ class Console:
         return {"removed": n}
 
     def pool_config(self, slug: str, **patch) -> dict:
+        self.require_platform(slug)
         conf = self.account_pool.set_upstream(slug, **patch)
         self.log.info(f"备用账号池配置（{slug}）：{conf}")
         return conf

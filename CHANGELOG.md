@@ -2,6 +2,26 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [7.5.3] - 2026-12-17
+
+### 添加账号 / 备用账号：只允许当前还在的平台，不再沿用已下线的旧平台
+
+用户反馈：Qwencloud/Alibaba CN 早已下线，但「添加账号」和「备用账号池」还是加到了
+`qwencloud-alibaba-cn`。原因有两个：
+- 前端 `AccountsDialog` 的 `target` 是组件状态，平台下线后 `slugs` 变短但旧 `target`
+  非空时不会被重置，`addTo = slug || target || slugs[0]` 继续用旧 slug 发给后端；
+- 后端 `account_add` / `pool_add_tokens` / `pool_config` 不校验 slug，传什么就加什么。
+
+改法：
+- 前端：`addTo` 只认当前 `slugs`（旧 target 不在列表里就回退到第一个/当前选中平台）；
+  `slugs` 变化时自动纠正 `target`；单平台时也明确显示「加到 xxx」，备用池标题显示「加到 xxx」。
+- 后端新增 `active_platform_slugs()` / `require_platform()`：以当前 `/publisher/pool`
+  的 upstream 列表 + 当前行情行里的平台为准；加账号、备用池加 token、备用池改配置
+  遇到不在列表里的 slug 直接 400 报「平台 … 不在当前账号池里（可能已下线）」。
+- 测试 735 -> 737（新增账号 / 备用池拒绝下线平台用例）。
+
+---
+
 ## [7.5.2] - 2026-12-15
 
 ### 补号日志写清原因与实际档位（不再只打默认阈值）

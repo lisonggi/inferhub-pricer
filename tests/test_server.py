@@ -682,6 +682,35 @@ class TestAccountsAndRecheck(ServerTestBase):
     def test_add_requires_input(self):
         self.post("/api/accounts/add", {"slug": "", "keys": ""}, expect=400)
 
+    def test_add_rejects_offline_platform(self):
+        """已下线的平台（前端残留的旧 slug）不能加账号。"""
+        before = self.get("/api/accounts")["total"]
+        err = self.post("/api/accounts/add",
+                        {"slug": "qwencloud-alibaba-cn", "keys": "k1"}, expect=400)
+        self.assertIn("不在当前账号池", err.get("error") or "")
+        self.assertEqual(self.get("/api/accounts")["total"], before)
+        self.assertEqual(getattr(self.hub, "added", 0), 0)
+
+    def test_pool_rejects_offline_platform(self):
+        """备用账号池（加 token / 改配置）同样只能选当前还在的平台。"""
+        from inferhub_pricer.account_pool import AccountPoolStore
+        saved = self.console.account_pool
+        tmp = tempfile.TemporaryDirectory()
+        self.console.account_pool = AccountPoolStore(Path(tmp.name) / "account_pool.json")
+        try:
+            self.post("/api/pool/tokens",
+                      {"slug": "qwencloud-alibaba-cn", "keys": "k1"}, expect=400)
+            self.post("/api/pool/config",
+                      {"slug": "qwencloud-alibaba-cn", "enabled": True}, expect=400)
+            snap = self.console.account_pool.snapshot()
+            self.assertEqual(snap["tokens"], [])
+            self.assertEqual(snap["upstreams"], {})
+            out = self.post("/api/pool/tokens", {"slug": "cc", "keys": "k1"})
+            self.assertEqual(out["added"], 1)
+        finally:
+            self.console.account_pool = saved
+            tmp.cleanup()
+
     def test_update_account(self):
         self.post("/api/accounts/update", {"id": "a2", "label": "改名了", "enabled": False})
         self.assertEqual(self.hub.updated, ("a2", "改名了", False))

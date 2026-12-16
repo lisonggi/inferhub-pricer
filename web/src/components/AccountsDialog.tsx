@@ -49,14 +49,19 @@ export function AccountsDialog({
   const poolSeeded = useRef("")
   /** 新增到哪个平台：选了平台就用它，否则用下拉框选 */
   const [target, setTarget] = useState(slug || slugs[0] || "")
-  const addTo = slug || target || slugs[0] || ""
 
   const slugKey = slugs.join(",")
   useEffect(() => {
-    if (slug) setTarget(slug)
-    else if (!target) setTarget(slugs[0] || "")
+    if (slug) {
+      if (target !== slug) setTarget(slug)
+      return
+    }
+    // 平台下线后 slugs 会变短：不能继续把旧的 target 发给后端（会加到已下线的平台）
+    const next = slugs.includes(target) ? target : (slugs[0] || "")
+    if (next !== target) setTarget(next)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [slug, slugKey])
+  }, [slug, slugKey, target])
+  const addTo = slug || (slugs.includes(target) ? target : slugs[0] || "")
 
   const load = useCallback(async () => {
     try {
@@ -267,6 +272,7 @@ export function AccountsDialog({
           <div className="space-y-2 rounded-md border p-3">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-medium">备用账号池（自动补号）</span>
+              <span className="text-[11px] text-muted-foreground">加到 {addTo}</span>
               <Switch
                 checked={!!poolConf?.enabled}
                 onCheckedChange={(v) => void savePool(v)}
@@ -598,6 +604,9 @@ export function AccountsDialog({
               </label>
             )}
             {slug && <span className="text-[11px] text-muted-foreground">加到 {slug}</span>}
+            {!slug && slugs.length === 1 && (
+              <span className="text-[11px] text-muted-foreground">加到 {addTo}</span>
+            )}
           </div>
           <textarea
             value={keys}
