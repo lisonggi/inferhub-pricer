@@ -277,7 +277,9 @@ def aggregate(rows: Iterable[Dict[str, Any]], summary: Optional[Dict[str, Any]] 
             thaw = {"id": str(row.get("id") or ""),
                     "name": str(row.get("displayName") or row.get("label")
                                 or row.get("id") or ""),
-                    "kind": cat, "until": float(until)}
+                    "kind": cat, "until": float(until),
+                    "remaining": None if not read else int(round(read["remaining"])),
+                    "limit": None if not read else int(round(read["limit"]))}
             thaws.append(thaw)
         slug = str(row.get("upstreamSlug") or "")
         if slug:

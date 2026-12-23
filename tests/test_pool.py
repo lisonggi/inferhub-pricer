@@ -111,6 +111,8 @@ class TestAggregate(unittest.TestCase):
         ])
         self.assertEqual(len(up["thaws"]), 2)
         self.assertTrue(all(t["name"] for t in out["thaws"]))
+        self.assertEqual((out["thaws"][0]["remaining"], out["thaws"][0]["limit"]), (400, 500))
+        self.assertEqual((out["thaws"][1]["remaining"], out["thaws"][1]["limit"]), (700, 800))
 
     def test_summary_cooling_and_thaw_time_fallback(self):
         now = pool.parse_stamp("2026-12-24T00:00:00Z")

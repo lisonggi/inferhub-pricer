@@ -86,6 +86,10 @@ export interface PoolThaw {
   kind: "cooling" | "drained"
   /** epoch 秒 */
   until: number
+  /** 剩余额度（null = 没读数） */
+  remaining?: number | null
+  /** 总积分（null = 没读数） */
+  limit?: number | null
 }
 
 /**

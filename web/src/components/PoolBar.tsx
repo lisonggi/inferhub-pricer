@@ -226,6 +226,29 @@ export function PoolBar({
   }
   const thawList = (thawView?.thaws ?? []).filter((t) => t.kind === thawView?.kind)
   const thawTitle = thawView?.kind === "drained" ? "耗尽解冻时间" : "冷却解冻时间"
+  const showPoints = thawView?.kind === "cooling"
+  const num = (v: number | null | undefined) =>
+    v === null || v === undefined ? "—" : v.toLocaleString("zh-CN")
+  const pointsOf = (t: PoolThaw) =>
+    t.remaining === null || t.remaining === undefined ||
+    t.limit === null || t.limit === undefined
+      ? "—"
+      : `${num(t.remaining)}/${num(t.limit)}`
+  const thawTotals = thawList.reduce(
+    (acc, t) => {
+      if (t.remaining !== null && t.remaining !== undefined &&
+          t.limit !== null && t.limit !== undefined) {
+        acc.remaining += t.remaining
+        acc.limit += t.limit
+        acc.readings += 1
+      }
+      return acc
+    },
+    { remaining: 0, limit: 0, readings: 0 }
+  )
+  const totalPoints = thawTotals.readings
+    ? `${num(thawTotals.remaining)}/${num(thawTotals.limit)}`
+    : "—"
 
   const dialog = (
     <Dialog open={!!thawView} onOpenChange={(v) => !v && setThawView(null)}>
@@ -237,9 +260,24 @@ export function PoolBar({
           </DialogTitle>
           <DialogDescription>按解冻时间从早到晚排列</DialogDescription>
         </DialogHeader>
+        {showPoints && (
+          <div
+            className="flex items-center justify-between rounded-md bg-muted/40 px-3 py-1.5 text-xs"
+            title={`共 ${thawTotals.readings} 个账号有额度读数`}
+          >
+            <span className="text-muted-foreground">总剩余/总积分</span>
+            <span className="num font-medium tabular-nums">{totalPoints}</span>
+          </div>
+        )}
         <div className="max-h-[60vh] overflow-auto rounded-md border">
-          <div className="grid grid-cols-[1fr_auto] gap-2 border-b bg-muted/40 px-3 py-1.5 text-[10px] text-muted-foreground">
+          <div
+            className={
+              "grid gap-2 border-b bg-muted/40 px-3 py-1.5 text-[10px] text-muted-foreground " +
+              (showPoints ? "grid-cols-[1fr_auto_auto]" : "grid-cols-[1fr_auto]")
+            }
+          >
             <span>账号</span>
+            {showPoints && <span>剩余/总</span>}
             <span>解冻时间</span>
           </div>
           {thawList.length === 0 ? (
@@ -249,9 +287,15 @@ export function PoolBar({
               <div
                 key={`${t.kind}-${t.id}-${t.until}`}
                 title={t.id}
-                className="grid grid-cols-[1fr_auto] items-center gap-2 border-b px-3 py-1.5 text-xs last:border-b-0"
+                className={
+                  "grid items-center gap-2 border-b px-3 py-1.5 text-xs last:border-b-0 " +
+                  (showPoints ? "grid-cols-[1fr_auto_auto]" : "grid-cols-[1fr_auto]")
+                }
               >
                 <span className="truncate">{t.name || t.id}</span>
+                {showPoints && (
+                  <span className="shrink-0 tabular-nums text-muted-foreground">{pointsOf(t)}</span>
+                )}
                 <span className="shrink-0 tabular-nums text-muted-foreground">
                   {fmtThawAt(t.until)}
                 </span>
