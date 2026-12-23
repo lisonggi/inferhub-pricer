@@ -51,7 +51,7 @@ export interface Status {
   deskAge?: number | null
   deskTicks?: number
   deskPatched?: number
-  /** 账号池：账号数量 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分（30 秒一刷） */
+  /** 账号池：总共 / 在售 / 冷却 / 失效 / 耗尽 + 各类剩余积分（10 秒一刷） */
   accounts?: PoolSummary
   accountsAge?: number | null
   /**
@@ -76,15 +76,15 @@ export interface Status {
   seq: number
 }
 
-/** 账号池里的一个类别（在售 / 有效 / 失效 / 耗尽 / 全部）。 */
-export type PoolCat = "onsale" | "valid" | "invalid" | "drained" | "all"
+/** 账号池里的一个类别（在售 / 冷却 / 失效 / 耗尽 / 全部）。 */
+export type PoolCat = "onsale" | "cooling" | "invalid" | "drained" | "all"
 
 /**
- * 账号池：账号数量 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分。
+ * 账号池：总共 / 在售 / 冷却 / 失效 / 耗尽 + 各类剩余积分。
  *
  * 计数是平台自己的口径（`/publisher/pool` 的 totals）；剩余积分按**每个账号的全部
- * 额度窗口**加起来（`/publisher/providers/usage-windows` —— 账号行只带其中一个窗口，
- * 拿它算会少一大半）。`remaining.*` 为 null = 没读数（别当 0）。
+ * 额度窗口**加起来（`/publisher/providers/usage-windows`）。`remaining.*` 为 null = 没读数。
+ * 总共积分 = 在售 + 冷却 + 失效（耗尽理论上没有分，按 0 算，不进 all）。
  */
 export interface PoolSummary {
   ts: number | null
@@ -95,8 +95,13 @@ export interface PoolSummary {
   invalid: number
   /** 被平台停用、等额度重置 */
   drained: number
+  /** 短暂失败冷却中（cooldownUntil 还没到） */
   cooling: number
   unchecked: number
+  /** 最近一批冷却账号的解冻时间（epoch 秒；null = 没有） */
+  coolingUntil: number | null
+  /** 最近一批耗尽账号的解冻/重置时间（epoch 秒；null = 没有） */
+  drainedUntil: number | null
   remaining: Record<PoolCat, number | null>
   limit: Record<PoolCat, number | null>
   pct: Record<PoolCat, number | null>
@@ -108,6 +113,9 @@ export interface PoolSummary {
     valid: number
     invalid: number
     drained: number
+    cooling: number
+    coolingUntil?: number | null
+    drainedUntil?: number | null
     remaining: number | null
     limit: number | null
     pct: number | null

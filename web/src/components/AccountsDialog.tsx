@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 import { api, type PoolMetric, type PoolSnapshot, type PoolTier, type ProviderAccount } from "@/lib/api"
-import { fmtTokens } from "@/lib/utils"
+import { fmtThawAt, fmtTokens } from "@/lib/utils"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -543,8 +543,16 @@ export function AccountsDialog({
                     <TableCell className="text-xs text-muted-foreground">{a.upstreamSlug}</TableCell>
                   )}
                   <TableCell>
-                    {a.drained ? (
-                      <Badge variant="destructive">已抽干</Badge>
+                    {a.status && a.status !== "ok" ? (
+                      <Badge variant="warning">{a.status}</Badge>
+                    ) : a.drained ? (
+                      <Badge variant="destructive">
+                        已抽干{a.drainedUntilTs ? ` · ${fmtThawAt(a.drainedUntilTs)}` : ""}
+                      </Badge>
+                    ) : a.cooling ? (
+                      <Badge variant="warning">
+                        冷却中{a.cooldownUntilTs ? ` · ${fmtThawAt(a.cooldownUntilTs)}` : ""}
+                      </Badge>
                     ) : a.status === "ok" ? (
                       <Badge variant="success">正常</Badge>
                     ) : (

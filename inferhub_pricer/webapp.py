@@ -59,7 +59,7 @@ PACKAGE_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = PACKAGE_DIR.parent          # 从源码运行时 = 仓库根目录
 # 配置 / 状态 / 日志放哪：默认当前工作目录，可用环境变量覆盖（Docker / 服务端部署）
 PAUSE_PROBE = 20              # 停售期间多久探一次市场（秒）：1~5 分钟的停售要靠它及时恢复
-ACCOUNTS_TTL = 300.0          # 账号池（providers 页 + 额度窗口，十几条请求）多久重读一次
+ACCOUNTS_TTL = 10.0           # 账号池（providers 页 + 额度窗口）多久重读一次：实时 10 秒；一次约 4 条请求（2 页 + 2 批窗口）
 
 DATA_DIR = Path(os.environ.get("INFERHUB_DATA_DIR") or Path.cwd())
 
@@ -376,7 +376,7 @@ class Console:
         # 挂单/决策的刷新统计：ticks = 读了几次簿，patched = 有几轮真的改了行上的市场数字。
         # 用来回答"数据到底刷没刷"（不靠猜），也方便排查"为什么界面不动"。
         self._desk: dict = {"ticks": 0, "patched": 0, "ts": 0.0, "error": ""}
-        # 账号池的聚合结果（账号数 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分）。
+        # 账号池的聚合结果（总共 / 在售 / 冷却 / 失效 / 耗尽 + 各类剩余积分）。
         # 计数用平台摘要，剩余积分从账号行算（见 pool.py 顶部的口径说明）。
         self._acct: dict = {"ts": 0.0, "agg": pool_mod.empty(0.0), "error": ""}
         self._live: dict = {}
@@ -435,10 +435,11 @@ class Console:
         # 只有**看得见的数**变了才推一帧（余额每拍都在抖，不该让整页每 3 秒重画一次）
         def sig(p):
             return [(u.get("upstreamSlug"), u.get("total"), u.get("routable"),
-                     u.get("valid"), u.get("drained"))
+                     u.get("valid"), u.get("drained"), u.get("coolingDown"))
                     for u in (p.get("upstreams") or [])]
         if sig(old) != sig(pool):
             self.bump()
+        self._maybe_refresh_accounts(pool)
 
     def _apply_session_mine(self, pool: dict, tabs: dict) -> None:
         """实时模式下"我的数据"由 session 读到，这里只负责摆到界面用的形状上。
@@ -464,7 +465,12 @@ class Console:
         self.mine = {"ts": now, "pool": pool, "asks": asks, "ask_rows": ask_rows,
                      "income": inc, "error": ""}
         self._patch_my_prices(asks)
-        # 账号池要读两页（~0.6s），放在后台：它进不进来都不该拖慢这一拍的定价。
+        self._maybe_refresh_accounts(pool)
+
+    def _maybe_refresh_accounts(self, pool: dict) -> None:
+        """账号池行/额度窗口后台刷新（按 ACCOUNTS_TTL；不阻塞定价那一拍）。"""
+        if self.demo:
+            return
         if (time.time() - float(self._acct.get("ts") or 0) >= ACCOUNTS_TTL
                 and not getattr(self, "_acct_busy", False)):
             self._acct_busy = True
@@ -905,6 +911,7 @@ class Console:
                 used_pct = round(100.0 * (1.0 - read["remaining"] / read["limit"]), 1)
             elif r.get("observedUsedPct") is not None:
                 used_pct = r.get("observedUsedPct")
+            flags = pool_mod.classify(r, now)
             out.append({
                 "id": r.get("id"),
                 "name": r.get("displayName") or r.get("label") or "",
@@ -918,9 +925,12 @@ class Console:
                 "window": r.get("observedWindow"),
                 "drainedUntil": r.get("drainedUntil"),
                 "cooldownUntil": r.get("cooldownUntil"),
+                "drainedUntilTs": pool_mod.parse_stamp(r.get("drainedUntil")),
+                "cooldownUntilTs": pool_mod.parse_stamp(r.get("cooldownUntil")),
                 "modelCount": r.get("enabledModelCount"),
                 "earnings": r.get("earningsLifetimeUsdc"),
-                "drained": bool(r.get("drainedUntil")),
+                "drained": bool(flags["drained"]),
+                "cooling": bool(flags["cooling"]),
             })
         return {"accounts": out, "total": len(out)}
 
@@ -1777,7 +1787,7 @@ class Console:
             snap = {"ts": now, "balances": pool.get("balances") or {},
                     "upstreams": pool.get("upstreams") or [], "totals": pool.get("totals") or {},
                     "asks": asks, "income": inc}
-        # 账号池的剩余积分要读账号行（两页）；30 秒一次就够，额度变化没这么快。
+        # 账号池的剩余积分要读账号行（两页）；10 秒一次（实时）。
         snap["accounts"] = self.refresh_accounts(summary=pool)
         if changed:
             self._patch_my_prices(asks)
@@ -1864,7 +1874,7 @@ class Console:
                 "rows": rows, "models": models}
 
     def refresh_accounts(self, force: bool = False, summary: dict | None = None) -> dict:
-        """读一次账号池并聚合：账号数 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分。
+        """读一次账号池并聚合：总共 / 在售 / 冷却 / 失效 / 耗尽 + 各类剩余积分与解冻时间。
 
         为什么不是每次 tick 都读：`/publisher/providers` 一页只给 100 个账号，
         我 115 个账号要两页（14KB gzip），每 30 秒一次 ≈ 4 次/分钟。额度变化没这么快，
@@ -1900,7 +1910,8 @@ class Console:
         agg = pool_mod.aggregate(rows, summary or None, now, windows=windows)
         old = self._acct.get("agg") or {}
         changed = any(old.get(k) != agg.get(k)
-                      for k in ("total", "onsale", "valid", "invalid", "drained", "remaining"))
+                      for k in ("total", "onsale", "cooling", "valid", "invalid",
+                                "drained", "remaining", "coolingUntil", "drainedUntil"))
         self._acct = {"ts": now, "agg": agg, "error": ""}
         if changed:
             self.bump()
@@ -2265,7 +2276,7 @@ class Console:
             "deskTicks": (session_stats["stats"]["ticks"] if realtime and session_stats
                           else self._desk.get("ticks", 0)),
             "deskPatched": self._desk.get("patched", 0),
-            # 账号池：账号数量 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分
+            # 账号池：总共 / 在售 / 冷却 / 失效 / 耗尽 + 各类剩余积分与解冻时间
             "accounts": self._acct.get("agg") or pool_mod.empty(),
             "accountsAge": (round(time.time() - self._acct["ts"], 1)
                             if self._acct.get("ts") else None),

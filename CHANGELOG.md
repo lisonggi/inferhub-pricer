@@ -2,7 +2,37 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [7.5.3] - 2026-12-17
+## [7.6.0] - 2026-12-24
+
+### 账号池五类精准实时显示（总共 / 在售 / 冷却 / 失效 / 耗尽）+ 解冻时间
+
+用户要求：出现 Cooldown 概念后，账号栏按
+`总共:xx个(xx分) 在售:xx个(xx分) 冷却:xx个(xx分) 失效:xx个(xx分) 耗尽:xx个(理论上没有分)`
+精准实时显示，并显示解冻时间。
+
+口径（`pool.py` 唯一实现）：
+- 分类互斥：key 无效 → 失效；未检查 → 其他；`drainedUntil > now` → 耗尽；
+  `cooldownUntil > now` → 冷却；启用且有效 → 在售；停用 → 其他。
+  `drainedUntil` / `cooldownUntil` 按时间判断，过期自动回到在售（不再 `bool()` 一锤定音）。
+- 总共积分 = 在售 + 冷却 + 失效（耗尽理论上没有分，按 0 算，不再被平台虚报读数拉高）。
+- 新增 `cooling` 积分桶与计数、平台摘要 `coolingDown` 映射（全局与每个 upstream）；
+  耗尽不展示分数，界面固定「理论上没有分」。
+- 新增解冻时间：`coolingUntil`（冷却账号最早的 `cooldownUntil`）、`drainedUntil`
+  （耗尽账号最早的 `drainedUntil`，摘要 `nextDrainEndsAt` 兜底）；顶层与每个 upstream 都带。
+- `accounts()` 账号行返回 `cooling`、`drained`（均按时间判断）与 `cooldownUntilTs` /
+  `drainedUntilTs`；账号管理表格补「冷却中」徽章与解冻时间。
+
+实时性：
+- `ACCOUNTS_TTL` 300 秒 → **10 秒**；实时模式在每 10 秒的 pool 更新里触发后台刷新账号池
+  （`providers_all` + `usage-windows`，约 4 条请求/次），SSE 立即推送；新增/删除/重检查后仍强制刷新。
+- 修复 WSL 启动时间短导致 `test_transport` 限速恢复用例偶发失败（`_recover_at` 改用
+  `monotonic()-3600` 而不是 0）。
+
+界面：
+- `PoolBar` 改为五项：`总共 / 在售 / 冷却 / 失效 / 耗尽`，格式 `N个 (X分)`；
+  冷却/耗尽带最近解冻时间；去掉「有效」显示；多平台仍分开显示。
+- `PoolCat` / `PoolSummary` 同步增加 `cooling` 与解冻时间字段。
+- 测试 737 -> 744（新增冷却积分/互斥/过期时间/解冻时间/账号行标记等用例）。
 
 ### 添加账号 / 备用账号：只允许当前还在的平台，不再沿用已下线的旧平台
 

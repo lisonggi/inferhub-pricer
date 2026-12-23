@@ -19,28 +19,63 @@
 
 from __future__ import annotations
 
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, Optional
 
 # 界面上按这个顺序显示（也是 `remaining` / `pct` 的键）
-CATS = ("onsale", "valid", "invalid", "drained", "all")
+# 总共积分 = 在售 + 冷却 + 失效（耗尽理论上没有分，按 0 算，不进 all）
+CATS = ("onsale", "cooling", "invalid", "drained", "all")
 
 
-def classify(row: Dict[str, Any]) -> Dict[str, bool]:
-    """一个账号此刻算哪一类（**互不排斥**：一个「在售」账号同时也是「有效」）。"""
+def _active_until(value, now: float) -> tuple:
+    """(是否还没到期, 到期时间戳)。空 = False；解析不了的非空值保守当未到期。"""
+    text = str(value or "").strip()
+    if not text:
+        return False, None
+    ts = parse_stamp(value)
+    if ts is None:
+        return True, None
+    return ts > float(now), ts
+
+
+def classify(row: Dict[str, Any], now: Optional[float] = None) -> Dict[str, Any]:
+    """一个账号此刻算哪一类（在售 / 冷却 / 失效 / 耗尽互斥）。
+
+    优先级：key 无效 → 失效；未检查 → 其他；drainedUntil > now → 耗尽；
+    cooldownUntil > now → 冷却；启用且有效 → 在售；其余（停用等）→ 其他。
+    `valid` 仍是"key 检查通过"（含耗尽/冷却），只做统计口径，不用于界面显示。
+    """
+    now = time.time() if now is None else float(now)
     status = str(row.get("apiKeyCheckStatus") or "").strip().lower()
     valid = status == "ok"
     enabled = bool(row.get("enabled"))
-    drained = bool(row.get("drainedUntil"))
-    cooling = bool(row.get("cooldownUntil"))
+    invalid = bool(status) and not valid
+    unchecked = not status
+    drained, drained_at = _active_until(row.get("drainedUntil"), now)
+    cooling, cooling_at = _active_until(row.get("cooldownUntil"), now)
+    if invalid:
+        category = "invalid"
+    elif unchecked:
+        category = "other"
+    elif drained:
+        category = "drained"
+    elif cooling:
+        category = "cooling"
+    elif valid and enabled:
+        category = "onsale"
+    else:
+        category = "other"
     return {
         "valid": valid,
-        "unchecked": not status,
-        "invalid": bool(status) and not valid,
-        "drained": drained,
-        "cooling": cooling,
-        # 在售 = 平台判定的 routable（这里用同样的四个条件，摘要缺失时兜底）
-        "onsale": valid and enabled and not drained and not cooling,
+        "unchecked": unchecked,
+        "invalid": category == "invalid",
+        "drained": category == "drained",
+        "cooling": category == "cooling",
+        "onsale": category == "onsale",
+        "category": category,
+        "drainedAt": drained_at if category == "drained" else None,
+        "coolingAt": cooling_at if category == "cooling" else None,
     }
 
 
@@ -65,7 +100,7 @@ def _reading(row: Dict[str, Any]) -> Optional[Dict[str, float]]:
             "windows": 1}
 
 
-def _stamp(value) -> Optional[float]:
+def parse_stamp(value) -> Optional[float]:
     """ISO 时间 -> epoch 秒（认 `2026-12-08T06:33:17Z` 和 `2026-12-08 06:33:17+00`）。"""
     text = str(value or "").strip()
     if not text:
@@ -77,6 +112,9 @@ def _stamp(value) -> Optional[float]:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed.timestamp()
+
+
+_stamp = parse_stamp              # 旧内部名字，保留兼容
 
 
 def _windows_reading(windows, now: Optional[float]) -> Optional[Dict[str, float]]:
@@ -98,7 +136,7 @@ def _windows_reading(windows, now: Optional[float]) -> Optional[Dict[str, float]
             continue
         if lim <= 0:
             continue
-        reset = _stamp(item.get("resetAt"))
+        reset = parse_stamp(item.get("resetAt"))
         if reset is not None and now is not None and reset <= float(now):
             continue
         try:
@@ -209,30 +247,36 @@ def aggregate(rows: Iterable[Dict[str, Any]], summary: Optional[Dict[str, Any]] 
               "cooling": 0, "unchecked": 0}
     buckets = {kind: _blank() for kind in CATS}
     by_up: Dict[str, Dict[str, Any]] = {}
+    cooling_until: Optional[float] = None
+    drained_until: Optional[float] = None
     for row in rows:
-        flags = classify(row)
+        flags = classify(row, now)
         counts["total"] += 1
         for key in ("valid", "invalid", "drained", "cooling", "unchecked", "onsale"):
             if flags.get(key):
                 counts[key] += 1
+        cat = flags.get("category")
         # 口径唯一：和账号管理页共用 `account_reading`（同一个"全部窗口"算法）
         read = account_reading(row, windows, now)
-        _add(buckets["all"], read)
-        if flags["onsale"]:
-            _add(buckets["onsale"], read)
-        if flags["valid"]:
-            _add(buckets["valid"], read)
-        if flags["invalid"]:
-            _add(buckets["invalid"], read)
-        if flags["drained"]:
-            _add(buckets["drained"], read)
+        # 总共积分 = 在售 + 冷却 + 失效（耗尽按 0，未检查/停用不计）
+        if cat in ("onsale", "cooling", "invalid"):
+            _add(buckets["all"], read)
+        if cat in ("onsale", "cooling", "invalid", "drained"):
+            _add(buckets[cat], read)
+        if cat == "cooling" and flags.get("coolingAt") is not None:
+            cooling_until = (flags["coolingAt"] if cooling_until is None
+                             else min(cooling_until, flags["coolingAt"]))
+        if cat == "drained" and flags.get("drainedAt") is not None:
+            drained_until = (flags["drainedAt"] if drained_until is None
+                             else min(drained_until, flags["drainedAt"]))
         slug = str(row.get("upstreamSlug") or "")
         if slug:
-            up = by_up.setdefault(slug, {"slug": slug, "counts": {"total": 0, "onsale": 0,
-                                                                 "valid": 0, "invalid": 0,
-                                                                 "drained": 0},
+            up = by_up.setdefault(slug, {"slug": slug,
+                                         "counts": {"total": 0, "onsale": 0, "valid": 0,
+                                                    "invalid": 0, "drained": 0, "cooling": 0},
                                          "bucket": _blank(),
                                          "allModelsOn": True,
+                                         "coolingUntil": None, "drainedUntil": None,
                                          "buckets": {kind: _blank() for kind in CATS}})
             # 「所有账号都开着全部模型」时，某个模型的可售账号数 = 在售账号数
             # （平台没有"每个模型有几个账号"的批量接口，只能退而求其次）
@@ -244,15 +288,21 @@ def aggregate(rows: Iterable[Dict[str, Any]], summary: Optional[Dict[str, Any]] 
             if total_models > 0 and on_models < total_models:
                 up["allModelsOn"] = False
             up["counts"]["total"] += 1
-            for key in ("onsale", "valid", "invalid", "drained"):
+            for key in ("onsale", "valid", "invalid", "drained", "cooling"):
                 if flags.get(key):
                     up["counts"][key] += 1
-            _add(up["bucket"], read)
-            # 每个平台也要分得清"在售的那几个还剩多少 / 失效的那几个还剩多少"
-            _add(up["buckets"]["all"], read)
-            for key in ("onsale", "valid", "invalid", "drained"):
+            if cat in ("onsale", "cooling", "invalid"):
+                _add(up["bucket"], read)
+                _add(up["buckets"]["all"], read)
+            for key in ("onsale", "cooling", "invalid", "drained"):
                 if flags.get(key):
                     _add(up["buckets"][key], read)
+            if cat == "cooling" and flags.get("coolingAt") is not None:
+                at = flags["coolingAt"]
+                up["coolingUntil"] = at if up["coolingUntil"] is None else min(up["coolingUntil"], at)
+            if cat == "drained" and flags.get("drainedAt") is not None:
+                at = flags["drainedAt"]
+                up["drainedUntil"] = at if up["drainedUntil"] is None else min(up["drainedUntil"], at)
 
     # 平台摘要优先：它才是「平台认为有几个在售 / 几个耗尽」的权威
     if summary:
@@ -275,7 +325,8 @@ def aggregate(rows: Iterable[Dict[str, Any]], summary: Optional[Dict[str, Any]] 
         if up is None:
             continue
         for key, src in (("total", "total"), ("onsale", "routable"), ("valid", "valid"),
-                         ("invalid", "invalid"), ("drained", "drained")):
+                         ("invalid", "invalid"), ("drained", "drained"),
+                         ("cooling", "coolingDown")):
             value = u.get(src)
             if value is None:
                 continue
@@ -283,8 +334,20 @@ def aggregate(rows: Iterable[Dict[str, Any]], summary: Optional[Dict[str, Any]] 
                 up["counts"][key] = int(value)
             except (TypeError, ValueError):
                 pass
+        # 平台摘要给的是这个平台最早的重置/耗尽结束时间；账号行没有时用它兜底
+        if up.get("drainedUntil") is None:
+            at = parse_stamp(u.get("nextDrainEndsAt"))
+            if at is not None:
+                up["drainedUntil"] = at
+        if up.get("drainedUntil") is not None:
+            at = float(up["drainedUntil"])
+            drained_until = at if drained_until is None else min(drained_until, at)
+        if up.get("coolingUntil") is not None:
+            at = float(up["coolingUntil"])
+            cooling_until = at if cooling_until is None else min(cooling_until, at)
 
     out: Dict[str, Any] = {"ts": now, **counts,
+                           "coolingUntil": cooling_until, "drainedUntil": drained_until,
                            "remaining": {}, "limit": {}, "pct": {}, "readings": {}}
     for kind in CATS:
         info = _finish(buckets[kind])
@@ -306,6 +369,7 @@ def aggregate(rows: Iterable[Dict[str, Any]], summary: Optional[Dict[str, Any]] 
 
     out["upstreams"] = [
         {"slug": up["slug"], **up["counts"], **_finish(up["bucket"]),
+         "coolingUntil": up.get("coolingUntil"), "drainedUntil": up.get("drainedUntil"),
          # 这个平台的账号是不是"全部模型都开着"（界面据此说"在售账号数 = 这个模型的可售账号数"）
          "allModelsOn": bool(up.get("allModelsOn", True)),
          # 每个平台、每一类各自的剩余积分（`—` = 那一类没有额度读数，不能当 0）

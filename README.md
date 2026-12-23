@@ -224,7 +224,7 @@ docker run -d --name ih-pricer -p 8787:8787 -v "$PWD/data:/data" inferhub-pricer
 |---|---|---|
 | 撮合簿 `/catalog` | 3 秒（gzip，约十几 KB） | 只更新市场侧那几个数（最便宜档 / 档数 / 主力档） |
 | 我的数据（`pool` + 我的 `asks`） | 6 秒 | 余额、收益、我的报价 |
-| 账号池 `/publisher/providers` | 30 秒 | 只做展示，绝不参与定价 |
+| 账号池 `/publisher/providers` | 10 秒 | 只做展示，绝不参与定价；总共 / 在售 / 冷却 / 失效 / 耗尽 + 解冻时间 |
 | 备用账号池额度（只查监控中的少量号） | 15 秒（可配 5~300） | `account_pool.json`；按百分比（已用达到 / 剩余降到二选一，可按总积分档位）补号，只加不停 |
 | 跑一轮（目标价 / 原因 / 动作） | 只听 `interval_seconds` | 或 `realtime_repricing` 下的按模型事件 |
 | 全市场 / 分析页 | 进页面或点刷新 | 不在后台轮询（平台自己也有 2 分钟缓存） |
@@ -281,7 +281,7 @@ python scripts/check.py          # 语法检查 + 全部单元测试 + 决策自
 python scripts/check.py --web    # 再加上前端构建
 ```
 
-- 737 条测试全部**离线**：`tests/fake_platform.py` 提供 `FakeHub`（静态 / 可注入失败）
+- 744 条测试全部**离线**：`tests/fake_platform.py` 提供 `FakeHub`（静态 / 可注入失败）
   与 `SimPlatform`（会响应改价，用于闭环收敛仿真）。
 - 契约类测试：`test_rowview.py`（字段表 ↔ `types.ts` ↔ golden）、`test_terms.py`
   （一个词一个意思）、`test_reason_kind.py`（原因码必须分类）、`test_secrets.py`

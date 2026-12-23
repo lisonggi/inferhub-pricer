@@ -83,7 +83,7 @@ pctOff ∈ [50.0, 99.9]，步进 0.1（平台最小格）
 | `totalProviderCount` | 同上，upstream 级 | ❌ 同上 |
 | `/publisher/providers/{id}/asks` 的 `totalTokenRequests` | 账号**生命周期累计**值，卖过 ≠ 现在有额度 | ❌ 不能当有效供给 |
 | **`/publisher/pool` 的 `routable`** | 此刻能接单的我的账号数（实时） | ✅ **只用于一个减法**：把我从簿里扣掉；界面上显示成「账号池 · 在售」（展示，不参与定价） |
-| `/publisher/providers` 的账号行 | 每个账号的 key 状态 / 额度读数 / 耗尽时间 | ✅ **只做展示**（账号池信息条：在售/有效/失效/耗尽的剩余积分） |
+| `/publisher/providers` 的账号行 | 每个账号的 key 状态 / 额度读数 / 冷却与耗尽时间 | ✅ **只做展示**（账号池信息条：总共/在售/冷却/失效/耗尽 的剩余积分与解冻时间） |
 | `/catalog` 的 `pricePointsIn` | `[[价位, 卖家数]]`，平台把**我的每个账号**也算一家 | ✅ 市场阶梯（不能去重） |
 | `/market` 的 `minAskIn` / `asks` 行的 `cheapestActivePct` | 全市场最便宜的挂单 —— 实测**就是我自己** | ❌ 自指，不能当参照 |
 | `asks` 行的 `avgPriceIn` | 跨 upstream 的成交均价（折算 pctOff 73~97） | ❌ 与同 upstream 的挂单簇差 5~20pp |
@@ -492,7 +492,7 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 | `inferhub_pricer/transport.py` | keep-alive 会话池（`_via_session`，每线程一条）+ urllib/curl 回退 + `RateLimiter` | `wait(n)` 自己阻塞等额度；**不许**用 `remaining()` 去砍本轮改价数量；被 TLS 拦截时自动退回一次性请求 |
 | `inferhub_pricer/ladder.py` | 撮合簿解析 `[(价位, 卖家数)]`（`build_ladder` 只是 `market.minus_me` 的包装） | **不能去重**：最便宜档那档的家数才是"货多不多" |
 | `inferhub_pricer/price.py` | pctOff ↔ 价格、0.1 格取整、`finalize_pct`（夹进区间 + 吸附） | 所有价格必须落回 0.1 网格 |
-| `inferhub_pricer/pool.py` | **账号池唯一口径**：`aggregate(rows, summary, now, windows)` -> 账号数 / 在售 / 有效 / 失效 / 耗尽 + 各类剩余积分 | 纯函数无 IO；计数用平台摘要，剩余积分按**每个账号的全部额度窗口**算（`usage-windows`；账号行只有其中一个窗口）；只做展示 |
+| `inferhub_pricer/pool.py` | **账号池唯一口径**：`aggregate(rows, summary, now, windows)` -> 总共 / 在售 / 冷却 / 失效 / 耗尽 + 各类剩余积分 + 解冻时间（`coolingUntil`/`drainedUntil`） | 纯函数无 IO；分类互斥且按时间判断过期；计数用平台摘要，剩余积分按**每个账号的全部额度窗口**算（`usage-windows`）；总共积分 = 在售+冷却+失效（耗尽按 0）；只做展示 |
 | `inferhub_pricer/account_pool.py` | **备用账号池**：本地 token（`account_pool.json`，不入库）+ 只查监控中的少量号 + 按百分比阈值（二选一：已用达到/剩余降到；可按账号总积分档位，没匹配用默认）自动补号 | 只加不停；演练不补号；换 key 清监控 id |
 | `inferhub_pricer/pause.py` | 停售：`PauseRecord`/`PauseStore`/`should_resume`/`status_text`/`row_fields` | **「回升一格就恢复」只此一份**；引擎与控制台都只调它 |
 | `inferhub_pricer/store.py` | **跨轮记忆的记录**：`ModelRecord`/`ManualRecord`/`RecheckRecord`/`Ledger` + `Store(state)` + `prune()`（顺手清老版本残留）+ 策略版本号 | 记录形状与过期规则只在这里；引擎里不许再 `setdefault(...)` 摸 state |
@@ -784,8 +784,10 @@ proxy_url = ""                  # SOCKS5 代理；留空 = 直连
 > `ref:match:pct`（见 `params.LEGACY_STRATEGY`），`ai_*` 老键由 `prune()` 丢弃。
 
 51 行模型，两个平台分开算（`codebuddy-cn` 23 + `opencode-go` 28），全部在比价。
-账号池（2026-11-30 22:20 本地时间，界面 30 秒一刷）：`codebuddy-cn` 共 `342` 个账号、
-**在售 199**（= `pool.routable`）、**有效 342**、**失效 0**、**耗尽 143**；在售那 199 个
+账号池（2026-11-30 22:20 本地时间，现在界面 10 秒一刷）：`codebuddy-cn` 共 `342` 个账号、
+**在售 199**（= `pool.routable`）、**失效 0**、**耗尽 143**；界面按
+「总共 / 在售 / 冷却 / 失效 / 耗尽」五项展示（各带积分，冷却/耗尽带解冻时间；总共积分 =
+在售+冷却+失效，耗尽按 0）。在售那 199 个
 还剩约 `25 万` 积分（占它们额度 85%）。`opencode-go` 只有 1 个号，平台不给额度读数
 （界面显示 `—`，**不能当 0**）。账号数会随时变，别把这里的数字当常量。
 
@@ -819,7 +821,7 @@ proxy_url = ""                  # SOCKS5 代理；留空 = 直连
 | 让所有模型立刻重算 | 状态条「跑一轮」（实盘）/「刷新」（演练）；不再有 AI「立即决策」 |
 | 看自己的实测成交 | 决策台右栏「实测成交」：这个模型在每个价位挂了几小时、出了几单（只记自己的成交） |
 | 封顶的模型想再便宜一点 | 工具条「封顶的 N 个 → 放到 99.9%」（= 把它们的最高折扣放开） |
-| 看账号池 / 清掉失效账号 | 账号栏左侧「账号 / 在售 / 有效 / 失效 / 耗尽」+「清除失效」按钮 |
+| 看账号池 / 清掉失效账号 | 账号栏左侧「总共 / 在售 / 冷却 / 失效 / 耗尽」（各带积分，冷却/耗尽带最近解冻时间）+「清除失效」按钮 |
 | 用最少的号保持「一直有货」 | 「账号管理」→「备用账号池」：粘 token（只存本机 `data/account_pool.json`）、设目标（大多 1）和**百分比**阈值（二选一：已用达到 / 剩余降到；不同总积分账号可按档位配不同百分比，上下限相同=只匹配这个总积分，没匹配到用默认阈值）；引擎只频繁查监控中的少量号，低了就加新号，只加不停 |
 | 只读看一遍（不改价、不写状态） | 状态条「刷新」 |
 | 真的跑一轮 | 状态条「跑一轮」（只在实盘模式出现） |

@@ -1,19 +1,18 @@
 /**
- * 账号池：账号数量 / 在售 / 有效 / 失效（各带剩余积分）+ 耗尽 +「清除失效」。
+ * 账号池：总共 / 在售 / 冷却 / 失效 / 耗尽（各带剩余积分）+「清除失效」。
  *
- * 数据来自 `/api/status` 的 `accounts`（后端 30 秒一刷，`/publisher/providers` 逐页 +
+ * 数据来自 `/api/status` 的 `accounts`（后端 10 秒一刷，`/publisher/providers` 逐页 +
  * `usage-windows` 按账号取**全部**额度窗口）。计数用平台口径（`pool.routable` /
- * `valid` / `invalid` / `drained`），剩余积分按每个账号的全部窗口加起来；
- * `—` = 没读数，不是 0。
+ * `coolingDown` / `invalid` / `drained`），积分按每个账号的全部窗口加起来；
+ * 总共积分 = 在售 + 冷却 + 失效（耗尽理论上没有分，按 0 算）；`—` = 没读数，不是 0。
  *
- * **多平台**：我在 codebuddy-cn 有 156 个号、opencode-go 只有 1 个。两边的"剩余积分"
- * 不是同一种额度，加在一起既没意义又会误导（ocg 根本没有额度读数）。
+ * **多平台**：每个平台的额度单位不同，加在一起没意义：
  *   · 选了某个平台 -> 只显示这个平台的五项
  *   · 选「全部」   -> 每个平台一段，段内同样是完整五项（不跨平台相加）
  */
 import { Loader2, Trash2 } from "lucide-react"
 
-import { fmtTokens } from "@/lib/utils"
+import { fmtThawAt, fmtTokens } from "@/lib/utils"
 import type { PoolCat, PoolSummary } from "@/types"
 
 /** 百分比统一一位小数：同一行里不许 `63.9%` 和 `68%` 混着出现。 */
@@ -33,22 +32,33 @@ function Stat({
   value,
   remaining,
   pct,
+  extra,
   title,
   tone,
+  noPoints,
 }: {
   label: string
   value: number
-  /** 给了才显示「余 …」；null/undefined = 没有额度读数（显示 `—`） */
+  /** 给了才显示积分数；null/undefined = 没有额度读数（显示 `—`） */
   remaining?: number | null
   pct?: number | null
+  /** 额外信息（解冻时间等） */
+  extra?: string
   title: string
   tone?: "up" | "down" | "brass"
+  /** 耗尽类：理论上没有分，不展示平台可能虚报的读数 */
+  noPoints?: boolean
 }) {
-  // 一个账号都没有的那一类不显示「余 —」（0 个账号谈什么剩余额度）
-  const hasRemaining = remaining !== undefined && value > 0
+  const points = noPoints
+    ? "理论上没有分"
+    : value <= 0
+      ? "0分"
+      : remaining === null || remaining === undefined
+        ? "—"
+        : `${fmtTokens(remaining)}分`
   return (
     <span className="flex items-baseline gap-1" title={title}>
-      <span className="text-[10px] uppercase tracking-wide text-muted-foreground">{label}</span>
+      <span className="text-[10px] uppercase tracking-wide text-muted-foreground">{label}:</span>
       <span
         className={
           "num text-[12px] font-semibold " +
@@ -61,55 +71,64 @@ function Stat({
                 : "text-foreground")
         }
       >
-        {value}
+        {value}个
       </span>
-      {hasRemaining && (
-        <span className="num text-[10px] text-muted-foreground">
-          余{" "}
-          {remaining === null || remaining === undefined ? "—" : fmtTokens(remaining)}
-          {pctText(pct) ? ` · ${pctText(pct)}` : ""}
-        </span>
-      )}
+      <span className="num text-[10px] text-muted-foreground">
+        ({points}
+        {extra ? ` · ${extra}` : ""})
+      </span>
     </span>
   )
 }
 
-/** 一个平台（或全池）的五项：账号 / 在售 / 有效 / 失效 / 耗尽。 */
+/** 一个平台（或全池）的五项：总共 / 在售 / 冷却 / 失效 / 耗尽。 */
 function Stats({
   slug,
   total,
   onsale,
-  valid,
+  cooling,
   invalid,
   drained,
   remaining,
   pct,
   byCat,
+  coolingUntil,
+  drainedUntil,
   prefix,
 }: {
   slug?: string
   total: number
   onsale: number
-  valid: number
+  cooling: number
   invalid: number
   drained: number
   remaining?: number | null
   pct?: number | null
   byCat?: Partial<Record<PoolCat, { remaining: number | null; pct: number | null }>>
+  coolingUntil?: number | null
+  drainedUntil?: number | null
   /** 多平台时显示在段首（平台名） */
   prefix?: string
 }) {
   const cat = (k: PoolCat) => byCat?.[k]
   const who = slug ? `${slug} ` : ""
+  const totalRemaining = cat("all")?.remaining ?? remaining
+  const totalPct = cat("all")?.pct ?? pct
   return (
     <>
       {prefix && (
         <span className="text-[10px] font-medium text-foreground/80">{prefix}</span>
       )}
       <Stat
-        label="账号"
+        label="总共"
         value={total}
-        title={`${who}一共 ${total} 个账号；${readingText(remaining, pct, "全部账号合计")}`}
+        remaining={totalRemaining}
+        pct={totalPct}
+        title={`${who}一共 ${total} 个账号；总共积分 = 在售 + 冷却 + 失效（耗尽按 0 算）；${readingText(
+          totalRemaining,
+          totalPct,
+          "这些账号"
+        )}`}
       />
       <Stat
         label="在售"
@@ -121,18 +140,20 @@ function Stats({
           cat("onsale")?.remaining,
           cat("onsale")?.pct,
           "这些账号"
-        )}；没有额度的账号不会被算成「在售」`}
+        )}`}
       />
       <Stat
-        label="有效"
-        value={valid}
-        remaining={cat("valid")?.remaining}
-        pct={cat("valid")?.pct}
-        title={`${who}key 检查通过的账号数（含正在耗尽、等额度重置的）；${readingText(
-          cat("valid")?.remaining,
-          cat("valid")?.pct,
+        label="冷却"
+        value={cooling}
+        remaining={cat("cooling")?.remaining}
+        pct={cat("cooling")?.pct}
+        extra={fmtThawAt(coolingUntil)}
+        tone={cooling ? "brass" : undefined}
+        title={`${who}短暂失败冷却中的账号数（额度还在，冷却结束自动回在售）；${readingText(
+          cat("cooling")?.remaining,
+          cat("cooling")?.pct,
           "这些账号"
-        )}`}
+        )}${coolingUntil ? `；最近解冻：${fmtThawAt(coolingUntil)}` : ""}`}
       />
       <Stat
         label="失效"
@@ -149,14 +170,12 @@ function Stats({
       <Stat
         label="耗尽"
         value={drained}
-        remaining={cat("drained")?.remaining}
-        pct={cat("drained")?.pct}
+        noPoints
+        extra={fmtThawAt(drainedUntil)}
         tone={drained ? "brass" : undefined}
-        title={`${who}被平台停用、等额度重置的账号数；${readingText(
-          cat("drained")?.remaining,
-          cat("drained")?.pct,
-          "这些账号"
-        )}`}
+        title={`${who}被平台停用、等额度重置的账号数；理论上没有分（不展示平台可能虚报的读数）${
+          drainedUntil ? `；最近解冻/重置：${fmtThawAt(drainedUntil)}` : ""
+        }`}
       />
     </>
   )
@@ -189,12 +208,14 @@ export function PoolBar({
           slug={mine.slug}
           total={mine.total}
           onsale={mine.onsale}
-          valid={mine.valid}
+          cooling={mine.cooling}
           invalid={mine.invalid}
           drained={mine.drained}
           remaining={mine.remaining}
           pct={mine.pct}
           byCat={mine.byCat}
+          coolingUntil={mine.coolingUntil}
+          drainedUntil={mine.drainedUntil}
         />
         <button
           type="button"
@@ -225,7 +246,7 @@ export function PoolBar({
           <span
             key={u.slug}
             className="flex flex-wrap items-baseline gap-x-2 gap-y-1 border-r border-border/60 pr-2 last:border-r-0 last:pr-0"
-            title={`${u.slug}：${u.total} 个账号（在售 ${u.onsale} · 有效 ${u.valid} · 失效 ${u.invalid} · 耗尽 ${u.drained}）；${readingText(
+            title={`${u.slug}：${u.total} 个账号（在售 ${u.onsale} · 冷却 ${u.cooling} · 失效 ${u.invalid} · 耗尽 ${u.drained}）；${readingText(
               u.remaining,
               u.pct,
               "这些账号合计"
@@ -236,12 +257,14 @@ export function PoolBar({
               slug={u.slug}
               total={u.total}
               onsale={u.onsale}
-              valid={u.valid}
+              cooling={u.cooling}
               invalid={u.invalid}
               drained={u.drained}
               remaining={u.remaining}
               pct={u.pct}
               byCat={u.byCat}
+              coolingUntil={u.coolingUntil}
+              drainedUntil={u.drainedUntil}
             />
           </span>
         ))
@@ -249,16 +272,19 @@ export function PoolBar({
         <Stats
           total={pool.total}
           onsale={pool.onsale}
-          valid={pool.valid}
+          cooling={pool.cooling}
           invalid={pool.invalid}
           drained={pool.drained}
           remaining={r("all")}
           pct={p("all")}
+          coolingUntil={pool.coolingUntil}
+          drainedUntil={pool.drainedUntil}
           byCat={{
             onsale: { remaining: r("onsale"), pct: p("onsale") },
-            valid: { remaining: r("valid"), pct: p("valid") },
+            cooling: { remaining: r("cooling"), pct: p("cooling") },
             invalid: { remaining: r("invalid"), pct: p("invalid") },
             drained: { remaining: r("drained"), pct: p("drained") },
+            all: { remaining: r("all"), pct: p("all") },
           }}
         />
       )}

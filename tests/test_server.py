@@ -429,7 +429,7 @@ class TestPlatforms(ServerTestBase):
         pool = self.get("/api/status")["accounts"]
         for u in pool.get("upstreams") or []:
             self.assertIn("byCat", u)
-            for kind in ("onsale", "valid", "invalid", "drained", "all"):
+            for kind in ("onsale", "cooling", "invalid", "drained", "all"):
                 self.assertIn(kind, u["byCat"])
 
 
@@ -636,7 +636,7 @@ class TestAccountsAndRecheck(ServerTestBase):
         {"id": "a1", "displayName": "A1", "upstreamSlug": "cc", "enabled": True,
          "apiKeyCheckStatus": "ok", "observedUsedPct": 0, "enabledModelCount": 2},
         {"id": "a2", "displayName": "A2", "upstreamSlug": "cc", "enabled": True,
-         "apiKeyCheckStatus": "bad", "observedUsedPct": 100, "drainedUntil": "2026-12-01",
+         "apiKeyCheckStatus": "bad", "observedUsedPct": 100, "drainedUntil": "2099-12-01",
          "enabledModelCount": 2},
     ]
 
@@ -668,11 +668,28 @@ class TestAccountsAndRecheck(ServerTestBase):
         for key in ("id", "name", "enabled", "status", "usedPct", "drained"):
             self.assertIn(key, first)
         self.assertFalse(first["drained"])
-        self.assertTrue(out["accounts"][1]["drained"])
+        self.assertFalse(out["accounts"][1]["drained"])   # 失效优先，不再同时算耗尽
 
     def test_list_accounts_filters_by_upstream(self):
         self.assertEqual(self.get("/api/accounts?slug=cc")["total"], 2)
         self.assertEqual(self.get("/api/accounts?slug=zz")["total"], 0)
+
+    def test_list_accounts_marks_cooling_and_time_aware_drain(self):
+        self.hub.accounts_data = [
+            {"id": "c1", "displayName": "C1", "upstreamSlug": "cc", "enabled": True,
+             "apiKeyCheckStatus": "ok", "cooldownUntil": "2099-01-01T00:00:00Z"},
+            {"id": "c2", "displayName": "C2", "upstreamSlug": "cc", "enabled": True,
+             "apiKeyCheckStatus": "ok", "drainedUntil": "2020-01-01T00:00:00Z"},
+            {"id": "c3", "displayName": "C3", "upstreamSlug": "cc", "enabled": True,
+             "apiKeyCheckStatus": "ok", "cooldownUntil": "2020-01-01T00:00:00Z"},
+        ]
+        out = self.get("/api/accounts")
+        by = {a["id"]: a for a in out["accounts"]}
+        self.assertTrue(by["c1"]["cooling"])
+        self.assertIsNotNone(by["c1"]["cooldownUntilTs"])
+        self.assertFalse(by["c1"]["drained"])
+        self.assertFalse(by["c2"]["drained"])        # 过期的抽干不算
+        self.assertFalse(by["c3"]["cooling"])        # 过期的冷却不算
 
     def test_add_accounts(self):
         out = self.post("/api/accounts/add", {"slug": "cc", "keys": "k1\nk2\nk3"})
@@ -1184,7 +1201,7 @@ class TestMine(ServerTestBase):
             {"id": "a2", "upstreamSlug": "cc", "enabled": True, "apiKeyCheckStatus": "ok",
              "observedLimitTokens": 500, "observedUsedTokens": 0},
             {"id": "a3", "upstreamSlug": "cc", "enabled": True, "apiKeyCheckStatus": "ok",
-             "drainedUntil": "2026-12-01 00:00:00+00",
+             "drainedUntil": "2099-12-01 00:00:00+00",
              "observedLimitTokens": 400, "observedUsedTokens": 400},
             {"id": "a4", "upstreamSlug": "cc", "enabled": True, "apiKeyCheckStatus": "failed"},
         ]
@@ -1217,6 +1234,43 @@ class TestMine(ServerTestBase):
         # 于是决策页的 3 秒刷新永远拿不到报价 -> deskPatched 恒为 0）
         self.assertIn("ask_rows", c.mine)
         self.assertIn("cc", c.mine["ask_rows"])
+
+    def test_accounts_bar_reports_cooling_points_and_thaw_times(self):
+        c = self.console
+        c._acct = {"ts": 0.0, "agg": srv.pool_mod.empty(0.0), "error": ""}
+        accounts = [
+            {"id": "a1", "upstreamSlug": "cc", "enabled": True, "apiKeyCheckStatus": "ok",
+             "observedLimitTokens": 1000, "observedUsedTokens": 0},
+            {"id": "a2", "upstreamSlug": "cc", "enabled": True, "apiKeyCheckStatus": "ok",
+             "cooldownUntil": "2099-01-01T00:05:00Z",
+             "observedLimitTokens": 500, "observedUsedTokens": 100},
+            {"id": "a3", "upstreamSlug": "cc", "enabled": True, "apiKeyCheckStatus": "ok",
+             "drainedUntil": "2099-01-01T00:10:00Z",
+             "observedLimitTokens": 400, "observedUsedTokens": 400},
+            {"id": "a4", "upstreamSlug": "cc", "enabled": True,
+             "apiKeyCheckStatus": "failed", "observedLimitTokens": 300,
+             "observedUsedTokens": 0},
+        ]
+        pool = {"totals": {"total": 4, "valid": 3, "invalid": 1, "routable": 1,
+                           "drained": 1, "coolingDown": 1, "unchecked": 0},
+                "upstreams": [{"upstreamSlug": "cc", "total": 4, "valid": 3,
+                               "invalid": 1, "routable": 1, "drained": 1,
+                               "coolingDown": 1,
+                               "nextDrainEndsAt": "2099-01-01T00:10:00Z"}]}
+        hub = FakeHub(market={}, cards=[], pool=pool,
+                      asks={"cc": {"upstreamSlug": "cc", "providerCount": 4, "asks": []}},
+                      accounts=accounts)
+        with mock.patch.object(c, "get_hub", return_value=hub):
+            out = c.refresh_mine()
+        acc = out["accounts"]
+        self.assertEqual(acc["onsale"], 1)
+        self.assertEqual(acc["cooling"], 1)
+        self.assertEqual(acc["drained"], 1)
+        self.assertEqual(acc["invalid"], 1)
+        self.assertEqual(acc["remaining"]["cooling"], 400)
+        self.assertEqual(acc["remaining"]["all"], 1700)   # 1000 + 400 + 300（耗尽不算）
+        self.assertIsNotNone(acc["coolingUntil"])
+        self.assertIsNotNone(acc["drainedUntil"])
 
     def test_accounts_remaining_uses_all_quota_windows(self):
         """账号行只带一个窗口的读数；剩余积分要按**全部窗口**加（线上 47万 vs 155万）。"""

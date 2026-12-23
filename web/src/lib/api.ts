@@ -266,9 +266,12 @@ export interface ProviderAccount {
   window: string | null
   drainedUntil: string | null
   cooldownUntil: string | null
+  drainedUntilTs: number | null
+  cooldownUntilTs: number | null
   modelCount: number | null
   earnings: string | null
   drained: boolean
+  cooling: boolean
 }
 
 export interface AccountList {

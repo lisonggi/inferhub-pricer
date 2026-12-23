@@ -92,6 +92,19 @@ export function fmtTime(ts: number | string | null | undefined): string {
   return d.toLocaleTimeString("zh-CN", { hour12: false })
 }
 
+/** 解冻时间：当天只写 HH:mm，跨天带月-日；已过期写「即将解冻」。 */
+export function fmtThawAt(ts: number | null | undefined): string {
+  if (!ts) return ""
+  const d = new Date(ts * 1000)
+  if (Number.isNaN(d.getTime())) return ""
+  const now = new Date()
+  if (d.getTime() <= now.getTime()) return "即将解冻"
+  const hh = String(d.getHours()).padStart(2, "0")
+  const mm = String(d.getMinutes()).padStart(2, "0")
+  if (d.toDateString() === now.toDateString()) return `${hh}:${mm} 解冻`
+  return `${d.getMonth() + 1}-${d.getDate()} ${hh}:${mm} 解冻`
+}
+
 /**
  * 一条日志是不是属于这个平台（`prefix` 为空 = 全部平台，全部保留）。
  *

@@ -28,14 +28,29 @@ class TestClassify(unittest.TestCase):
         self.assertTrue(pool.classify(acc())["onsale"])
         self.assertFalse(pool.classify(acc(enabled=False))["onsale"])
         self.assertFalse(pool.classify(acc(status="failed"))["onsale"])
-        self.assertFalse(pool.classify(acc(drained="2026-12-01 00:00:00+00"))["onsale"])
-        self.assertFalse(pool.classify(acc(cooling="2026-12-01 00:00:00+00"))["onsale"])
+        self.assertFalse(pool.classify(acc(drained="2099-12-01 00:00:00+00"))["onsale"])
+        self.assertFalse(pool.classify(acc(cooling="2099-12-01 00:00:00+00"))["onsale"])
         self.assertFalse(pool.classify(acc(status=""))["onsale"])
+
+    def test_expired_cooldown_and_drain_are_back_on_sale(self):
+        now = pool.parse_stamp("2026-12-24T00:00:00Z")
+        self.assertTrue(pool.classify(acc(cooling="2026-12-23T23:59:00Z"), now)["onsale"])
+        self.assertTrue(pool.classify(acc(drained="2026-12-23T23:59:00Z"), now)["onsale"])
+        self.assertFalse(pool.classify(acc(cooling="2026-12-24T00:01:00Z"), now)["onsale"])
+        self.assertTrue(pool.classify(acc(cooling="2026-12-24T00:01:00Z"), now)["cooling"])
 
     def test_invalid_excludes_unchecked(self):
         self.assertTrue(pool.classify(acc(status="failed"))["invalid"])
         self.assertFalse(pool.classify(acc(status=""))["invalid"])
         self.assertTrue(pool.classify(acc(status=""))["unchecked"])
+
+    def test_categories_are_mutually_exclusive(self):
+        """失效优先于耗尽/冷却，避免同一个号被算进两类。"""
+        now = pool.parse_stamp("2026-12-24T00:00:00Z")
+        f = pool.classify(acc(status="failed", drained="2099-01-01T00:00:00Z"), now)
+        self.assertEqual(f["category"], "invalid")
+        self.assertFalse(f["drained"])
+        self.assertFalse(f["cooling"])
 
 
 class TestAggregate(unittest.TestCase):
@@ -58,8 +73,64 @@ class TestAggregate(unittest.TestCase):
         self.assertAlmostEqual(out["pct"]["onsale"], 86.7)
         self.assertEqual(out["remaining"]["drained"], 0)
         self.assertEqual(out["remaining"]["invalid"], 300)
-        # 「全部」= 池子里所有账号的剩余（含失效那 300）
+        # 「全部」= 在售 + 冷却 + 失效（耗尽按 0 算）
         self.assertEqual(out["remaining"]["all"], 1600)
+
+    def test_cooling_count_and_points_and_total_excludes_drained(self):
+        now = pool.parse_stamp("2026-12-24T00:00:00Z")
+        rows = [
+            acc(limit=1000, used=100),                                  # 在售 900
+            acc(cooling="2026-12-24T00:05:00Z", limit=500, used=100),   # 冷却 400
+            acc(drained="2026-12-24T00:10:00Z", limit=800, used=100),   # 耗尽：平台说还剩 700，不算
+            acc(status="failed", drained="2099-01-01T00:00:00Z",
+                limit=300, used=0),                                     # 失效优先（50? 300）
+        ]
+        out = pool.aggregate(rows, None, now=now)
+        self.assertEqual(out["total"], 4)
+        self.assertEqual(out["onsale"], 1)
+        self.assertEqual(out["cooling"], 1)
+        self.assertEqual(out["drained"], 1)
+        self.assertEqual(out["invalid"], 1)
+        self.assertEqual(out["remaining"]["onsale"], 900)
+        self.assertEqual(out["remaining"]["cooling"], 400)
+        self.assertEqual(out["remaining"]["invalid"], 300)
+        # 总共 = 在售 + 冷却 + 失效；耗尽的 700 分不算
+        self.assertEqual(out["remaining"]["all"], 1600)
+        self.assertAlmostEqual(out["coolingUntil"],
+                               pool.parse_stamp("2026-12-24T00:05:00Z"))
+        self.assertAlmostEqual(out["drainedUntil"],
+                               pool.parse_stamp("2026-12-24T00:10:00Z"))
+        up = out["upstreams"][0]
+        self.assertEqual(up["cooling"], 1)
+        self.assertEqual(up["byCat"]["cooling"]["remaining"], 400)
+        self.assertEqual(up["remaining"], 1600)
+
+    def test_summary_cooling_and_thaw_time_fallback(self):
+        now = pool.parse_stamp("2026-12-24T00:00:00Z")
+        rows = [acc(limit=100, used=0)]
+        summary = {"totals": {"total": 2, "valid": 2, "invalid": 0, "routable": 0,
+                              "drained": 1, "coolingDown": 1, "unchecked": 0},
+                   "upstreams": [{"upstreamSlug": "cc", "total": 2, "valid": 2,
+                                  "invalid": 0, "routable": 0, "drained": 1,
+                                  "coolingDown": 1,
+                                  "nextDrainEndsAt": "2026-12-24T03:00:00Z"}]}
+        out = pool.aggregate(rows, summary, now=now)
+        self.assertEqual(out["cooling"], 1)
+        self.assertEqual(out["drained"], 1)
+        self.assertEqual(out["upstreams"][0]["cooling"], 1)
+        self.assertEqual(out["upstreams"][0]["drained"], 1)
+        self.assertAlmostEqual(out["drainedUntil"],
+                               pool.parse_stamp("2026-12-24T03:00:00Z"))
+
+    def test_thaw_time_is_the_earliest_upcoming(self):
+        now = pool.parse_stamp("2026-12-24T00:00:00Z")
+        rows = [
+            acc(cooling="2026-12-24T00:30:00Z", limit=100, used=0),
+            acc(cooling="2026-12-24T00:10:00Z", limit=100, used=0),
+        ]
+        out = pool.aggregate(rows, None, now=now)
+        self.assertAlmostEqual(out["coolingUntil"],
+                               pool.parse_stamp("2026-12-24T00:10:00Z"))
 
     def test_summary_wins_on_counts(self):
         """平台说有几个在售就是几个 —— 账号行可能只翻到一页。"""
@@ -163,6 +234,9 @@ class TestAggregate(unittest.TestCase):
                 self.assertIn(kind, out[field])
         self.assertEqual(out["upstreams"], [])
         self.assertIsNone(out["remaining"]["onsale"])
+        self.assertIsNone(out["remaining"]["cooling"])
+        self.assertIsNone(out["coolingUntil"])
+        self.assertIsNone(out["drainedUntil"])
 
 
 class TestUsageWindows(unittest.TestCase):

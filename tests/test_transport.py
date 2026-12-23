@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -281,7 +282,7 @@ class TestRateLimiter(unittest.TestCase):
         lim = transport.RateLimiter(per_minute=60)
         lim.penalize(1.0)
         self.assertEqual(lim.per_minute, 55)
-        lim._recover_at = 0.0                              # 假装过了很久没再 429
+        lim._recover_at = time.monotonic() - 3600.0         # 假装过了很久没再 429（不能写 0：monotonic 可能很小）
         lim._block_until = 0.0
         self.assertEqual(lim.remaining(), 60, "没再 429 就慢慢恢复到你设的上限")
 
