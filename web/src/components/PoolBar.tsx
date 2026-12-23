@@ -59,7 +59,7 @@ function Stat({
       ? ""
       : remaining === null
         ? "—"
-        : `${fmtTokens(remaining)}积分`
+        : `${fmtTokens(remaining)}`
   const clickable = !!(onClick && value > 0)
   const inner = (
     <>
