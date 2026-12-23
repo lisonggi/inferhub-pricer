@@ -104,6 +104,13 @@ class TestAggregate(unittest.TestCase):
         self.assertEqual(up["cooling"], 1)
         self.assertEqual(up["byCat"]["cooling"]["remaining"], 400)
         self.assertEqual(up["remaining"], 1600)
+        # 解冻时间列表（点开看）：按 until 升序，带账号名与类别
+        self.assertEqual([(t["kind"], t["until"]) for t in out["thaws"]], [
+            ("cooling", pool.parse_stamp("2026-12-24T00:05:00Z")),
+            ("drained", pool.parse_stamp("2026-12-24T00:10:00Z")),
+        ])
+        self.assertEqual(len(up["thaws"]), 2)
+        self.assertTrue(all(t["name"] for t in out["thaws"]))
 
     def test_summary_cooling_and_thaw_time_fallback(self):
         now = pool.parse_stamp("2026-12-24T00:00:00Z")
@@ -237,6 +244,7 @@ class TestAggregate(unittest.TestCase):
         self.assertIsNone(out["remaining"]["cooling"])
         self.assertIsNone(out["coolingUntil"])
         self.assertIsNone(out["drainedUntil"])
+        self.assertEqual(out["thaws"], [])
 
 
 class TestUsageWindows(unittest.TestCase):

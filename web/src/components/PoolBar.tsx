@@ -1,19 +1,28 @@
 /**
- * 账号池：总共 / 在售 / 冷却 / 失效 / 耗尽（各带剩余积分）+「清除失效」。
+ * 账号池：总共 / 在售 / 冷却 / 失效 / 耗尽（带剩余积分）+「清除失效」。
  *
  * 数据来自 `/api/status` 的 `accounts`（后端 10 秒一刷，`/publisher/providers` 逐页 +
  * `usage-windows` 按账号取**全部**额度窗口）。计数用平台口径（`pool.routable` /
  * `coolingDown` / `invalid` / `drained`），积分按每个账号的全部窗口加起来；
  * 总共积分 = 在售 + 冷却 + 失效（耗尽理论上没有分，按 0 算）；`—` = 没读数，不是 0。
+ * 冷却/耗尽点开看解冻时间列表。
  *
  * **多平台**：每个平台的额度单位不同，加在一起没意义：
  *   · 选了某个平台 -> 只显示这个平台的五项
  *   · 选「全部」   -> 每个平台一段，段内同样是完整五项（不跨平台相加）
  */
-import { Loader2, Trash2 } from "lucide-react"
+import { useState } from "react"
+import { ChevronDown, Loader2, Trash2 } from "lucide-react"
 
 import { fmtThawAt, fmtTokens } from "@/lib/utils"
-import type { PoolCat, PoolSummary } from "@/types"
+import type { PoolCat, PoolSummary, PoolThaw } from "@/types"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 
 /** 百分比统一一位小数：同一行里不许 `63.9%` 和 `68%` 混着出现。 */
 function pctText(pct: number | null | undefined): string {
@@ -32,33 +41,29 @@ function Stat({
   value,
   remaining,
   pct,
-  extra,
   title,
   tone,
-  noPoints,
+  onClick,
 }: {
   label: string
   value: number
-  /** 给了才显示积分数；null/undefined = 没有额度读数（显示 `—`） */
+  /** 给了才显示积分数；null = 没有额度读数（显示 `—`）；undefined = 不显示积分 */
   remaining?: number | null
   pct?: number | null
-  /** 额外信息（解冻时间等） */
-  extra?: string
   title: string
   tone?: "up" | "down" | "brass"
-  /** 耗尽类：理论上没有分，不展示平台可能虚报的读数 */
-  noPoints?: boolean
+  onClick?: () => void
 }) {
-  const points = noPoints
-    ? "理论上没有分"
-    : value <= 0
-      ? "0分"
-      : remaining === null || remaining === undefined
+  const points =
+    value <= 0 || remaining === undefined
+      ? ""
+      : remaining === null
         ? "—"
-        : `${fmtTokens(remaining)}分`
-  return (
-    <span className="flex items-baseline gap-1" title={title}>
-      <span className="text-[10px] uppercase tracking-wide text-muted-foreground">{label}:</span>
+        : `${fmtTokens(remaining)}积分`
+  const clickable = !!(onClick && value > 0)
+  const inner = (
+    <>
+      <span className="text-[11px] text-muted-foreground">{label}</span>
       <span
         className={
           "num text-[12px] font-semibold " +
@@ -71,12 +76,28 @@ function Stat({
                 : "text-foreground")
         }
       >
-        {value}个
+        {value}
       </span>
-      <span className="num text-[10px] text-muted-foreground">
-        ({points}
-        {extra ? ` · ${extra}` : ""})
-      </span>
+      {points ? <span className="num text-[11px] text-muted-foreground">· {points}</span> : null}
+      {clickable ? <ChevronDown aria-hidden="true" className="h-3 w-3 text-muted-foreground" /> : null}
+    </>
+  )
+  const cls = "inline-flex items-baseline gap-1 whitespace-nowrap"
+  if (clickable) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        title={title}
+        className={cls + " cursor-pointer rounded-sm text-left hover:text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"}
+      >
+        {inner}
+      </button>
+    )
+  }
+  return (
+    <span className={cls} title={title}>
+      {inner}
     </span>
   )
 }
@@ -92,9 +113,8 @@ function Stats({
   remaining,
   pct,
   byCat,
-  coolingUntil,
-  drainedUntil,
   prefix,
+  onThawClick,
 }: {
   slug?: string
   total: number
@@ -105,10 +125,9 @@ function Stats({
   remaining?: number | null
   pct?: number | null
   byCat?: Partial<Record<PoolCat, { remaining: number | null; pct: number | null }>>
-  coolingUntil?: number | null
-  drainedUntil?: number | null
   /** 多平台时显示在段首（平台名） */
   prefix?: string
+  onThawClick?: (kind: "cooling" | "drained") => void
 }) {
   const cat = (k: PoolCat) => byCat?.[k]
   const who = slug ? `${slug} ` : ""
@@ -147,13 +166,13 @@ function Stats({
         value={cooling}
         remaining={cat("cooling")?.remaining}
         pct={cat("cooling")?.pct}
-        extra={fmtThawAt(coolingUntil)}
         tone={cooling ? "brass" : undefined}
+        onClick={onThawClick ? () => onThawClick("cooling") : undefined}
         title={`${who}短暂失败冷却中的账号数（额度还在，冷却结束自动回在售）；${readingText(
           cat("cooling")?.remaining,
           cat("cooling")?.pct,
           "这些账号"
-        )}${coolingUntil ? `；最近解冻：${fmtThawAt(coolingUntil)}` : ""}`}
+        )}；点击查看解冻时间列表`}
       />
       <Stat
         label="失效"
@@ -170,12 +189,9 @@ function Stats({
       <Stat
         label="耗尽"
         value={drained}
-        noPoints
-        extra={fmtThawAt(drainedUntil)}
         tone={drained ? "brass" : undefined}
-        title={`${who}被平台停用、等额度重置的账号数；理论上没有分（不展示平台可能虚报的读数）${
-          drainedUntil ? `；最近解冻/重置：${fmtThawAt(drainedUntil)}` : ""
-        }`}
+        onClick={onThawClick ? () => onThawClick("drained") : undefined}
+        title={`${who}被平台停用、等额度重置的账号数；点击查看解冻时间列表`}
       />
     </>
   )
@@ -193,6 +209,11 @@ export function PoolBar({
   busy?: boolean
   onClearInvalid: () => void
 }) {
+  const [thawView, setThawView] = useState<{
+    kind: "cooling" | "drained"
+    thaws: PoolThaw[]
+    slug?: string
+  } | null>(null)
   if (!pool || !pool.total) return null
   const r = (k: PoolCat) => pool.remaining[k]
   const p = (k: PoolCat) => pool.pct[k]
@@ -200,32 +221,145 @@ export function PoolBar({
   const multi = (pool.upstreams?.length ?? 0) > 1
   // 「清除失效」作用在选中的平台上（全部时按平台逐个清）
   const invalid = mine ? mine.invalid : pool.invalid
+  const showThaws = (kind: "cooling" | "drained", thaws: PoolThaw[], which?: string) => {
+    setThawView({ kind, thaws: thaws || [], slug: which })
+  }
+  const thawList = (thawView?.thaws ?? []).filter((t) => t.kind === thawView?.kind)
+  const thawTitle = thawView?.kind === "drained" ? "耗尽解冻时间" : "冷却解冻时间"
+
+  const dialog = (
+    <Dialog open={!!thawView} onOpenChange={(v) => !v && setThawView(null)}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle>
+            {thawTitle}
+            {thawView?.slug ? ` · ${thawView.slug}` : ""}（{thawList.length}）
+          </DialogTitle>
+          <DialogDescription>按解冻时间从早到晚排列</DialogDescription>
+        </DialogHeader>
+        <div className="max-h-[60vh] overflow-auto rounded-md border">
+          <div className="grid grid-cols-[1fr_auto] gap-2 border-b bg-muted/40 px-3 py-1.5 text-[10px] text-muted-foreground">
+            <span>账号</span>
+            <span>解冻时间</span>
+          </div>
+          {thawList.length === 0 ? (
+            <div className="py-6 text-center text-xs text-muted-foreground">暂无</div>
+          ) : (
+            thawList.map((t) => (
+              <div
+                key={`${t.kind}-${t.id}-${t.until}`}
+                title={t.id}
+                className="grid grid-cols-[1fr_auto] items-center gap-2 border-b px-3 py-1.5 text-xs last:border-b-0"
+              >
+                <span className="truncate">{t.name || t.id}</span>
+                <span className="shrink-0 tabular-nums text-muted-foreground">
+                  {fmtThawAt(t.until)}
+                </span>
+              </div>
+            ))
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
 
   if (mine) {
     return (
+      <>
+        <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <Stats
+            slug={mine.slug}
+            total={mine.total}
+            onsale={mine.onsale}
+            cooling={mine.cooling}
+            invalid={mine.invalid}
+            drained={mine.drained}
+            remaining={mine.remaining}
+            pct={mine.pct}
+            byCat={mine.byCat}
+            onThawClick={(kind) => showThaws(kind, mine.thaws ?? [], mine.slug)}
+          />
+          <button
+            type="button"
+            onClick={onClearInvalid}
+            disabled={busy || !mine.invalid}
+            className="flex items-center gap-1 rounded-sm border border-border px-1 py-[1px] text-[10px] text-muted-foreground hover:border-primary/60 hover:text-primary disabled:opacity-40"
+            title={
+              mine.invalid
+                ? `让平台删掉 ${mine.slug} 下这 ${mine.invalid} 个失效账号（删完立刻重读账号池）`
+                : "这个平台没有失效账号，不用清"
+            }
+          >
+            {busy ? (
+              <Loader2 aria-hidden="true" className="h-3 w-3 animate-spin" />
+            ) : (
+              <Trash2 aria-hidden="true" className="h-3 w-3" />
+            )}
+            清除失效{mine.invalid ? ` ${mine.invalid}` : ""}
+          </button>
+        </span>
+        {dialog}
+      </>
+    )
+  }
+
+  return (
+    <>
       <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <Stats
-          slug={mine.slug}
-          total={mine.total}
-          onsale={mine.onsale}
-          cooling={mine.cooling}
-          invalid={mine.invalid}
-          drained={mine.drained}
-          remaining={mine.remaining}
-          pct={mine.pct}
-          byCat={mine.byCat}
-          coolingUntil={mine.coolingUntil}
-          drainedUntil={mine.drainedUntil}
-        />
+        {multi ? (
+          (pool.upstreams ?? []).map((u) => (
+            <span
+              key={u.slug}
+              className="flex flex-wrap items-baseline gap-x-2 gap-y-1 border-r border-border/60 pr-2 last:border-r-0 last:pr-0"
+              title={`${u.slug}：${u.total} 个账号（在售 ${u.onsale} · 冷却 ${u.cooling} · 失效 ${u.invalid} · 耗尽 ${u.drained}）；${readingText(
+                u.remaining,
+                u.pct,
+                "这些账号合计"
+              )}；各平台分开算：额度不是同一种单位，不能相加`}
+            >
+              <Stats
+                prefix={u.slug}
+                slug={u.slug}
+                total={u.total}
+                onsale={u.onsale}
+                cooling={u.cooling}
+                invalid={u.invalid}
+                drained={u.drained}
+                remaining={u.remaining}
+                pct={u.pct}
+                byCat={u.byCat}
+                onThawClick={(kind) => showThaws(kind, u.thaws ?? [], u.slug)}
+              />
+            </span>
+          ))
+        ) : (
+          <Stats
+            total={pool.total}
+            onsale={pool.onsale}
+            cooling={pool.cooling}
+            invalid={pool.invalid}
+            drained={pool.drained}
+            remaining={r("all")}
+            pct={p("all")}
+            byCat={{
+              onsale: { remaining: r("onsale"), pct: p("onsale") },
+              cooling: { remaining: r("cooling"), pct: p("cooling") },
+              invalid: { remaining: r("invalid"), pct: p("invalid") },
+              drained: { remaining: r("drained"), pct: p("drained") },
+              all: { remaining: r("all"), pct: p("all") },
+            }}
+            onThawClick={(kind) => showThaws(kind, pool.thaws ?? [])}
+          />
+        )}
         <button
           type="button"
           onClick={onClearInvalid}
-          disabled={busy || !mine.invalid}
+          disabled={busy || !invalid}
           className="flex items-center gap-1 rounded-sm border border-border px-1 py-[1px] text-[10px] text-muted-foreground hover:border-primary/60 hover:text-primary disabled:opacity-40"
           title={
-            mine.invalid
-              ? `让平台删掉 ${mine.slug} 下这 ${mine.invalid} 个失效账号（删完立刻重读账号池）`
-              : "这个平台没有失效账号，不用清"
+            invalid
+              ? `让平台删掉这 ${invalid} 个失效账号（有几个平台就清几个，删完立刻重读账号池）`
+              : "没有失效账号，不用清"
           }
         >
           {busy ? (
@@ -233,79 +367,10 @@ export function PoolBar({
           ) : (
             <Trash2 aria-hidden="true" className="h-3 w-3" />
           )}
-          清除失效{mine.invalid ? ` ${mine.invalid}` : ""}
+          清除失效{invalid ? ` ${invalid}` : ""}
         </button>
       </span>
-    )
-  }
-
-  return (
-    <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-      {multi ? (
-        (pool.upstreams ?? []).map((u) => (
-          <span
-            key={u.slug}
-            className="flex flex-wrap items-baseline gap-x-2 gap-y-1 border-r border-border/60 pr-2 last:border-r-0 last:pr-0"
-            title={`${u.slug}：${u.total} 个账号（在售 ${u.onsale} · 冷却 ${u.cooling} · 失效 ${u.invalid} · 耗尽 ${u.drained}）；${readingText(
-              u.remaining,
-              u.pct,
-              "这些账号合计"
-            )}；各平台分开算：额度不是同一种单位，不能相加`}
-          >
-            <Stats
-              prefix={u.slug}
-              slug={u.slug}
-              total={u.total}
-              onsale={u.onsale}
-              cooling={u.cooling}
-              invalid={u.invalid}
-              drained={u.drained}
-              remaining={u.remaining}
-              pct={u.pct}
-              byCat={u.byCat}
-              coolingUntil={u.coolingUntil}
-              drainedUntil={u.drainedUntil}
-            />
-          </span>
-        ))
-      ) : (
-        <Stats
-          total={pool.total}
-          onsale={pool.onsale}
-          cooling={pool.cooling}
-          invalid={pool.invalid}
-          drained={pool.drained}
-          remaining={r("all")}
-          pct={p("all")}
-          coolingUntil={pool.coolingUntil}
-          drainedUntil={pool.drainedUntil}
-          byCat={{
-            onsale: { remaining: r("onsale"), pct: p("onsale") },
-            cooling: { remaining: r("cooling"), pct: p("cooling") },
-            invalid: { remaining: r("invalid"), pct: p("invalid") },
-            drained: { remaining: r("drained"), pct: p("drained") },
-            all: { remaining: r("all"), pct: p("all") },
-          }}
-        />
-      )}
-      <button
-        type="button"
-        onClick={onClearInvalid}
-        disabled={busy || !invalid}
-        className="flex items-center gap-1 rounded-sm border border-border px-1 py-[1px] text-[10px] text-muted-foreground hover:border-primary/60 hover:text-primary disabled:opacity-40"
-        title={
-          invalid
-            ? `让平台删掉这 ${invalid} 个失效账号（有几个平台就清几个，删完立刻重读账号池）`
-            : "没有失效账号，不用清"
-        }
-      >
-        {busy ? (
-          <Loader2 aria-hidden="true" className="h-3 w-3 animate-spin" />
-        ) : (
-          <Trash2 aria-hidden="true" className="h-3 w-3" />
-        )}
-        清除失效{invalid ? ` ${invalid}` : ""}
-      </button>
-    </span>
+      {dialog}
+    </>
   )
 }

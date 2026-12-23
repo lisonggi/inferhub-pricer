@@ -79,6 +79,15 @@ export interface Status {
 /** 账号池里的一个类别（在售 / 冷却 / 失效 / 耗尽 / 全部）。 */
 export type PoolCat = "onsale" | "cooling" | "invalid" | "drained" | "all"
 
+/** 一个即将解冻的账号（冷却/耗尽），点开账号池条时列出。 */
+export interface PoolThaw {
+  id: string
+  name: string
+  kind: "cooling" | "drained"
+  /** epoch 秒 */
+  until: number
+}
+
 /**
  * 账号池：总共 / 在售 / 冷却 / 失效 / 耗尽 + 各类剩余积分。
  *
@@ -102,6 +111,8 @@ export interface PoolSummary {
   coolingUntil: number | null
   /** 最近一批耗尽账号的解冻/重置时间（epoch 秒；null = 没有） */
   drainedUntil: number | null
+  /** 冷却/耗尽账号的解冻时间列表（按 until 升序） */
+  thaws: PoolThaw[]
   remaining: Record<PoolCat, number | null>
   limit: Record<PoolCat, number | null>
   pct: Record<PoolCat, number | null>
@@ -116,6 +127,7 @@ export interface PoolSummary {
     cooling: number
     coolingUntil?: number | null
     drainedUntil?: number | null
+    thaws?: PoolThaw[]
     remaining: number | null
     limit: number | null
     pct: number | null

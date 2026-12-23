@@ -249,6 +249,7 @@ def aggregate(rows: Iterable[Dict[str, Any]], summary: Optional[Dict[str, Any]] 
     by_up: Dict[str, Dict[str, Any]] = {}
     cooling_until: Optional[float] = None
     drained_until: Optional[float] = None
+    thaws: list = []
     for row in rows:
         flags = classify(row, now)
         counts["total"] += 1
@@ -269,6 +270,15 @@ def aggregate(rows: Iterable[Dict[str, Any]], summary: Optional[Dict[str, Any]] 
         if cat == "drained" and flags.get("drainedAt") is not None:
             drained_until = (flags["drainedAt"] if drained_until is None
                              else min(drained_until, flags["drainedAt"]))
+        thaw = None
+        until = (flags.get("coolingAt") if cat == "cooling"
+                 else flags.get("drainedAt") if cat == "drained" else None)
+        if cat in ("cooling", "drained") and until is not None:
+            thaw = {"id": str(row.get("id") or ""),
+                    "name": str(row.get("displayName") or row.get("label")
+                                or row.get("id") or ""),
+                    "kind": cat, "until": float(until)}
+            thaws.append(thaw)
         slug = str(row.get("upstreamSlug") or "")
         if slug:
             up = by_up.setdefault(slug, {"slug": slug,
@@ -277,6 +287,7 @@ def aggregate(rows: Iterable[Dict[str, Any]], summary: Optional[Dict[str, Any]] 
                                          "bucket": _blank(),
                                          "allModelsOn": True,
                                          "coolingUntil": None, "drainedUntil": None,
+                                         "thaws": [],
                                          "buckets": {kind: _blank() for kind in CATS}})
             # 「所有账号都开着全部模型」时，某个模型的可售账号数 = 在售账号数
             # （平台没有"每个模型有几个账号"的批量接口，只能退而求其次）
@@ -303,6 +314,8 @@ def aggregate(rows: Iterable[Dict[str, Any]], summary: Optional[Dict[str, Any]] 
             if cat == "drained" and flags.get("drainedAt") is not None:
                 at = flags["drainedAt"]
                 up["drainedUntil"] = at if up["drainedUntil"] is None else min(up["drainedUntil"], at)
+            if thaw is not None:
+                up["thaws"].append(thaw)
 
     # 平台摘要优先：它才是「平台认为有几个在售 / 几个耗尽」的权威
     if summary:
@@ -346,8 +359,10 @@ def aggregate(rows: Iterable[Dict[str, Any]], summary: Optional[Dict[str, Any]] 
             at = float(up["coolingUntil"])
             cooling_until = at if cooling_until is None else min(cooling_until, at)
 
+    thaws.sort(key=lambda x: (x.get("until") or 0.0, x.get("name") or ""))
     out: Dict[str, Any] = {"ts": now, **counts,
                            "coolingUntil": cooling_until, "drainedUntil": drained_until,
+                           "thaws": thaws,
                            "remaining": {}, "limit": {}, "pct": {}, "readings": {}}
     for kind in CATS:
         info = _finish(buckets[kind])
@@ -370,6 +385,8 @@ def aggregate(rows: Iterable[Dict[str, Any]], summary: Optional[Dict[str, Any]] 
     out["upstreams"] = [
         {"slug": up["slug"], **up["counts"], **_finish(up["bucket"]),
          "coolingUntil": up.get("coolingUntil"), "drainedUntil": up.get("drainedUntil"),
+         "thaws": sorted(up.get("thaws") or [],
+                         key=lambda x: (x.get("until") or 0.0, x.get("name") or "")),
          # 这个平台的账号是不是"全部模型都开着"（界面据此说"在售账号数 = 这个模型的可售账号数"）
          "allModelsOn": bool(up.get("allModelsOn", True)),
          # 每个平台、每一类各自的剩余积分（`—` = 那一类没有额度读数，不能当 0）
