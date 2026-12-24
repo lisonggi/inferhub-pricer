@@ -514,6 +514,12 @@ export interface MarketRow {
   spreadX: number | null
   lastRate: number | null
   lastRatePctOff: number | null
+  /** 全市场 24h 成功请求数（所有卖家合计，来自平台 /pricing/usage；不是我自己的成交） */
+  marketRequests?: number
+  /** 全市场 24h 输入 token（含缓存） */
+  marketInputTokens?: number
+  /** 全市场 24h 输出 token */
+  marketOutputTokens?: number
   supportsCache: boolean
   modality: string | null
   flag: "" | "dump" | "outlier"
@@ -529,6 +535,13 @@ export interface MarketSnapshot {
   attempts?: number
   stats: { models: number; dump: number }
   rows: MarketRow[]
+}
+
+/** 全市场 24h 用量（按模型 slug）：挂单与决策页默认按它排序。 */
+export interface MarketUsage {
+  requests: number
+  inputTokens: number
+  outputTokens: number
 }
 
 export interface AccountInfo {

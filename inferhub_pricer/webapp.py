@@ -114,7 +114,8 @@ class PublicMarket:
         self._last_try = 0.0
         self._attempts = 0
         self._last_rates: dict[str, float] = {}
-        self._parts: dict = {}    # 最近一次成功拉到的 {"levels": /v1/models, "rates": /market}
+        self._last_usage: dict[str, dict] = {}   # 全市场 24h 用量（/pricing/usage），按模型 slug
+        self._parts: dict = {}    # 最近一次成功拉到的 {"levels": /v1/models, "rates": /market, "usage": /pricing/usage}
         self._market_ts = None    # 平台那一帧 /market 自己的时间戳（给界面/排障看）
         self._on_update = on_update   # 内容真的变了才通知（推给浏览器）
         self.mine = mine          # () -> {模型: 我的 pctOff}，用于把"我自己"从公开挂单里剔掉
@@ -143,13 +144,14 @@ class PublicMarket:
                 time.sleep(0.05)
         return self._pack()
 
-    def refresh(self, cfg: dict, keys=("levels", "rates")) -> None:
+    def refresh(self, cfg: dict, keys=("levels", "rates", "usage")) -> None:
         """后台刷新指定的几份数据（其余那份用缓存），重算完变了才推给浏览器。
 
         keys:
             "levels" = /v1/models（公开挂单，约 4 秒一变）—— 2 秒刷一次
             "rates"  = /market（最近成交价，8~62 秒一变）—— 8 秒刷一次
-        两份拆开是因为节拍差 10 倍：行情跟着挂单一起 2 秒刷是白烧额度。
+            "usage"  = /pricing/usage（全市场 24h 成功请求/token，按模型汇总）
+        三份拆开是因为节拍不同，别为了挂单节奏把另两份一起拉着刷。
         """
         with self.lock:
             if self._refreshing:
@@ -160,9 +162,10 @@ class PublicMarket:
                          daemon=True).start()
 
     # -- 刷新 --
-    def _refresh(self, cfg: dict, keys=("levels", "rates")) -> None:
+    def _refresh(self, cfg: dict, keys=("levels", "rates", "usage")) -> None:
         base = (cfg.get("base_url") or "https://inferhub.dev/api").rstrip("/")
-        urls = {"rates": f"{base}/market", "levels": PUBLIC_CATALOG_URL}
+        urls = {"rates": f"{base}/market", "levels": PUBLIC_CATALOG_URL,
+                "usage": f"{base}/pricing/usage"}
         fetched: dict = {}
         errs: list[str] = []
 
@@ -194,7 +197,8 @@ class PublicMarket:
             self._market_ts = (parts.get("rates") or {}).get("ts")
         try:
             rows, build_err = self._build(cfg, {"market": parts.get("rates"),
-                                                "catalog": parts.get("levels")})
+                                                "catalog": parts.get("levels"),
+                                                "usage": parts.get("usage")})
         except Exception as e:  # noqa: BLE001
             rows, build_err = [], f"行情组装失败: {type(e).__name__}: {e}"
         if build_err:
@@ -236,6 +240,30 @@ class PublicMarket:
                     rates[slug] = float(rate)
         else:
             err = err or "行情接口暂时不可用，最近成交价沿用缓存"
+
+        # 全市场 24h 用量（公开 /pricing/usage）：平台按模型汇总所有卖家的成功请求。
+        # 只用于「挂单与决策」页默认排序和展示，绝不参与定价；接口失败沿用缓存。
+        usage = parts.get("usage")
+        usage_by_slug = dict(self._last_usage)
+        if isinstance(usage, dict):
+            fresh_usage: dict[str, dict] = {}
+            for item in usage.get("models") or []:
+                slug = item.get("slug")
+                if not slug:
+                    continue
+                try:
+                    reqs = int(item.get("requests") or 0)
+                    tin = int(item.get("inputTokens") or 0)
+                    tout = int(item.get("outputTokens") or 0)
+                except (TypeError, ValueError):
+                    continue
+                fresh_usage[str(slug)] = {
+                    "requests": max(0, reqs),
+                    "inputTokens": max(0, tin),
+                    "outputTokens": max(0, tout),
+                }
+            if fresh_usage:
+                usage_by_slug = fresh_usage
 
         sus_pct = float(cfg.get("suspicious_price_pct_of_official") or 0.0)
         try:
@@ -290,6 +318,10 @@ class PublicMarket:
                 "lastRate": rates.get(item["id"]),
                 "lastRatePctOff": (round(100 * (1 - rates[item["id"]] / o_in), 2)
                                    if (o_in and rates.get(item["id"])) else None),
+                # 全市场 24h 成功请求 / token（所有卖家合计，不是我自己的成交）
+                "marketRequests": (usage_by_slug.get(item["id"]) or {}).get("requests", 0),
+                "marketInputTokens": (usage_by_slug.get(item["id"]) or {}).get("inputTokens", 0),
+                "marketOutputTokens": (usage_by_slug.get(item["id"]) or {}).get("outputTokens", 0),
                 "supportsCache": bool(item.get("supports_cache")),
                 "modality": item.get("modality"),
                 "flag": v.flag,
@@ -297,6 +329,8 @@ class PublicMarket:
         rows.sort(key=lambda r: r["model"])
         with self.lock:
             self._last_rates = rates
+            if isinstance(usage, dict) and usage_by_slug is not self._last_usage:
+                self._last_usage = usage_by_slug
         return rows, err
 
     def _pack(self) -> dict:

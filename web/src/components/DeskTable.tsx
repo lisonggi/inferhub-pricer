@@ -9,9 +9,9 @@ import { Loader2, Power, Search } from "lucide-react"
 
 import { PriceRuler } from "@/components/PriceRuler"
 import { Button } from "@/components/ui/button"
-import { cn, fmtPct, fmtPrice, timeAgo } from "@/lib/utils"
+import { cn, fmtPct, fmtPrice, fmtTokens, timeAgo } from "@/lib/utils"
 import { useNow } from "@/lib/use-now"
-import type { Row, Snapshot, Status } from "@/types"
+import type { MarketUsage, Row, Snapshot, Status } from "@/types"
 
 interface Props {
   snap: Snapshot | null
@@ -30,6 +30,8 @@ interface Props {
   sellJob?: Status["sell"]
   /** 撮合簿上一次读到的时刻（界面自己算"几秒前"，每秒走） */
   deskTs?: number | null
+  /** 全市场 24h 用量（按模型 slug）：默认按「卖的最多」排，停售/未上架排最后 */
+  marketUsage?: Record<string, MarketUsage>
 }
 
 /** 数据年龄：每秒自己走，只让这一小块重渲染（整张表不跟着刷新）。 */
@@ -150,7 +152,7 @@ function PauseCell({ r }: { r: Row }) {
 }
 
 export function DeskTable(props: Props) {
-  const { snap, busy, dryRun, selected, modelCaps, sellJob } = props
+  const { snap, busy, dryRun, selected, modelCaps, sellJob, marketUsage } = props
   const [q, setQ] = useState("")
   const [onlyChanges, setOnlyChanges] = useState(false)
   const [picked, setPicked] = useState<Set<string>>(new Set())
@@ -165,11 +167,22 @@ export function DeskTable(props: Props) {
       const s = q.trim().toLowerCase()
       list = list.filter((r) => r.model.toLowerCase().includes(s))
     }
-    // 需调整的排前面（要动手的先看见），其余按模型名
-    return [...list].sort((a, b) =>
-      a.action === b.action ? a.model.localeCompare(b.model) : a.action === "set" ? -1 : 1
-    )
-  }, [snap, q, onlyChanges])
+    // 卖得最多的排前面（全市场 24h 成功请求数，不是我自己的成交）；
+    // 停售 / 未上架的排最后；同销量时待改的先看见，再按模型名。
+    const off = (r: Row) =>
+      r.modelEnabled === false || r.myPctOff === null || r.myPctOff === undefined
+    const sales = (r: Row) => marketUsage?.[r.model]?.requests ?? -1
+    return [...list].sort((a, b) => {
+      const oa = off(a)
+      const ob = off(b)
+      if (oa !== ob) return oa ? 1 : -1
+      const sa = sales(a)
+      const sb = sales(b)
+      if (sa !== sb) return sb - sa
+      if (a.action !== b.action) return a.action === "set" ? -1 : 1
+      return a.model.localeCompare(b.model)
+    })
+  }, [snap, q, onlyChanges, marketUsage])
 
   // 快照换了以后，已经不存在的模型自动从选择里掉出去（渲染期派生，不用 effect）
   const liveModels = useMemo(() => new Set((snap?.rows ?? []).map((r) => r.model)), [snap])
@@ -450,7 +463,7 @@ export function DeskTable(props: Props) {
 
       {/* 表体 */}
       <div className="min-h-0 flex-1 overflow-auto">
-        <table className="w-full min-w-[1120px] table-fixed border-separate border-spacing-0 text-left" aria-label="我的挂单与这一轮的决策">
+        <table className="w-full min-w-[1240px] table-fixed border-separate border-spacing-0 text-left" aria-label="我的挂单与这一轮的决策">
           <thead className="sticky top-0 z-20">
             <tr className="desk-head text-[10px] font-normal text-muted-foreground">
               <th scope="col" className="sticky left-0 z-20 w-7 desk-head px-1.5 py-1.5">
@@ -472,6 +485,14 @@ export function DeskTable(props: Props) {
               <th scope="col" className="w-[74px] px-2 py-1.5 text-right font-normal">最低</th>
               <th scope="col" className="w-[86px] px-2 py-1.5 text-right font-normal">
                 对手总数
+              </th>
+              <th
+                scope="col"
+                aria-sort="descending"
+                className="w-[96px] px-2 py-1.5 text-right font-normal"
+                title="全市场最近 24 小时成功请求数（所有卖家合计，不是你自己的成交）；默认按它从多到少排，停售/未上架的排最后"
+              >
+                市场 24h ↓
               </th>
               <th scope="col" className="w-[300px] px-2 py-1.5 font-normal">决策</th>
               <th scope="col" className="w-[116px] px-2 py-1.5 text-right font-normal">动作</th>
@@ -587,6 +608,31 @@ export function DeskTable(props: Props) {
                     <span className="num block text-right" title="对手簿里的卖家总数（已扣掉我自己、已剔掉恶意竞价）">
                       {r.sellers ?? "—"}
                     </span>
+                  </td>
+
+                  {/* 全市场 24h 用量：所有卖家合计（不是我自己的成交） */}
+                  <td className="px-2 py-[6px]">
+                    {(() => {
+                      const ms = marketUsage?.[r.model]
+                      if (!ms) {
+                        return <span className="num block text-right text-muted-foreground">—</span>
+                      }
+                      const tokens = ms.inputTokens + ms.outputTokens
+                      return (
+                        <>
+                          <Num>{fmtTokens(ms.requests)}</Num>
+                          <span
+                            className="num block text-right text-[10px] text-muted-foreground"
+                            title={
+                              `全市场最近 24 小时成功请求 ${ms.requests.toLocaleString("zh-CN")} 单（所有卖家合计，不是你自己的成交）` +
+                              `\n输入 ${ms.inputTokens.toLocaleString("zh-CN")} / 输出 ${ms.outputTokens.toLocaleString("zh-CN")} token`
+                            }
+                          >
+                            {fmtTokens(tokens)} tok
+                          </span>
+                        </>
+                      )
+                    })()}
                   </td>
 
                   {/* 决策 */}

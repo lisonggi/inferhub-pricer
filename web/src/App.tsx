@@ -29,7 +29,7 @@ import { comboLabel } from "@/lib/strategy"
 import { cn, fmtUsd, logMatchesPlatform, timeAgo } from "@/lib/utils"
 import { Analysis } from "@/pages/Analysis"
 import type {
-  AccountInfo, Config, LogLine, ManualValidity, MarketSnapshot, Row, Schema, Snapshot,
+  AccountInfo, Config, LogLine, ManualValidity, MarketSnapshot, MarketUsage, Row, Schema, Snapshot,
   Status, StrategyCombo,
 } from "@/types"
 
@@ -770,6 +770,19 @@ export default function App() {
     }
   }, [snap, rows, platform])
 
+  /** 全市场 24h 用量（按模型）：挂单与决策页默认按「卖的最多」排，停售的排最后 */
+  const marketUsage = useMemo(() => {
+    const out: Record<string, MarketUsage> = {}
+    for (const r of market?.rows ?? []) {
+      out[r.model] = {
+        requests: r.marketRequests ?? 0,
+        inputTokens: r.marketInputTokens ?? 0,
+        outputTokens: r.marketOutputTokens ?? 0,
+      }
+    }
+    return out
+  }, [market])
+
   /** 日志也跟着平台：只留这个平台的行（启动 / 成交流水这类全局行保留） */
   const visibleLogs = useMemo(() => {
     if (!platform) return logs
@@ -918,6 +931,7 @@ export default function App() {
                 onSetSell={setSell}
                 sellJob={status?.sell}
                 deskTs={status?.deskTs ?? null}
+                marketUsage={marketUsage}
         />
               <div className="max-h-[60dvh] overflow-y-auto border-t border-border xl:hidden">
                 <Inspector

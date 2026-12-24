@@ -37,6 +37,14 @@ MARKET_JSON = {
     ],
 }
 
+USAGE_JSON = {
+    "windowHours": 24,
+    "models": [
+        {"slug": "cc/opus", "requests": 1200, "inputTokens": 300000, "outputTokens": 90000},
+        {"slug": "cc/sonnet", "requests": 50, "inputTokens": 1000, "outputTokens": 200},
+    ],
+}
+
 CATALOG_JSON = {
     "object": "list",
     "data": [
@@ -1565,6 +1573,8 @@ class TestPublicMarket(ServerTestBase):
         def fake_get(url, timeout=45.0, transport="auto", insecure_tls=False, proxy=""):
             if url.endswith("/market"):
                 return copy.deepcopy(MARKET_JSON)
+            if url.endswith("/pricing/usage"):
+                return copy.deepcopy(USAGE_JSON)
             return copy.deepcopy(catalog)
 
         return mock.patch.object(srv, "get_public_json", side_effect=fake_get)
@@ -1588,6 +1598,8 @@ class TestPublicMarket(ServerTestBase):
                 m["lastRate"] = 0.37
 
         def fake_get(url, timeout=45.0, transport="auto", insecure_tls=False, proxy=""):
+            if url.endswith("/pricing/usage"):
+                return copy.deepcopy(USAGE_JSON)
             return copy.deepcopy(market2 if url.endswith("/market") else CATALOG_JSON)
 
         with mock.patch.object(srv, "get_public_json", side_effect=fake_get):
@@ -1610,6 +1622,8 @@ class TestPublicMarket(ServerTestBase):
 
         def fake_get(url, timeout=45.0, transport="auto", insecure_tls=False, proxy=""):
             calls.append(url)
+            if url.endswith("/pricing/usage"):
+                return copy.deepcopy(USAGE_JSON)
             return copy.deepcopy(CATALOG_JSON if "/v1/models" in url else MARKET_JSON)
 
         with mock.patch.object(srv, "get_public_json", side_effect=fake_get):
@@ -1630,10 +1644,32 @@ class TestPublicMarket(ServerTestBase):
         self.assertAlmostEqual(opus["second"], 0.5)
         self.assertAlmostEqual(opus["floorPctOff"], 97.0)
         self.assertAlmostEqual(opus["lastRate"], 0.9)      # 来自 /market
+        self.assertEqual(opus["marketRequests"], 1200)     # 全市场 24h 成功请求（/pricing/usage）
+        self.assertEqual(opus["marketInputTokens"], 300000)
+        self.assertEqual(opus["marketOutputTokens"], 90000)
         self.assertEqual(opus["flag"], "")
         sonnet = next(r for r in m["rows"] if r["model"] == "cc/sonnet")
         self.assertEqual(sonnet["levels"], 1)
         self.assertIsNone(sonnet["second"])
+        self.assertEqual(sonnet["marketRequests"], 50)
+
+    def test_usage_failure_keeps_the_last_public_usage(self):
+        """公开用量接口挂了：行照常出，沿用上一次的 24h 用量（别把排序全清成 0）。"""
+        with self._patch():
+            self.get("/api/market?force=1")
+
+        def fake_get(url, timeout=45.0, transport="auto", insecure_tls=False, proxy=""):
+            if url.endswith("/pricing/usage"):
+                raise RuntimeError("usage down")
+            if url.endswith("/market"):
+                return copy.deepcopy(MARKET_JSON)
+            return copy.deepcopy(CATALOG_JSON)
+
+        with mock.patch.object(srv, "get_public_json", side_effect=fake_get):
+            m = self.get("/api/market?force=1")
+        opus = next(r for r in m["rows"] if r["model"] == "cc/opus")
+        self.assertEqual(opus["marketRequests"], 1200)
+        self.assertEqual(opus["marketInputTokens"], 300000)
 
     def test_public_rows_never_claim_seller_counts(self):
         """公开目录按价位聚合 -> 它拿不到「同一价位有几个卖家」。
