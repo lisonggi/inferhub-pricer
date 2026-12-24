@@ -187,8 +187,8 @@ docker run -d --name ih-pricer -p 8787:8787 -v "$PWD/data:/data" inferhub-pricer
 | `strategy_action` | `match` | 动作：`raise` 抬价（更贵）/ `match` 同价 / `cut` 压价（更便宜） |
 | `strategy_unit` | `pct` | 幅度：`pct` 0.1pp / `tier` 相邻档 |
 | `halt_streak` | `12` | 熔断阈值（连续压价次数）：0 = 不熔断 |
-| `ref_min_pct_of_mine` | `33.3` | 主力档门槛：对手 ≥ 我的在售数 × 这个比例（%）；0 = 关闭占比条件 |
-| `ref_min_units` | `0` | 主力档门槛：或者对手 ≥ 这么多家就算有分量；0 = 关闭（两条满足其一） |
+| `ref_min_pct_of_mine` | `33.3` | 主力档门槛：对手 ≥ 我的在售数 × 这个比例（%）；0 = 关闭占比条件；设了门槛后不受全市场 1% 零星门槛限制（至少 3 家） |
+| `ref_min_units` | `0` | 主力档门槛：或者对手 ≥ 这么多家就算有分量；0 = 关闭（两条满足其一，同样至少 3 家） |
 | `max_pct_off` | `98` | 最高折扣（护城河）：98 = 不低于官方价 2% |
 | `min_pct_off` | `50` | 最低折扣（最贵那一端） |
 | `min_price_pct_of_official` | `0.1` | 绝对底价（占官方价的百分比） |

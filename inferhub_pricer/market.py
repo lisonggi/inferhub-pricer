@@ -565,7 +565,12 @@ def _reference(tiers: Tiers, sellers: int, my_block: int = 0,
     判据是"这一档的对手够不够分量"（用户可调，满足其一即可）：
         · 对手 ≥ 我的挂单 × `min_pct_of_mine%`（默认 33.3% ≈ 1/3）
         · 或 对手 ≥ `min_units` 家（默认 0 = 关闭）
-    两条都为 0 时不启用这条过滤。这样选出来的价位是**稳定的**（落上去之后我不再占
+    用户设了门槛（任意一条 > 0）时，**以用户门槛为准**：只要满足其一且至少有
+    `THIN_MIN_UNITS` 家，就不再被"全市场 1%"的零星门槛挡掉。否则大市场里
+    （2400 家卖家 → 1% = 24 家）21 个号设 20%（门槛 4.2 家）时，7 家的那一档
+    会被当成零星跳过，主力档反而落到 2300 多家的大档上（2026-12-24 线上）。
+    两条都为 0 时才用默认的 `max(3, 总数 × 1%)` 零星门槛。
+    这样选出来的价位是**稳定的**（落上去之后我不再占
     那么多 → 下一拍不会继续往上跳），不会变成"每次跳一档、一路跳到最贵"的棘轮。
     """
     need = max(int(THIN_MIN_UNITS), int(math.ceil(sellers * THIN_SHARE)))
@@ -575,14 +580,14 @@ def _reference(tiers: Tiers, sellers: int, my_block: int = 0,
     filter_self = block > 0 and (pct > 0 or units_need > 0)
     thin = 0
     for price, count in tiers:
-        if count < need:
-            thin += count
-            continue
         if filter_self:
             rel_ok = pct > 0 and count * 100.0 >= block * pct
             abs_ok = units_need > 0 and count >= units_need
-            if not (rel_ok or abs_ok):
+            if count < THIN_MIN_UNITS or not (rel_ok or abs_ok):
                 thin += count
                 continue
+        elif count < need:
+            thin += count
+            continue
         return price, count, thin
     return tiers[0][0], tiers[0][1], 0

@@ -138,6 +138,11 @@ class TestSettleWindowDoesNotFlip(unittest.TestCase):
     BOOK = ((price_of(OFFICIAL, 84.1), 19), (price_of(OFFICIAL, 80.0), 93), (0.11, 600))
 
     def test_reference_is_stable_on_both_sides_of_the_move(self):
+        """两边都停在 84.1%：6 家对手 ≥ 我 13 家的 33.3%（4.33）→ 按门槛算有分量。
+
+        旧版还被全市场 1% 零星门槛挡着（总数 686 → 要 7 家），于是选 80% 的 80 家；
+        用户门槛优先后 6 家也算，两边稳定在同一档（不再 80 ↔ 84.1 来回）。
+        """
         for my_pct, old_pct in ((80.0, 84.1), (84.1, 80.0)):
             with self.subTest(my=my_pct):
                 row = {"officialInputPerMtok": str(OFFICIAL), "pctOff": str(my_pct),
@@ -145,7 +150,7 @@ class TestSettleWindowDoesNotFlip(unittest.TestCase):
                 f = sensing.build(
                     row, {"pricePointsIn": [list(x) for x in self.BOOK]}, {}, "cc/m1",
                     my_live=13, also_mine=(old_pct,), mine_age=8.0, sales={})
-                self.assertAlmostEqual(pct_of(OFFICIAL, f.ref_price), 80.0, places=1,
+                self.assertAlmostEqual(pct_of(OFFICIAL, f.ref_price), 84.1, places=1,
                                        msg=f"my={my_pct} ref={f.ref_price} note={f.market_note}")
                 self.assertEqual(f.floor_units, 6, "84.1% 档里只剩 6 个对手")
                 # 每家只扣自己一次：同价对手数 = 那一档家数 − 我在售数

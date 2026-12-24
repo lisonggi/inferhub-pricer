@@ -216,6 +216,35 @@ class TestMyBlockDoesNotSetTheMarket(unittest.TestCase):
         v4 = view(tiers, off, my_block=359, min_pct_of_mine=0, min_units=0)
         self.assertAlmostEqual(v4.ref_price, 1.3, places=9)
 
+    def test_user_threshold_is_not_blocked_by_the_one_percent_market_share(self):
+        """21 个号、20% 门槛（4.2 家）：7 家那一档就是主力，不能被全市场 1% 当成零星。
+
+        2026-12-24 线上：簿里 82.1%×7（更便宜）/ 82.0%×2355（我 21 + 对手 2344）/
+        50.1%×25 / 50.0%×32。总卖家 2400+，1% = 25 家 -> 7 家被当成零星跳过，
+        主力档落到 82.0% 的 2344 家上，"主力·同价"永远已对齐、追不到那 7 家。
+        """
+        tiers = ((0.03938, 7), (0.0396, 2344), (0.10978, 25), (0.11, 32))
+        v = view(tiers, 0.22, my_block=21, min_pct_of_mine=20)
+        self.assertAlmostEqual(v.ref_price, 0.03938, places=9)
+        self.assertEqual(v.ref_units, 7)
+
+        # 绝对家数门槛同样优先于 1% 门槛（满足其一即可）
+        v2 = view(tiers, 0.22, my_block=21, min_pct_of_mine=0, min_units=5)
+        self.assertAlmostEqual(v2.ref_price, 0.03938, places=9)
+        self.assertEqual(v2.ref_units, 7)
+
+        # 用户门槛没达标时仍照旧跳过（7 < 21×50% = 10.5）
+        v3 = view(tiers, 0.22, my_block=21, min_pct_of_mine=50)
+        self.assertAlmostEqual(v3.ref_price, 0.0396, places=9)
+        self.assertEqual(v3.ref_units, 2344)
+
+    def test_user_threshold_still_ignores_one_or_two_seller_noise(self):
+        """用户门槛再低，1~2 家的零星单也不算市场（至少 3 家）。"""
+        tiers = ((0.03938, 2), (0.0396, 100))
+        v = view(tiers, 0.22, my_block=1, min_pct_of_mine=20)
+        self.assertAlmostEqual(v.ref_price, 0.0396, places=9)
+        self.assertEqual(v.ref_units, 100)
+
 
 class TestMyUnits(unittest.TestCase):
     """`my_units` 是"我这一整块挂单几家"的唯一定义（扣自己 / 判我占多数共用）。"""
