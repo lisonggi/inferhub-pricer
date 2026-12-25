@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import inferhub_pricer as ih
 import inferhub_pricer.safety as safety_mod
+from inferhub_pricer import feed
 from inferhub_pricer import pause as pause_mod
 from inferhub_pricer.control import Decision, Reason
 from inferhub_pricer.intent import WriteIntent
@@ -464,6 +465,73 @@ class TestSession(unittest.TestCase):
             session.tick()
         self.assertEqual(Store(state).estimate_raw("cc/m1"), first,
                          "没有新成交就不该反复 EWMA 同一份窗口数据")
+
+
+class TestProviderCalibration(unittest.TestCase):
+    """账号级校准：在售账号 × 每个模型的 pctOff -> {模型: {折扣: 我的账号数}}。"""
+
+    def _accounts(self):
+        return [
+            {"id": "a1", "upstreamSlug": "cc", "enabled": True,
+             "apiKeyCheckStatus": "ok"},
+            {"id": "a2", "upstreamSlug": "cc", "enabled": True,
+             "apiKeyCheckStatus": "ok"},
+            {"id": "a3", "upstreamSlug": "cc", "enabled": True,
+             "apiKeyCheckStatus": "ok",
+             "drainedUntil": "2099-01-01T00:00:00Z"},
+        ]
+
+    def _asks(self, pct=60.0):
+        return [{"upstreamModelId": "m1", "enabled": True, "pctOff": pct,
+                 "planBlockedProviderCount": 0, "substitutionPausedProviderCount": 0}]
+
+    def test_reads_only_active_accounts_and_counts_tiers(self):
+        hub = FakeHub(cards=[card([[2.0, 1]])], pool=pool(routable=2),
+                      accounts=self._accounts())
+        hub.provider_asks_data = {"a1": self._asks(60.0), "a2": self._asks(60.0),
+                                  "a3": self._asks(50.0)}
+        out = feed.read_my_tiers(hub, [card([[2.0, 1]])], pool(routable=2), cfg(),
+                                 now=time.time())
+        self.assertEqual(out, {"cc/m1": {60.0: 2}},
+                         "抽干的账号不算；同一个模型上的折扣档按账号数累加")
+
+    def test_skips_calibration_when_there_are_too_many_active_accounts(self):
+        hub = FakeHub(cards=[card([[2.0, 1]])], pool=pool(routable=2),
+                      accounts=self._accounts())
+        hub.provider_asks_data = {"a1": self._asks(60.0), "a2": self._asks(60.0)}
+        out = feed.read_my_tiers(hub, [card([[2.0, 1]])], pool(routable=2), cfg(),
+                                 now=time.time(), max_active=1)
+        self.assertEqual(out, {}, "在售号太多时不做逐账号查询（保护请求预算）")
+
+    def test_session_calibrates_only_after_a_model_looks_partial(self):
+        """扣掉的我比在售少 -> 下一拍才做账号级校准；稳态不多打接口。"""
+        rows = [row(pct=60.0)]
+        points = [(1.8, 100), (2.2, 10), (4.0, 2)]     # 在售 3、簿里我这一档只有 2
+        hub = FakeHub(market={}, cards=[card(points)], pool=pool(routable=3),
+                      asks=asks(rows))
+        hub.accounts_data = [
+            {"id": "a1", "upstreamSlug": "cc", "enabled": True,
+             "apiKeyCheckStatus": "ok"},
+            {"id": "a2", "upstreamSlug": "cc", "enabled": True,
+             "apiKeyCheckStatus": "ok"},
+            {"id": "a3", "upstreamSlug": "cc", "enabled": True,
+             "apiKeyCheckStatus": "ok"},
+        ]
+        hub.provider_asks_data = {"a1": self._asks(60.0), "a2": self._asks(60.0),
+                                  "a3": self._asks(60.0)}
+        state: dict = {}
+        clock = FakeClock()
+        session = PricingSession(hub, cfg(), state, LOG, clock=clock)
+        first = session.tick()
+        self.assertTrue(first["ok"])
+        self.assertEqual(session.calibrated_tiers(), {},
+                         "第一拍先按观察到的部分块决策，不额外打接口")
+        calls_after_first = hub.calls
+        clock.advance(5.0)
+        session.tick()
+        self.assertEqual(session.calibrated_tiers(), {"cc/m1": {60.0: 3}})
+        self.assertGreaterEqual(hub.calls - calls_after_first, 4,
+                                "账号列表 1 次 + 3 个在售账号各 1 次")
 
 
 class TestEvaluateIsShared(unittest.TestCase):

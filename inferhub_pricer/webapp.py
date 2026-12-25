@@ -1712,10 +1712,16 @@ class Console:
                 keep = tuple(x for x in recent
                              if x is not None and abs(float(x) - float(pct)) > 1e-9)[:4]
                 tier = prev.tier if (prev is not None and prev.pct_off == pct) else None
+                same_pct = (prev is not None and prev.pct_off is not None
+                            and abs(float(prev.pct_off) - float(pct)) < 1e-9)
                 store.put_model(ModelRecord(model_key, pct_off=pct, price=None,
                                             since=now, reason="manual",
                                             slug=slug, uuid=uuid,
-                                            prev_pcts=keep, tier=tier))
+                                            prev_pcts=keep, tier=tier,
+                                            effective_units=(prev.effective_units
+                                                             if prev is not None else None),
+                                            effective_pct=(prev.effective_pct
+                                                           if same_pct else None)))
                 store.put_manual(lock)
                 self.save_state()
             if mode == "permanent":
@@ -2071,6 +2077,8 @@ class Console:
             if rec is not None and rec.since:
                 mine_age = max(0.0, time.time() - float(rec.since))
             try:
+                tiers = (self.session.calibrated_tiers().get(model_key)
+                         if self.session is not None else None)
                 facts = sensing.build(
                     ask, card, None, model_key,
                     my_live=live.get(slug), also_mine=(row.get("myPctOff"),),
@@ -2079,7 +2087,10 @@ class Console:
                     prev_tier=(rec.tier if rec is not None else None),
                     prev_tier_pct=(rec.pct_off if rec is not None else None),
                     ref_min_pct_of_mine=self.cfg.get("ref_min_pct_of_mine"),
-                    ref_min_units=self.cfg.get("ref_min_units"))
+                    ref_min_units=self.cfg.get("ref_min_units"),
+                    effective_units=(rec.effective_units if rec is not None else None),
+                    effective_pct=(rec.effective_pct if rec is not None else None),
+                    my_tiers=tiers)
             except Exception:  # noqa: BLE001  一行的簿畸形不该拖垮整页
                 continue
             if facts is None:

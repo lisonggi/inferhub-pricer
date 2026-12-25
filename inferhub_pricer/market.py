@@ -296,6 +296,102 @@ def minus_me(tiers: Sequence[Tuple[float, int]],
     return tuple(units), removed
 
 
+def minus_me_tiers(tiers: Sequence[Tuple[float, int]],
+                   my_tiers: Sequence[Tuple[float, int]],
+                   block: int = 0,
+                   recent: Iterable[Optional[float]] = (),
+                   settle: bool = False) -> Tuple[Tiers, int]:
+    """按"我在每个价位配置了几个号"精确扣自己（平台账号级核对之后的扣法）。
+
+    平台按账号分批生效新价 / 每个模型只有一部分号实际挂出时，`minus_me` 那种
+    "只认一个装得下整块的档"会一档都认不出来。这里换成逐档有界扣：
+
+        `my_tiers`  = [(我的价位, 这个价位上配置了我的几个账号), ...]
+        每档最多扣 `min(配置数, 簿里这一档家数)`：
+          · 簿里家数 <= 配置数  -> 整档当成我的（可能只挂出去一部分号）
+          · 簿里家数 >  配置数  -> 只扣我的配置数，剩下的是同价对手
+
+    刚写完价簿还没刷新时（`recent` = 我最近写过的旧价）：在预算 `block` 内补扣
+    旧价那一档，但旧档家数必须 <= 1.5×block（对手的聚集档不会恰好只比我多一半）；
+    `settle` 时如果现价档已经扣满一整块、旧价档也正好是一整块的量级，再补扣一份
+    （同一块挂单被平台在旧价 + 现价各挂一份的中间态）。
+    """
+    units = [(float(p), int(c)) for p, c in (tiers or ()) if p and int(c or 0) > 0]
+    if not units:
+        return (), 0
+    budget = max(0, int(block or 0))
+
+    conf: list = []
+    for price, count in my_tiers or ():
+        try:
+            p, c = float(price), int(count)
+        except (TypeError, ValueError):
+            continue
+        if p <= 0 or c <= 0:
+            continue
+        for i, (ep, ec) in enumerate(conf):
+            if close_price(p, ep):
+                conf[i] = (ep, ec + c)
+                break
+        else:
+            conf.append((p, c))
+
+    removed = 0
+
+    def _take(price: float, want: int) -> int:
+        nonlocal removed
+        for i, (p, c) in enumerate(units):
+            if close_price(p, price):
+                take = min(int(want), c)
+                if take <= 0:
+                    return 0
+                removed += take
+                if c - take > 0:
+                    units[i] = (p, c - take)
+                else:
+                    units.pop(i)
+                return take
+        return 0
+
+    for price, count in conf:
+        n = count_at(units, price)
+        if n <= 0:
+            continue
+        _take(price, min(n, count))
+
+    if budget > 0 and recent:
+        limit = budget + max(1, budget // 2)
+        remaining = max(0, budget - min(budget, removed))
+        seen = [p for p, _ in conf]
+        for price in recent:
+            if price is None:
+                continue
+            try:
+                p = float(price)
+            except (TypeError, ValueError):
+                continue
+            if any(close_price(p, s) for s in seen):
+                continue
+            seen.append(p)
+            n = count_at(units, p)
+            if n <= 0 or n > limit:
+                continue
+            if remaining > 0:
+                take = min(remaining, n)
+            elif settle and n >= budget:
+                take = budget
+            else:
+                continue
+            got = _take(p, take)
+            remaining = max(0, remaining - got)
+            if removed >= 2 * budget:
+                break
+            if remaining <= 0 and not (settle and n >= budget):
+                break
+
+    return tuple(units), removed
+
+
 # ---------------------------------------------------------------------------
 # 剔掉恶意竞价（唯一的"防砸价"）
 # ---------------------------------------------------------------------------

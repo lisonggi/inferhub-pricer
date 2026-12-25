@@ -45,6 +45,29 @@ class TestModelRecord(unittest.TestCase):
         self.assertEqual(back.prev_pcts, (81.4, 81.1))
         self.assertEqual(back, rec)
 
+    def test_effective_units_survive_a_roundtrip(self):
+        """这个模型实际挂出去几个号是模型级观察值，必须随状态落盘。"""
+        rec = ModelRecord(model="cc/m1", pct_off=90.0, price=1.0, since=NOW,
+                          reason="match", slug="cc", uuid="u-1",
+                          effective_units=5, effective_pct=90.0)
+        back = ModelRecord.from_dict("cc/m1", rec.to_dict())
+        self.assertEqual(back.effective_units, 5)
+        self.assertEqual(back.effective_pct, 90.0)
+        self.assertEqual(back, rec)
+
+    def test_note_effective_updates_an_existing_record_only(self):
+        store = Store({})
+        self.assertFalse(store.note_effective("cc/m1", 5, 90.0),
+                         "没写过的模型不凭空造记录（写失败也不能留下）")
+        store.put_model(ModelRecord("cc/m1", pct_off=90.0, since=NOW,
+                                    reason="match", slug="cc", uuid="u-1"))
+        self.assertTrue(store.note_effective("cc/m1", 5, 90.0))
+        rec = store.model("cc/m1")
+        self.assertEqual(rec.effective_units, 5)
+        self.assertEqual(rec.effective_pct, 90.0)
+        self.assertEqual(rec.since, NOW, "观察值不改写价时间（不触发 settle）")
+        self.assertFalse(store.note_effective("cc/m1", 5, 90.0))
+
     def test_verify_failure_clears_the_just_wrote_marker(self):
         """平台没收下这次改价 -> 清掉"刚写过"的时间戳（下一轮立刻重试），并留下标记。"""
         store = Store({"models": {"cc/m1": {"pct_off": 94.3, "price": 0.57, "ts": NOW,

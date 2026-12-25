@@ -203,6 +203,7 @@ class Tick:
     changed_at: Dict[str, float] = field(default_factory=dict)
     notified: Dict[str, float] = field(default_factory=dict)
     seq: int = 0
+    calibrate: bool = False        # 有模型"扣掉的我比在售少" -> 下一拍做一次账号级核对
 
     def next_seq(self) -> int:
         self.seq += 1
@@ -226,6 +227,7 @@ class Context:
     now: float
     tick: Tick
     policy: Policy
+    my_tiers: Dict[str, Dict[float, int]] = field(default_factory=dict)
 
 
 class Pricing:
@@ -357,9 +359,21 @@ class Pricing:
                               prev_tier_pct=(prev_rec.pct_off if prev_rec is not None
                                              else None),
                               ref_min_pct_of_mine=p.get("ref_min_pct_of_mine"),
-                              ref_min_units=p.get("ref_min_units"))
+                              ref_min_units=p.get("ref_min_units"),
+                              effective_units=(prev_rec.effective_units
+                                               if prev_rec is not None else None),
+                              effective_pct=(prev_rec.effective_pct
+                                             if prev_rec is not None else None),
+                              my_tiers=(ctx.my_tiers or {}).get(model_key))
         if facts is None:
             return None
+        if ctx.live and facts.effective_units is not None:
+            # 记住"这个模型上实际挂出去几个号"：下一拍扣自己用这个模型的块，
+            # 不再拿账号池的全局在售数硬套（平台按模型/账号分批生效）。
+            ctx.store.note_effective(model_key, facts.effective_units,
+                                     facts.effective_pct)
+        if facts.self_uncertain:
+            ctx.tick.calibrate = True
         lock = ctx.store.manual(model_key, now)
         if lock is not None:
             facts.manual_pct = lock.pct_off

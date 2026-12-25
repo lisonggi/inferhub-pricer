@@ -80,9 +80,15 @@ class WriteQueue:
                               uuid=item.uuid, prev_pcts=item.prev_pcts,
                               tier=item.tier)
             if old is not None:
-                # 回读失败的计数要跨"重发"保留：成功校验一次才清零（Store.verify_ok）
+                # 回读失败的计数要跨"重发"保留：成功校验一次才清零（Store.verify_ok）；
+                # 这个模型的有效块是模型级的观察值，换价不丢（effective_pct 只在
+                # 价格没变时还算"现价档的观察"）。
+                same_pct = (old.pct_off is not None
+                            and abs(float(old.pct_off) - float(item.target)) < 1e-9)
                 rec = replace(rec, verify_fail=old.verify_fail,
-                              verify_fails=old.verify_fails)
+                              verify_fails=old.verify_fails,
+                              effective_units=old.effective_units,
+                              effective_pct=(old.effective_pct if same_pct else None))
             store.put_model(rec)
             self.log.info(item.line + "   [已下发]", sse=False)
         return written

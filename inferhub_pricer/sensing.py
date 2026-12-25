@@ -36,7 +36,7 @@ from typing import Optional, Sequence, Tuple
 
 from . import market as market_mod
 from .ladder import parse_price_points
-from .price import price_of
+from .price import close_price, price_of
 
 
 def f(value) -> Optional[float]:
@@ -101,6 +101,9 @@ class ModelFacts:
     market_note: str = ""                   # 判定说明（人话）
     removed: int = 0                        # 从簿里扣掉了几家（我自己；只用于日志）
     my_block: int = 0                       # 我这一整块挂单有几家（= 在售账号数，扣自己用的口径）
+    effective_units: Optional[int] = None   # 这个模型上我实际挂出去几个号（观察值）
+    effective_pct: Optional[float] = None   # 在哪个折扣价上观察到的（部分块才有值）
+    self_uncertain: bool = False            # 扣掉的我比在售数少：可能需要账号级核对
     stale: int = 0                          # 剔掉几个"接不了单"的陈旧价位（只用于日志）
     rivals_at_mine: Optional[int] = None
     book_synced: Optional[bool] = None      # 簿里现价那一档确实是我的块（= 在售数装得下）
@@ -157,7 +160,10 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
           prev_tier: Optional[int] = None,
           prev_tier_pct: Optional[float] = None,
           ref_min_pct_of_mine: Optional[float] = None,
-          ref_min_units: Optional[int] = None) -> Optional[ModelFacts]:
+          ref_min_units: Optional[int] = None,
+          effective_units: Optional[int] = None,
+          effective_pct: Optional[float] = None,
+          my_tiers: Optional[dict] = None) -> Optional[ModelFacts]:
     """平台行 -> ModelFacts。返回 None 表示这个模型没法定价（官方价缺失）。
 
     参数
@@ -168,6 +174,9 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
         my_total   我这个 upstream 的账号总数（在售读不到时按它扣）
         prev_tier  写这次价之前，簿里"这个价"那一档有几家（不含我）。和现在的人数一比，
                    就知道平台有没有把我这一整块挂到新价上（涨了 = 挂上了）。
+        effective_units / effective_pct
+                   上一拍观察到的"这个模型实际挂出去几个号"（按模型，不是全局在售数）
+        my_tiers   账号级核对：{折扣%: 我的账号数}（在售账号 × /publisher/providers/{id}/asks）
     """
     official = f(row.get("officialInputPerMtok"))
     if official is None or official <= 0:
@@ -222,40 +231,99 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
     prev_prices = tuple(price_of(official, p) for p in also_mine if p is not None)
     mine = (my_ask, *prev_prices)          # 现价在前，最近写过的价在后
 
-    block = live_block
-    # 稳定状态下这一档装不下我全部在售号（这个模型上可能只挂出去一部分号）：
-    # 拆不开就别猜 —— **整档当成我的扣掉**。方向是主力档往上移（抬价），不亏钱；
-    # 反过来把这一档留成"对手"，主力档就是我自己的价，然后跟着自己的影子往下让。
-    #
-    # 刚写完价的 90 秒里本来不缩小（簿慢一拍，怕把对手的同价聚集档当成我的），
-    # 但**家数只比我这一整块少一点点**（账号池/簿刷新差几家）时必须缩小：
-    # 2026-12-15 线上在售 359、簿里 358 —— 认不出我，主力档=我的价，"压价"每拍往下让 0.1。
-    #
-    # 2026-12-25 线上（deepseek-v4.1-flash，在售 11）：平台按账号分批生效新价，簿里现价
-    # 那一档只有 4 家（我的 4 个号），旧价/其他价没有能装下整块的一档。刚写完的 90 秒里
-    # 原逻辑不缩小 -> 4 家自己的号留在对手簿里成了主力档 -> 每拍追着自己往下让 0.1pp。
-    # 修正：只要**没有一档装得下我的整块**，现价这一档（>0 家）就整档当成我的扣掉；
-    # `published=False`（写价那一刻这一档没涨，是原来那批同价对手）仍然不动。
-    if my_ask and 0 < at_mine < live_block:
-        tolerance = max(1, int(math.ceil(live_block * MY_BLOCK_TOLERANCE_PCT)))
-        nearly_mine = at_mine >= live_block - tolerance
-        candidate_prices = [my_ask] + [
-            price_of(official, p) for p in also_mine if p is not None]
-        full_holder = any(
-            p and market_mod.count_at(book, p) >= live_block
-            for p in candidate_prices)
-        if nearly_mine or (not full_holder and published is not False):
-            block = at_mine
+    # ---- 这个模型上"我实际挂出去几个号" ---------------------------------
+    # 账号池的 routable 是账号级口径；一个模型可能只有一部分号实际挂出（额度按模型
+    # 消耗）。平台没有每模型有效数，只能用两样东西推：
+    #   1) 账号级核对（my_tiers：在售账号 × 每个模型的 pctOff -> 每档我有几个号）；
+    #   2) 上一拍观察到的这个模型的有效块（effective_units / effective_pct）。
+    tier_cfg: dict = {}
+    for raw_pct, raw_count in (my_tiers or {}).items():
+        try:
+            pct = round(float(raw_pct), 1)
+            cnt = int(raw_count)
+        except (TypeError, ValueError):
+            continue
+        if pct > 0 and cnt > 0:
+            tier_cfg[pct] = tier_cfg.get(pct, 0) + cnt
+    configured = [(price_of(official, p), c) for p, c in sorted(tier_cfg.items())]
+    configured_total = sum(tier_cfg.values())
+    configured_at_current = bool(my_ask and any(
+        close_price(pr, my_ask) for pr, _ in configured))
+
+    eff_prev = None
+    if effective_units is not None:
+        try:
+            eff_prev = int(effective_units)
+        except (TypeError, ValueError):
+            eff_prev = None
+    if eff_prev is not None and (eff_prev <= 0 or eff_prev > live_block):
+        eff_prev = None
+    known_current_prev = bool(
+        eff_prev is not None and effective_pct is not None and my_pct is not None
+        and abs(float(effective_pct) - float(my_pct)) < 0.05)
+
+    candidate_prices = [p for p in (my_ask, *prev_prices) if p]
+    if configured:
+        candidate_prices.extend(pr for pr, _ in configured)
+    full_holder_live = any(
+        market_mod.count_at(book, p) >= live_block for p in candidate_prices)
+
+    eff_obs: Optional[int] = None
+    if my_live is not None and int(my_live) > 0 and my_ask:
+        if configured_total > 0:
+            # 账号级核对：逐档看"配置了几个、簿里这一档有几家"。
+            listed = sum(min(c, market_mod.count_at(book, pr))
+                         for pr, c in configured)
+            if listed > 0:
+                eff_obs = min(live_block, configured_total, listed)
+        elif at_mine >= live_block:
+            eff_obs = live_block
+        elif at_mine > 0:
+            tolerance = max(1, int(math.ceil(live_block * MY_BLOCK_TOLERANCE_PCT)))
+            nearly_mine = at_mine >= live_block - tolerance
+            if nearly_mine or (not full_holder_live
+                               and (published is not False or known_current_prev)):
+                eff_obs = at_mine
+
+    if eff_obs is not None:
+        effective = eff_obs
+    elif configured_total > 0:
+        # 有账号级核对：以"这个模型上配置了我的几个在售号"为上限（比上一拍观察值新）。
+        effective = min(live_block, configured_total)
+    elif eff_prev is not None:
+        effective = eff_prev
+    else:
+        effective = live_block
+    if configured_total > 0:
+        effective = min(effective, configured_total)
+    block = max(1, min(live_block, effective)) if effective and effective > 0 else live_block
+
+    # 有效块在哪个价位观察到的：只有"小于在售数"的部分块才记价位 —— 整块挂上去时
+    # 记了价位会让下一拍的 published=False（簿慢一拍）被误判成"现价这一档就是我的"。
+    if eff_obs is not None and eff_obs < live_block:
+        eff_pct_out: Optional[float] = my_pct
+    elif eff_prev is not None and effective == eff_prev and eff_prev < live_block:
+        eff_pct_out = effective_pct
+    else:
+        eff_pct_out = None
+    known_current = bool(
+        configured_at_current
+        or (eff_pct_out is not None and my_pct is not None
+            and abs(float(eff_pct_out) - float(my_pct)) < 0.05)
+        or (block < live_block and at_mine > 0 and at_mine == block))
 
     if not my_ask:
         book_synced, rivals_at_mine = None, None
-    elif published is False:
+    elif published is False and not known_current:
         # 写价那一刻这一档没涨 = 那还是原来那批同价对手，我的块还在旧价上（簿慢一拍）。
         # 只报"不知道"，**绝不报"簿里没我"** —— 那是正常的 40~60 秒延迟。
         book_synced, rivals_at_mine = None, None
-    elif at_mine >= live_block:
+    elif at_mine > block:
+        book_synced = True
+        rivals_at_mine = at_mine - block
+    elif at_mine == block and block >= live_block:
         book_synced = True                     # 这一档装得下我全部在售号
-        rivals_at_mine = max(0, at_mine - live_block)
+        rivals_at_mine = 0
     elif settle:
         # 刚写完（≤90 秒）：簿 40~60 秒才刷新，这段时间里现价那一档本来就可能还没我 ——
         # 只报"不知道"，**绝不报"簿里没我"**。
@@ -269,9 +337,21 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
         book_synced = False if at_mine == 0 else None
         rivals_at_mine = None
 
-    rival, removed = market_mod.minus_me(
-        book, mine, block, my_total=None, settle=settle,
-        mine_published=published)
+    if configured or known_current:
+        # 有账号级核对 / 已知现价档是部分自块：逐档有界扣自己。
+        my_tier_prices = list(configured)
+        if my_ask and not configured_at_current and known_current and block < live_block:
+            my_tier_prices.append((my_ask, block))
+        rival, removed = market_mod.minus_me_tiers(
+            book, my_tier_prices, block=block,
+            recent=(my_ask, *prev_prices), settle=settle)
+    else:
+        # 没核对：还是只认一个"装得下整块"的档；已知现价档是部分自块时，
+        # 不要被 published=False 拉去扣旧价档的对手聚集档。
+        mine_published = True if known_current else published
+        rival, removed = market_mod.minus_me(
+            book, mine, block, my_total=None, settle=settle,
+            mine_published=mine_published)
     # 我的写入还没生效时（额度抽干 / 冷却），簿里某一档其实是我自己 —— 按
     # "最近写过的价 + 家数不超过我的账号总数 + 家数够我整块一半 + 最多只丢一档"认出来剔掉，
     # 否则它会变成主力档；但只按"<=账号总数"删会把对手在我的历史价上的聚集档也误删
@@ -288,7 +368,10 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
             rival, current=my_ask,
             recent=(price_of(official, p) for p in also_mine if p is not None),
             my_total=my_total,
-            my_block=market_mod.my_units(my_live, my_total))
+            my_block=block)
+    self_uncertain = bool(
+        my_live is not None and int(my_live) > 0 and my_ask
+        and removed < live_block)
     # 剔掉接不了单的死挂单（额度抽干 / 冷却）。平台自己报了"最便宜的活跃价"，
     # 簿里比它便宜 1pp 以上的档是死挂单 —— 但只允许它剔"零星的一小撮"：
     # 剔之前后主力档如果挪了 2.5pp 以上，说明这个字段说的不是这本簿（抽风），整体不剔。
@@ -339,6 +422,9 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
         market_flag=view.flag, market_note=view.note,
         removed=removed, stale=stale,
         my_block=block,
+        effective_units=effective,
+        effective_pct=eff_pct_out,
+        self_uncertain=self_uncertain,
         rivals_at_mine=rivals_at_mine, book_synced=book_synced,
         market_min=f((market_row or {}).get("minAskIn")),
         max_ask_price=f(row.get("maxAskIn")),

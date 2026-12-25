@@ -43,6 +43,10 @@ RECHECK_EVERY = 600.0       # 账号重探的检查间隔（真正是否重探�
 # 账号池多旧就不能再用来决策：`routable` 是"扣自己"的唯一依据，用一份过期的
 # （比如 42 而实际是 199）会把 157 个自己的号留在簿里 -> 主力档变成我自己。
 POOL_FRESH_SECONDS = 180.0
+# 账号级核对（逐在售账号读每个模型的 pctOff）：只在"扣掉的我比在售数少"时触发；
+# 同一份核对 60 秒内不重复查，5 分钟后过期（账号/模型配额一直在变）。
+CALIBRATE_EVERY = 60.0
+CALIBRATE_TTL = 300.0
 
 # 实时模式的策略：写去重（目标与上次写成功的价相同就不发）、统计量只在新成交时更新、
 # 日志只记变化、同类告警 10 分钟一条。
@@ -88,6 +92,10 @@ class PricingSession:
         self._last_recheck = 0.0
         self._rechecking = False
         self._n = 0
+        # 账号级核对：model_key -> {pctOff: 我的在售账号数}（见 feed.read_my_tiers）
+        self._my_tiers: Dict[str, Dict[float, int]] = {}
+        self._my_tiers_at = 0.0
+        self._calibrate_due = False
         self.on_save: Optional[Callable[[], None]] = None
         self.on_mine: Optional[Callable[[dict, dict], None]] = None
         # 账号池（= 在售数）每拍都读，直接递给界面 —— 别让状态条的「在售」比行上的慢 6 秒
@@ -161,6 +169,9 @@ class PricingSession:
 
         store = Store(self.state)
         ups = feed.upstreams(self._cards, self._pool, self.cfg)
+        if self._calibrate_due:
+            self._calibrate_due = False
+            self._maybe_calibrate(ups, now)
         # 换档位 = 一条新指令：解锁**变了的那个平台**的手动价。
         # 演练模式下也要对齐：否则你在演练里换的档位被记成"没处理"，等切到实盘
         # 第一拍才一起补上 —— 那一刻会把你这期间手动锁定的价全解掉，看起来就是
@@ -192,11 +203,14 @@ class PricingSession:
                           by_upid=by_upid, market=self._market, my_live=meta.get("my_live"),
                           my_total=meta.get("my_total"), store=store, sales=self._sales,
                           live=self._live(), now=now,
-                          tick=tick, policy=self.policy)
+                          tick=tick, policy=self.policy,
+                          my_tiers=self.calibrated_tiers())
             for row in (tab.get("asks") or []):
                 result = self.pricing.evaluate(row, ctx)
                 if result is not None:
                     rows.append(result.row())
+        if tick.calibrate:
+            self._calibrate_due = True
 
         ledger_fresh = self.clock() - self._sales_at < 1.0
         written = self.writes.apply(tick.pending, store)
@@ -214,6 +228,43 @@ class PricingSession:
             self.on_rows(rows)
         return {"ok": True, "rows": len(rows), "written": written, "verify": verify,
                 "latency_ms": self.stats["latencyMs"]}
+
+    # -- 账号级核对 ----------------------------------------------------------
+    def calibrated_tiers(self) -> Dict[str, Dict[float, int]]:
+        """还在有效期内的账号级核对（过期就当作没有，下一拍按需重查）。"""
+        if not self._my_tiers:
+            return {}
+        if self.clock() - self._my_tiers_at > CALIBRATE_TTL:
+            return {}
+        return self._my_tiers
+
+    def _maybe_calibrate(self, ups: dict, now: float) -> None:
+        """某模型"扣掉的我比在售数少" -> 查一次在售账号 × 每个模型的 pctOff。
+
+        只在在售号不多时做（见 `feed.PROVIDER_CALIBRATE_MAX`），并且 60 秒最多一次；
+        失败不影响这一拍（沿用旧核对 / 观察到的有效块）。
+        """
+        if self._my_tiers_at and now - self._my_tiers_at < CALIBRATE_EVERY:
+            return
+        active = 0
+        for meta in ups.values():
+            try:
+                active += int(meta.get("my_live") or 0)
+            except (TypeError, ValueError):
+                pass
+        if active <= 0 or active > feed.PROVIDER_CALIBRATE_MAX:
+            return
+        self._my_tiers_at = now
+        try:
+            tiers = feed.read_my_tiers(self.hub, self._cards, self._pool, self.cfg,
+                                       now=now, workers=2, log=self.log)
+        except Exception as e:                # noqa: BLE001
+            self.log.warn(f"账号级核对失败（不影响定价）: {type(e).__name__}: {e}")
+            return
+        if tiers:
+            self._my_tiers = tiers
+            self.log.info(f"账号级核对：{len(tiers)} 个模型，"
+                          f"在售 {active} 个号（逐账号 pctOff）")
 
     # -- 读 ----------------------------------------------------------------
     def _read_phase(self, workers: int) -> None:

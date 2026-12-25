@@ -18,7 +18,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from inferhub_pricer.market import (DUMP_OUTLIER_RATIO, THIN_MIN_UNITS, collapse,
-                                   drop_my_stale, drop_stale, my_units, tick_of, view)
+                                   drop_my_stale, drop_stale, minus_me_tiers,
+                                   my_units, tick_of, view)
 
 
 class TestTick(unittest.TestCase):
@@ -337,6 +338,44 @@ class TestDropMyStale(unittest.TestCase):
         self.assertIsNone(v.ref_price)
         self.assertEqual((v.floor_units, v.ref_units, v.thin_units, v.sellers), (0, 0, 0, 0))
         self.assertEqual(v.flag, "")
+
+
+class TestMinusMeTiers(unittest.TestCase):
+    """账号级校准后的扣自己：按"每个价位上配置了我的几个号"逐档有界扣。"""
+
+    def test_each_configured_tier_is_deducted_by_its_own_count(self):
+        """平台按账号分批生效：2 个号在 90.1、3 个号还在 90.0 -> 两档各扣各的。"""
+        book = ((1.485, 2), (1.50, 5), (1.515, 100))
+        kept, removed = minus_me_tiers(book, [(1.485, 2), (1.50, 3)], block=5)
+        self.assertEqual(removed, 5)
+        self.assertEqual(kept, ((1.50, 2), (1.515, 100)), "每档只扣我配置的数，同价对手留下")
+
+    def test_partial_tier_is_whole_mine(self):
+        """配置了 6 个号，簿里现价档只有 5 家 -> 整档都是我的（只挂出去 5 个）。"""
+        book = ((1.50, 5), (1.505, 19), (1.515, 2388))
+        kept, removed = minus_me_tiers(book, [(1.50, 6)], block=5)
+        self.assertEqual(removed, 5)
+        self.assertEqual(kept, ((1.505, 19), (1.515, 2388)))
+
+    def test_lag_old_tier_is_deducted_but_opponent_cluster_is_not(self):
+        """簿还没刷新：配置的新价档不在簿里，旧价档 7 家 = 我 6 + 1 对手 -> 扣 6。"""
+        book = ((1.50, 7), (1.505, 19))
+        kept, removed = minus_me_tiers(book, [(1.485, 6)], block=6,
+                                       recent=(1.50,), settle=True)
+        self.assertEqual(removed, 6)
+        self.assertEqual(kept, ((1.50, 1), (1.505, 19)))
+        # 旧价档 19 家 > 1.5×6 -> 对手聚集档，绝不碰
+        kept2, removed2 = minus_me_tiers(((1.50, 19),), [(1.485, 6)], block=6,
+                                         recent=(1.50,), settle=True)
+        self.assertEqual((removed2, kept2), (0, ((1.50, 19),)))
+
+    def test_settle_duplicate_copy_is_deducted_once_more(self):
+        """同一块挂单被平台在旧价 + 现价各挂一份：两档都扣我这一份。"""
+        book = ((1.50, 6), (1.485, 6))
+        kept, removed = minus_me_tiers(book, [(1.485, 6)], block=6,
+                                       recent=(1.50,), settle=True)
+        self.assertEqual(removed, 12)
+        self.assertEqual(kept, ())
 
 
 class TestFlag(unittest.TestCase):

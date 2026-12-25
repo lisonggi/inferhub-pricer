@@ -85,6 +85,14 @@ class ModelRecord:
     # 涨了 ≈ 我这一整块 = 已经挂上；没变 = 还是那批同价对手，我这一块还在旧价上。
     # （2026-12-02 线上：这一条没记住，主力档 67.8% ↔ 50.1% 16 秒一个来回。）
     tier: Optional[int] = None
+    # 这个模型上**实际挂出去**的我的账号数（观察值，不是账号池的全局在售数）：
+    # 平台按模型/账号分批生效，一个模型可能只挂出去一部分号（2026-12-25 线上
+    # `cbmi/kimi-k3.1-pro`：在售 6、簿里我那一档只有 5 家）。每拍从簿里观察更新；
+    # 扣自己 / 判"我占多数"都用这个模型自己的块，不再拿全局在售数硬套。
+    effective_units: Optional[int] = None
+    # 上面这个观察值是在我哪个折扣价上看到的（只记"小于在售数"的部分块；
+    # 用来认出"现价这一档就是我的部分账号"，别被旧价档的对手聚集档吸走）。
+    effective_pct: Optional[float] = None
 
     def to_dict(self) -> dict:
         out = {"pct_off": self.pct_off, "price": self.price, "ts": self.since,
@@ -97,6 +105,10 @@ class ModelRecord:
             out["prev_pcts"] = list(self.prev_pcts)
         if self.tier is not None:
             out["tier"] = int(self.tier)
+        if self.effective_units is not None:
+            out["effective_units"] = int(self.effective_units)
+        if self.effective_pct is not None:
+            out["effective_pct"] = float(self.effective_pct)
         return out
 
     @classmethod
@@ -110,13 +122,17 @@ class ModelRecord:
             if value is not None:
                 recent.append(float(value))
         tier = _f(d.get("tier"))
+        eff = _i(d.get("effective_units"))
+        eff_pct = _f(d.get("effective_pct"))
         return cls(model=model, pct_off=_f(d.get("pct_off")), price=_f(d.get("price")),
                    since=float(_f(d.get("ts")) or 0.0), reason=str(d.get("reason") or ""),
                    slug=str(d.get("slug") or ""), uuid=str(d.get("uuid") or ""),
                    verify_fail=_f(d.get("verify_fail")),
                    verify_fails=int(_f(d.get("verify_fails")) or 0),
                    prev_pcts=tuple(recent[:4]),
-                   tier=None if tier is None else int(tier))
+                   tier=None if tier is None else int(tier),
+                   effective_units=None if eff is None else int(eff),
+                   effective_pct=None if eff_pct is None else float(eff_pct))
 
 
 MANUAL_MODES = ("countdown", "until", "permanent")
@@ -335,6 +351,22 @@ class Store:
 
     def put_model(self, rec: ModelRecord) -> None:
         self._write("models")[rec.model] = rec.to_dict()
+
+    def note_effective(self, model: str, units: Optional[int], pct: Optional[float]) -> bool:
+        """记下这个模型上观察到的"我实际挂出去几个号"（只改这两个字段）。
+
+        只在已有记录时更新：没有记录说明这个模型还没写过价，观察值留在内存里给
+        本拍决策用就够了 —— 不要凭空给没写过的模型造一条记录（写失败时也不能留）。
+        返回是否真的改了（调用方不必关心）。
+        """
+        rec = self.model(model)
+        if rec is None:
+            return False
+        new = replace(rec, effective_units=units, effective_pct=pct)
+        if new == rec:
+            return False
+        self.put_model(new)
+        return True
 
     def verify_ok(self, model: str) -> None:
         rec = self.model(model)

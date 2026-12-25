@@ -511,6 +511,80 @@ class TestBookNotUpdated(unittest.TestCase):
         self.assertIsNone(f.rivals_at_mine, "我还没挂到 95.0，那一档不是我的对手数")
 
 
+class TestPartialOwnBlock(unittest.TestCase):
+    """2026-12-25 线上：kimi-k3.1-pro / deepseek-v4.1-flash 在售 6~11，平台簿里我那一档
+    只有 4~6 家（每个模型有效挂出的号不一样 / 新价按账号分批生效）—— 自己和自己打架。"""
+
+    OFFICIAL = 2.0
+
+    def _row(self, pct=90.0):
+        return {"officialInputPerMtok": str(self.OFFICIAL), "pctOff": str(pct),
+                "askInputPerMtok": str(round(price_of(self.OFFICIAL, pct), 8)),
+                "enabled": True}
+
+    def _book(self, mine=5, rival=19):
+        return [[round(price_of(self.OFFICIAL, 90.0), 8), mine],
+                [round(price_of(self.OFFICIAL, 89.9), 8), rival],
+                [round(price_of(self.OFFICIAL, 89.8), 8), 2388]]
+
+    def test_calibrated_partial_tier_is_removed_and_price_holds(self):
+        """账号级校准说 6 个号都在 90.0%，簿里现价档只有 5 家：
+        整档 5 家都是我的 -> 扣掉 -> 主力档落到 89.9%（19 家）-> 压价一格正好是
+        现价 90.0% -> 不动（不会再追自己写到 90.1 再写回来）。"""
+        facts = sensing.build(
+            self._row(90.0), {"pricePointsIn": self._book()}, {}, "cbcn/kimi-k3.1-pro",
+            my_live=6, my_total=117, mine_age=5.0, sales={},
+            prev_tier=5, prev_tier_pct=90.0,
+            my_tiers={90.0: 6}, ref_min_pct_of_mine=20.0)
+        self.assertEqual(facts.removed, 5)
+        self.assertEqual(facts.effective_units, 5)
+        self.assertEqual(facts.effective_pct, 90.0)
+        kept = {round(pct_of(self.OFFICIAL, p), 1): c for p, c in facts.rival_book}
+        self.assertEqual(kept.get(90.0, 0), 0, "自己的部分块不能留在对手簿里")
+        self.assertAlmostEqual(pct_of(self.OFFICIAL, facts.ref_price), 89.9, places=1)
+        self.assertEqual(facts.ref_units, 19)
+        p = resolve({"strategy_target": "ref", "strategy_action": "cut",
+                     "strategy_unit": "pct", "max_pct_off": 99.0},
+                    "cbcn/kimi-k3.1-pro")
+        d = control.decide(facts, None, p)
+        self.assertNotEqual(d.action, control.SET, "压价一格就是现价，必须停住")
+
+    def test_observed_effective_units_stops_old_opponent_cluster_stealing_me(self):
+        """没有校准（过期）时用上一拍观察到的有效块 5：旧价 90.1% 有 19 家对手，
+        即使 published=False 也必须扣现价这一档，不能去扣对手聚集档。"""
+        book = self._book()
+        book.insert(0, [round(price_of(self.OFFICIAL, 90.1), 8), 19])
+        facts = sensing.build(
+            self._row(90.0), {"pricePointsIn": book}, {}, "cbcn/kimi-k3.1-pro",
+            my_live=11, my_total=117, also_mine=(90.1,), mine_age=5.0, sales={},
+            prev_tier=5, prev_tier_pct=90.0,
+            effective_units=5, effective_pct=90.0,
+            ref_min_pct_of_mine=20.0)
+        self.assertEqual(facts.removed, 5)
+        kept = {round(pct_of(self.OFFICIAL, p), 1): c for p, c in facts.rival_book}
+        self.assertEqual(kept.get(90.0, 0), 0, "现价档自己的 5 个号扣干净")
+        self.assertEqual(kept.get(90.1), 19, "旧价档的对手聚集档一家都不能动")
+        self.assertAlmostEqual(pct_of(self.OFFICIAL, facts.ref_price), 90.1, places=1,
+                               msg="对手确实站在更便宜的 90.1% 上，主力档可以是它；"
+                                   "绝不能是 90.0% 我自己")
+
+
+    def test_fresh_calibration_overrides_an_older_smaller_effective_block(self):
+        """在售号恢复变多（11 个）时，上一拍记的有效块 2 不能把新账压住：
+        账号级核对说 11 个号都配置在 90.0%，簿里还在旧价 90.1%×11 -> 整块 11 扣掉。"""
+        book = [[round(price_of(self.OFFICIAL, 90.1), 8), 11],
+                [round(price_of(self.OFFICIAL, 89.9), 8), 19]]
+        facts = sensing.build(
+            self._row(90.0), {"pricePointsIn": book}, {}, "cbcn/kimi-k3.1-pro",
+            my_live=11, my_total=117, also_mine=(90.1,), mine_age=30.0, sales={},
+            effective_units=2, effective_pct=90.0,
+            my_tiers={90.0: 11}, ref_min_pct_of_mine=20.0)
+        self.assertEqual(facts.removed, 11)
+        kept = {round(pct_of(self.OFFICIAL, p), 1): c for p, c in facts.rival_book}
+        self.assertEqual(kept.get(90.1, 0), 0)
+        self.assertAlmostEqual(pct_of(self.OFFICIAL, facts.ref_price), 89.9, places=1)
+
+
 class TestBookLagOneStep(unittest.TestCase):
     """簿永远慢一拍：刚写完新价，簿里我的整块还在**旧价**那一档。
 

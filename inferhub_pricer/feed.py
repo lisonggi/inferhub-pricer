@@ -20,6 +20,10 @@ SALES_WINDOW = 30 * 60            # 成交窗口：最近这么久内有成交�
 LEDGER_KEEP = 4000
 LEDGER_MAX_PAGES = 12             # 一轮最多翻几页（平台一页 100 行）
 LEDGER_MIN_PAGES = 2
+# 账号级核对（逐个在售账号读 /publisher/providers/{id}/asks）：只在在售号不多、
+# 且某模型"扣掉的我比在售数少"时才做。一个号一次请求，在售 20 个就是 20 次；
+# 号很多（几百）时绝不能全查（平台 100 次/分钟，会被 429 拖垮）。
+PROVIDER_CALIBRATE_MAX = 20
 
 
 def ts(value) -> Optional[float]:
@@ -87,6 +91,76 @@ def read_asks(hub, slugs: List[str], workers: int = 1) -> Dict[str, dict]:
         if isinstance(tab, Exception) or tab is None:
             continue
         out[slug] = tab
+    return out
+
+
+def read_my_tiers(hub, cards: List[dict], pool: dict, cfg: dict, *,
+                  now: Optional[float] = None, workers: int = 1,
+                  max_active: int = PROVIDER_CALIBRATE_MAX,
+                  log: Optional[Log] = None) -> Dict[str, Dict[float, int]]:
+    """在售账号 × 每个模型 -> `{model_key: {pctOff: 我的账号数}}`（账号级核对）。
+
+    平台没有"每个账号每个模型是否真的实际挂出"的字段，但 `/publisher/providers/{id}/asks`
+    给了每个账号在每个模型上当前的 `pctOff` / `enabled`。把**在售**账号（账号池的
+    routable 口径）逐个读一遍，就能知道每个模型上我有几个号配置在哪个价位 ——
+    平台按账号分批生效新价 / 只挂出去一部分号时，按档位精确扣自己，不再靠猜。
+
+    成本与边界：
+      · 只读在售账号（不是全部 100+ 个号）；在售超过 `max_active` 直接不查；
+      · 只在"某模型扣掉的我比在售数少"时才由调度器触发（不增加稳态请求量）；
+      · 任一账号读失败只少算那个账号，不影响其它账号。
+    """
+    from .concurrent import gather
+    from .pool import classify
+
+    now = time.time() if now is None else float(now)
+    ups = upstreams(cards, pool, cfg)
+    try:
+        rows = hub.providers_all()
+    except Exception as e:                    # noqa: BLE001
+        if log is not None:
+            log.warn(f"账号级核对：读账号列表失败（跳过本轮核对）: {e}")
+        return {}
+    active = []
+    for r in rows or []:
+        if not isinstance(r, dict) or not r.get("id"):
+            continue
+        slug = r.get("upstreamSlug")
+        if slug not in ups:
+            continue
+        if classify(r, now).get("onsale"):
+            active.append(r)
+    if not active or len(active) > max_active:
+        return {}
+    got = gather({str(r["id"]): (lambda pid=str(r["id"]): hub.provider_asks(pid))
+                  for r in active}, workers)
+    out: Dict[str, Dict[float, int]] = {}
+    for r in active:
+        slug = r.get("upstreamSlug")
+        prefix = (ups.get(slug) or {}).get("prefix")
+        if not prefix:
+            continue
+        asks = got.get(str(r["id"]))
+        if isinstance(asks, Exception) or not asks:
+            continue
+        for a in asks:
+            if not isinstance(a, dict) or not a.get("enabled"):
+                continue
+            try:
+                if int(a.get("planBlockedProviderCount") or 0) > 0:
+                    continue
+                if int(a.get("substitutionPausedProviderCount") or 0) > 0:
+                    continue
+            except (TypeError, ValueError):
+                pass
+            upid = a.get("upstreamModelId")
+            pct = _f(a.get("pctOff"))
+            if not upid or pct is None:
+                continue
+            key = f"{prefix}/{upid}"
+            bucket = out.setdefault(key, {})
+            pct = round(float(pct), 1)
+            bucket[pct] = int(bucket.get(pct, 0)) + 1
     return out
 
 
