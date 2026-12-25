@@ -145,8 +145,15 @@ class FakeHub:
         wanted = {str(i) for i in (ids or ())}
         return {k: copy.deepcopy(v) for k, v in self.windows_data.items() if k in wanted}
 
-    def add_providers(self, slug, keys, label_prefix=""):
+    def add_providers(self, slug, keys, label_prefix="", proxy="",
+                      proxy_fallback=None, probe_model="",
+                      monthly_spend_cap_usdc=None):
         self.calls += 1
+        proxy = str(proxy or "").strip()
+        self.add_args = {"slug": slug, "keys": keys, "label_prefix": label_prefix,
+                         "proxy": proxy, "proxy_fallback": proxy_fallback,
+                         "probe_model": probe_model,
+                         "monthly_spend_cap_usdc": monthly_spend_cap_usdc}
         lines = [x for x in (keys or "").splitlines() if x.strip()]
         results = []
         for line in lines:
@@ -154,11 +161,57 @@ class FakeHub:
             self.accounts_data.append({
                 "id": pid, "displayName": label_prefix or "acc",
                 "upstreamSlug": slug, "enabled": True, "apiKeyCheckStatus": "ok",
-                "observedUsedPct": 0, "enabledModelCount": 1})
+                "observedUsedPct": 0, "enabledModelCount": 1,
+                "ownProxy": proxy or None, "ownProxyAvailable": True,
+                "ownProxyFallback": (bool(proxy_fallback)
+                                     if proxy_fallback is not None else False)})
             results.append({"index": len(results), "keyHint": line[:6], "ok": True,
                             "providerId": pid, "error": None})
         self.added = len(lines)
         return {"created": len(lines), "failed": 0, "results": results}
+
+    def set_provider_proxy(self, provider_id, proxy_url, fallback=None):
+        self.calls += 1
+        self.proxy_set = (provider_id, proxy_url, fallback)
+        for a in self.accounts_data:
+            if a.get("id") == provider_id:
+                a["ownProxy"] = str(proxy_url or "").strip() or None
+                if fallback is not None:
+                    a["ownProxyFallback"] = bool(fallback)
+        return {"id": provider_id, "proxy": str(proxy_url or "").strip(),
+                "fallback": bool(fallback)}
+
+    def update_provider_proxy_fallback(self, provider_id, fallback):
+        self.calls += 1
+        self.proxy_fallback_set = (provider_id, bool(fallback))
+        for a in self.accounts_data:
+            if a.get("id") == provider_id:
+                a["ownProxyFallback"] = bool(fallback)
+        return {"id": provider_id, "fallback": bool(fallback)}
+
+    def clear_provider_proxy(self, provider_id):
+        self.calls += 1
+        self.proxy_cleared = provider_id
+        for a in self.accounts_data:
+            if a.get("id") == provider_id:
+                a["ownProxy"] = None
+        return {"ok": True}
+
+    def set_provider_proxies_bulk(self, provider_ids, proxy_urls, fallback=None):
+        self.calls += 1
+        self.proxy_bulk = ([str(x) for x in (provider_ids or [])],
+                           [str(x) for x in (proxy_urls or [])], fallback)
+        ids = [str(x) for x in (provider_ids or [])]
+        urls = [str(x) for x in (proxy_urls or [])]
+        results = []
+        for pid, url in zip(ids, urls):
+            for a in self.accounts_data:
+                if a.get("id") == pid:
+                    a["ownProxy"] = url or None
+                    if fallback is not None:
+                        a["ownProxyFallback"] = bool(fallback)
+            results.append({"id": pid, "ok": True, "proxy": url, "error": None})
+        return {"results": results, "unchanged": ids[len(urls):]}
 
     def update_provider(self, provider_id, label=None, enabled=None):
         self.calls += 1

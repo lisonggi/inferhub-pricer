@@ -446,7 +446,7 @@ safety    结论 -> 允许/拦下           动作屏蔽 + 熔断（我们自己
 
 ### 2.4 凭据与数据
 
-- `config.json`（含真实 API key）、`state.json`、`*.log.jsonl`、`account_pool.json` **绝不入库**（见 `.gitignore`）
+- `config.json`（含真实 API key）、`state.json`、`*.log.jsonl`、`account_pool.json`、`external_api.json`（外部 API Key / 默认代理，权限 0600）**绝不入库**（见 `.gitignore`）
 - 一次性的探测/调试脚本**用完就删**，不要 `git add`（`.gitignore` 已挡 `_*.py` / `_*.sh` / `_*.txt`）
 - 日志/接口返回里**不要**打印 key、email、cookie
 - 控制台默认只绑 `127.0.0.1`；绑非本机地址时强制 token
@@ -641,7 +641,7 @@ git push origin main; git push origin v4.6.1
 ### 10.1 拓扑与路径
 
 ```
-https://ihub.iioooo.cn     ← 公网，HTTP Basic Auth
+https://ihub.iioooo.cn     ← 公网，HTTP Basic Auth（/api/ext/ 例外，由后端校验 X-API-Key）
   └─ gateway-nginx 容器（443；conf: /etc/nginx/conf.d/30-ihub.conf；
      证书 /etc/nginx/certs/；密码文件 /etc/nginx/conf.d/htpasswd）
       └─ proxy_pass 127.0.0.1:8787

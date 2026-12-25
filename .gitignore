@@ -10,6 +10,8 @@ state.json
 state.json.tmp*
 account_pool.json
 account_pool.json.tmp*
+external_api.json
+external_api.json.tmp*
 pricing.log.jsonl
 pricing.log.jsonl.1
 demo.log.jsonl

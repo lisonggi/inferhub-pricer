@@ -2,6 +2,34 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [7.8.0] - 2026-12-26
+
+### 新功能：账号代理 / 兜底 + 外部程序 API（API Key 添加 / 查询账号）
+
+平台新支持添加账号时设置代理与 `Use InferHub's network if a proxy can't be reached later`
+（`proxyFallback`），并新增了单账号 / 批量改代理接口。同步更新：
+
+- **添加账号**（界面 + `/api/accounts/add`）：支持整批默认代理 `proxy`、兜底开关
+  `proxyFallback`；keys 每行支持平台新写法 `credential|proxy`（该行优先）。
+- **账号表**：新增「代理」列（显示 `ownProxy` / `InferHub 网络` + 兜底标记）；
+  账号接口返回 `ownProxy` / `ownProxyAvailable` / `ownProxyFallback` / `onsale` /
+  `remainingPct` 等字段；新增 `/api/accounts/proxy` 设 / 改 / 清代理。
+- **外部程序 API**（`/api/ext/*`，鉴权只用 `X-API-Key` 或 `Authorization: Bearer`）：
+  - `POST /api/ext/accounts/add`：单个 / 批量添加账号；不传 `proxy` / `proxyFallback`
+    时自动用控制台设置的默认代理与默认兜底；
+  - `GET /api/ext/accounts?status=onsale`：查账号（含当前在售筛选、各自剩余/总积分、
+    代理与兜底状态）；
+  - `GET /api/ext/pool`：在售 / 冷却 / 失效 / 耗尽计数 + 各类剩余积分合计；
+  - `GET /api/ext/status`、`POST /api/ext/accounts/proxy`、`POST /api/ext/recheck`。
+- **账号管理界面新增「外部程序 API」**：可复制 API 地址、生成 / 重新生成 API Key、
+  设置默认代理与默认兜底开关。Key 与默认设置存 `data/external_api.json`（0600、不入库）；
+  未生成 Key 时外部接口一律 401；控制台 token 与外部 API Key 相互独立。
+- **网关**：`deploy/gateway-30-ihub.conf` 给 `/api/ext/` 关掉 Basic Auth（后端校验
+  `X-API-Key`），其余路径仍保留 Basic Auth。
+- 平台 OpenAPI 快照同步更新；文档新增 `docs/external-api.md`；测试 761 -> 776。
+
+---
+
 ## [7.7.4] - 2026-12-25
 
 ### 调整：账号级核对节流到 3 分钟（结果没变不刷日志）

@@ -125,6 +125,13 @@ Windows 用户可以直接下 [Releases](https://github.com/lisonggi/inferhub-pr
 `logs` · `events`(SSE) · `health`，另有停售 / 恢复 / 账号池 / 清失效 / 条件策略
 （`strategies`、`strategies/save`）等运维端点。
 
+**账号管理与外部 API**：新增账号支持平台代理（整批默认代理 / 每行 `key|proxy`）
+和「代理不可达时走 InferHub 网络」兜底；账号表显示每个号用的代理与兜底状态。
+「账号管理」里的「外部程序 API」可以复制 API 地址、生成 / 重置 API Key、设置
+默认代理与兜底开关，其他程序带 `X-API-Key` 调 `/api/ext/*` 即可添加单个/批量账号、
+查询当前在售账号与积分合计、给已有账号设代理、让平台重新检查。详见
+[`docs/external-api.md`](docs/external-api.md)。
+
 实时性没有轮询风暴：SSE 除了推日志还推状态版本号 `rev`，任务开始结束、参数保存、改价下发
 都会立刻推到前端（实测 3~30ms），前端收到再拉一次 `status` + `snapshot`。
 

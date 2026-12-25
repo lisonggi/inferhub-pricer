@@ -194,11 +194,40 @@ export const api = {
   // ---- 账号管理 ----
   accounts: (slug = "") =>
     req<AccountList>(`/api/accounts${slug ? `?slug=${encodeURIComponent(slug)}` : ""}`),
-  accountAdd: (p: { slug: string; keys: string; labelPrefix?: string }) =>
-    req<{ created: number; failed: number }>("/api/accounts/add", {
-      method: "POST",
-      body: JSON.stringify(p),
-    }),
+  accountAdd: (p: {
+    slug: string
+    keys: string
+    labelPrefix?: string
+    proxy?: string
+    proxyFallback?: boolean
+    probeModel?: string
+    monthlySpendCapUsdc?: number
+  }) =>
+    req<{ created: number; failed: number; results?: Array<{ index: number; ok: boolean; error?: string | null }> }>(
+      "/api/accounts/add",
+      {
+        method: "POST",
+        body: JSON.stringify(p),
+      }
+    ),
+  /** 给已有账号设 / 改 / 清自己的代理与兜底开关（单账号） */
+  accountProxy: (p: {
+    id: string
+    proxy?: string
+    proxyUrl?: string
+    fallback?: boolean
+    clear?: boolean
+  }) =>
+    req<{ ok?: boolean }>("/api/accounts/proxy", { method: "POST", body: JSON.stringify(p) }),
+  /** 外部程序添加 / 查询账号 API 的设置（API Key、默认代理、默认兜底） */
+  externalConfig: () => req<ExternalApiConfig>("/api/ext-config"),
+  externalConfigSave: (p: {
+    proxy?: string
+    proxyFallback?: boolean
+    rotateKey?: boolean
+    clearKey?: boolean
+  }) =>
+    req<ExternalApiConfig>("/api/ext-config", { method: "POST", body: JSON.stringify(p) }),
   accountUpdate: (p: { id: string; label?: string; enabled?: boolean }) =>
     req<{ ok?: boolean }>("/api/accounts/update", { method: "POST", body: JSON.stringify(p) }),
   accountModel: (p: { id: string; modelId: string; enabled: boolean }) =>
@@ -257,6 +286,8 @@ export interface ProviderAccount {
   status: string | null
   /** 已用 %（按**全部额度窗口**算；没有读数时退回平台报的单窗口值） */
   usedPct: number | null
+  /** 剩余 %（按全部额度窗口算；没有读数时 null） */
+  remainingPct?: number | null
   /** 这个账号所有额度窗口的总额度（null = 没读数） */
   limit: number | null
   /** 所有额度窗口加起来还剩多少（同一个口径，和账号池统计一致） */
@@ -272,11 +303,30 @@ export interface ProviderAccount {
   earnings: string | null
   drained: boolean
   cooling: boolean
+  /** 此刻在售（平台判定的在售口径） */
+  onsale?: boolean
+  category?: string
+  /** 平台给这个账号单独配的代理（scheme://host:port，不含账号密码）；null = InferHub 网络 */
+  ownProxy?: string | null
+  ownProxyAvailable?: boolean
+  /** 代理不可达时是否走 InferHub 自己的网络 */
+  ownProxyFallback?: boolean
 }
 
 export interface AccountList {
   accounts: ProviderAccount[]
   total: number
+}
+
+export interface ExternalApiConfig {
+  api_key: string
+  hasKey: boolean
+  /** 外部程序加账号时默认使用的代理；空 = 默认不用代理 */
+  proxy: string
+  /** 代理不可达时是否走 InferHub 自己的网络 */
+  proxyFallback: boolean
+  updatedAt: number
+  endpoints: Record<string, string>
 }
 
 export interface PoolBackupToken {

@@ -191,6 +191,23 @@
 **演练 / 实盘**
 演练 = 算决策但不下发任何改价；实盘 = 真的改。同一个按钮切。
 
+**账号代理（平台侧）**
+平台给单个账号配的代理（`ownProxy` = `scheme://host:port`，不含账号密码），
+与上面「SOCKS5 代理」（本机访问平台用的代理）不是一回事。添加账号时可以给整批设默认代理
+（`proxy`），也可以在 keys 某一行写 `credential|proxy` 单独指定；平台会先测试代理，
+测试失败的账号不加入。账号表「代理」列显示每个号当前用的代理。
+
+**代理兜底（Use InferHub's network if a proxy can't be reached later）**
+平台侧开关 `proxyFallback` / `ownProxyFallback`：账号自己的代理不可达时，是否改走
+InferHub 自己的网络（平台每 5 分钟重试代理）。只在账号加入之后生效；第一次验证永远走代理。
+
+**外部添加账号 API**
+控制台「账号管理」里的外部程序接口：复制 API 地址、生成 / 重置 API Key、设置默认代理
+与默认兜底。其他程序带 `X-API-Key` 调 `/api/ext/*`：`POST /api/ext/accounts/add`
+添加单个 / 批量账号，`GET /api/ext/accounts?status=onsale` 查在售账号与各自积分，
+`GET /api/ext/pool` 查在售 / 冷却 / 失效 / 耗尽计数与积分合计。Key 与默认设置存在
+服务器 `data/external_api.json`（不入库）；没生成 Key 时外部接口一律 401。
+
 **SOCKS5 代理**
 参数页的 `proxy_url`（`socks5://用户名:密码@host:port` 或 `socks5h://…`）。
 填了之后访问平台 / 公开行情的请求都走它；留空 = 直连。它不改变定价，只改变"怎么连"。

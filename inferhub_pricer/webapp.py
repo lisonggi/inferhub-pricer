@@ -48,6 +48,7 @@ from .store import MANUAL_LOCK_SECONDS, ModelRecord, Store, make_manual
 from . import pause as pause_mod
 from . import pool as pool_mod
 from .engine import Engine
+from .external_api import ExternalApiStore, clean_proxy
 from .fsutil import atomic_write_json, read_json
 from .log import Log
 from .params import (effective_max_pct, effective_min_pct, global_combo, strategy_by_upstream,
@@ -432,6 +433,9 @@ class Console:
         # 备用账号池：本地 token + 只监控少量号的额度，低阈值自动补号
         self.account_pool = account_pool_mod.AccountPoolStore(
             DATA_DIR / "account_pool.json")
+        # 外部 API（其他程序用 API Key 加账号 / 查在售与积分）：单独一份文件
+        self.external_api = ExternalApiStore(
+            self.config_path.parent / "external_api.json", persist=self.persist)
         self.pool_guard = account_pool_mod.AccountPoolGuard(
             self.account_pool, self.get_hub, lambda: self.cfg, self.log)
         threading.Thread(target=self._auto_loop, name="auto-pricer", daemon=True).start()
@@ -946,6 +950,9 @@ class Console:
             elif r.get("observedUsedPct") is not None:
                 used_pct = r.get("observedUsedPct")
             flags = pool_mod.classify(r, now)
+            remaining_pct = None
+            if read and read["limit"] > 0:
+                remaining_pct = round(100.0 * read["remaining"] / read["limit"], 1)
             out.append({
                 "id": r.get("id"),
                 "name": r.get("displayName") or r.get("label") or "",
@@ -953,6 +960,7 @@ class Console:
                 "enabled": bool(r.get("enabled")),
                 "status": r.get("apiKeyCheckStatus"),
                 "usedPct": used_pct,
+                "remainingPct": remaining_pct,
                 "limit": None if not read else int(round(read["limit"])),
                 "remaining": None if not read else int(round(read["remaining"])),
                 "windows": 0 if not read else int(read.get("windows") or 0),
@@ -965,6 +973,12 @@ class Console:
                 "earnings": r.get("earningsLifetimeUsdc"),
                 "drained": bool(flags["drained"]),
                 "cooling": bool(flags["cooling"]),
+                "onsale": bool(flags["onsale"]),
+                "category": flags.get("category"),
+                # 平台给账号单独配的代理（scheme://host:port，不含账号密码）与兜底开关
+                "ownProxy": r.get("ownProxy") or None,
+                "ownProxyAvailable": bool(r.get("ownProxyAvailable")),
+                "ownProxyFallback": bool(r.get("ownProxyFallback")),
             })
         return {"accounts": out, "total": len(out)}
 
@@ -992,15 +1006,212 @@ class Console:
             raise ValueError(f"平台 {slug} 不在当前账号池里（可能已下线），不能加到这个平台")
         return slug
 
-    def account_add(self, slug: str, keys: str, label_prefix: str = "") -> dict:
-        """批量加账号（换行分隔的 key / access token / refresh token）。"""
+    def account_add(self, slug: str, keys: str, label_prefix: str = "",
+                    proxy: str = "", proxy_fallback: Optional[bool] = None,
+                    probe_model: str = "",
+                    monthly_spend_cap_usdc: Optional[float] = None) -> dict:
+        """批量加账号（换行分隔的 key / access token / refresh token）。
+
+        `proxy` 是整批账号的默认代理；平台也支持在 keys 某一行写成 `key|proxy`
+        单独指定（该行优先）。`proxy_fallback` = 代理不可达时是否走 InferHub 网络。
+        """
         if not slug or not (keys or "").strip():
             raise RuntimeError("需要 upstreamSlug 和至少一行 key")
+        proxy = clean_proxy(proxy)
+        if not proxy and proxy_fallback is not None:
+            proxy_fallback = bool(proxy_fallback)
         self.require_platform(slug)
-        out = self.get_hub().add_providers(slug, keys, label_prefix)
-        self.log.info(f"新增账号：成功 {out.get('created')} / 失败 {out.get('failed')}")
+        out = self.get_hub().add_providers(
+            slug, keys, label_prefix, proxy=proxy,
+            proxy_fallback=proxy_fallback, probe_model=probe_model,
+            monthly_spend_cap_usdc=monthly_spend_cap_usdc)
+        self.log.info(f"新增账号：成功 {out.get('created')} / 失败 {out.get('failed')}"
+                      + ("（已设默认代理）" if proxy else "")
+                      + ("（代理不可达时走 InferHub 网络）" if proxy_fallback else ""))
+        # 账号池缓存立刻失效，下一次查在售/积分就能看到新号
+        self._acct["ts"] = 0.0
         self.bump()
         return out
+
+    def account_set_proxy(self, provider_id: str, proxy_url: str = "",
+                          fallback: Optional[bool] = None,
+                          clear: bool = False) -> dict:
+        """给单个账号设 / 改 / 清自己的代理与兜底开关。"""
+        if not provider_id:
+            raise RuntimeError("缺少账号 id")
+        hub = self.get_hub()
+        proxy = str(proxy_url or "").strip()
+        if clear:
+            out = hub.clear_provider_proxy(provider_id)
+        elif proxy:
+            out = hub.set_provider_proxy(provider_id, clean_proxy(proxy),
+                                         fallback=fallback)
+        elif fallback is not None:
+            out = hub.update_provider_proxy_fallback(provider_id, bool(fallback))
+        else:
+            out = hub.clear_provider_proxy(provider_id)
+        self.log.info(f"更新账号 {provider_id} 的代理设置"
+                      + ("（清空）" if clear else ""))
+        self._acct["ts"] = 0.0
+        self.bump()
+        return out
+
+    def account_proxy_fallback(self, provider_id: str, fallback: bool) -> dict:
+        if not provider_id:
+            raise RuntimeError("缺少账号 id")
+        out = self.get_hub().update_provider_proxy_fallback(provider_id, bool(fallback))
+        self.log.info(f"账号 {provider_id} 代理不可达时"
+                      f"{'走 InferHub 网络' if fallback else '不走兜底'}")
+        self._acct["ts"] = 0.0
+        self.bump()
+        return out
+
+    # ---------- 外部 API：API Key 添加 / 查询账号 ----------
+    def external_config(self) -> dict:
+        snap = self.external_api.snapshot()
+        snap["endpoints"] = {
+            "add": "/api/ext/accounts/add",
+            "accounts": "/api/ext/accounts",
+            "pool": "/api/ext/pool",
+            "status": "/api/ext/status",
+            "proxy": "/api/ext/accounts/proxy",
+            "recheck": "/api/ext/recheck",
+        }
+        return snap
+
+    def external_config_update(self, patch: dict) -> dict:
+        """控制台里改外部 API 设置：生成/重置 key、默认代理、默认兜底。"""
+        patch = patch if isinstance(patch, dict) else {}
+        if patch.get("rotateKey"):
+            self.external_api.rotate_key()
+            self.log.warn("外部 API Key 已重新生成（旧 key 立刻失效）")
+        if patch.get("clearKey"):
+            self.external_api.clear_key()
+            self.log.warn("外部 API Key 已清除")
+        proxy = patch.get("proxy") if "proxy" in patch else None
+        fallback = patch.get("proxyFallback") if "proxyFallback" in patch else None
+        if proxy is not None or fallback is not None:
+            self.external_api.update(proxy=proxy, proxy_fallback=fallback)
+            self.log.info("外部 API 默认设置已更新："
+                          f"代理 {'已设' if self.external_api.defaults().get('proxy') else '空'}"
+                          f"，兜底 {'开' if self.external_api.defaults().get('proxyFallback') else '关'}")
+        self.bump()
+        return self.external_config()
+
+    def external_status(self, force: bool = False) -> dict:
+        acc = self.refresh_accounts(force=force)
+        return {"ok": True, "version": VERSION, "ts": time.time(),
+                "dryRun": bool(self.cfg.get("dry_run", True)),
+                "autoRun": bool(self.cfg.get("auto_run")),
+                "accounts": acc}
+
+    def external_accounts(self, slug: str = "", status: str = "",
+                          force: bool = False) -> dict:
+        """查询账号（默认全部；status=onsale 只看当前在售）。"""
+        if force:
+            self._acct["ts"] = 0.0
+        out = self.accounts(slug)
+        rows = out["accounts"]
+        wanted = str(status or "").strip().lower()
+        if wanted and wanted not in ("all", "*"):
+            def hit(a: dict) -> bool:
+                if wanted in ("onsale", "routable"):
+                    return bool(a.get("onsale"))
+                if wanted in ("cooling", "coolingdown"):
+                    return bool(a.get("cooling"))
+                if wanted in ("drained", "exhausted"):
+                    return bool(a.get("drained"))
+                if wanted == "invalid":
+                    return str(a.get("status") or "").lower() not in ("", "ok")
+                if wanted == "valid":
+                    return str(a.get("status") or "").lower() == "ok"
+                return True
+            rows = [a for a in rows if hit(a)]
+        return {"ok": True, "ts": time.time(), "slug": slug or None,
+                "status": wanted or "all", "total": out["total"],
+                "filtered": len(rows), "accounts": rows}
+
+    def external_pool(self, slug: str = "", force: bool = False) -> dict:
+        """查询账号池：在售 / 冷却 / 失效 / 耗尽 计数与各类剩余积分。"""
+        agg = self.refresh_accounts(force=force)
+        if not slug:
+            return {"ok": True, "slug": None, **agg}
+        ups = [u for u in (agg.get("upstreams") or []) if u.get("slug") == slug]
+        if not ups:
+            return {"ok": True, "slug": slug, "ts": agg.get("ts"),
+                    "total": 0, "onsale": 0, "valid": 0, "invalid": 0,
+                    "drained": 0, "cooling": 0, "thaws": [],
+                    "remaining": {}, "limit": {}, "pct": {}, "byCat": {}}
+        up = dict(ups[0])
+        return {"ok": True, "slug": slug, **up}
+
+    def external_add_accounts(self, payload: dict) -> dict:
+        """外部程序加账号：单个 / 批量都走这里，默认代理与兜底来自控制台设置。"""
+        payload = payload if isinstance(payload, dict) else {}
+        slug = str(payload.get("slug") or payload.get("upstreamSlug")
+                   or payload.get("upstream_slug") or "")
+        raw_keys = payload.get("keys")
+        if isinstance(raw_keys, (list, tuple)):
+            keys = "\n".join(str(x).strip() for x in raw_keys if str(x).strip())
+        else:
+            keys = str(raw_keys or "")
+        label = str(payload.get("labelPrefix") or payload.get("label_prefix") or "")
+        defaults = self.external_api.defaults()
+        if "proxy" in payload:
+            proxy = payload.get("proxy")
+        else:
+            proxy = defaults.get("proxy")
+        if "proxyFallback" in payload:
+            fallback = bool(payload.get("proxyFallback"))
+        elif "proxy_fallback" in payload:
+            fallback = bool(payload.get("proxy_fallback"))
+        else:
+            fallback = bool(defaults.get("proxyFallback"))
+        probe = str(payload.get("probeModel") or payload.get("probe_model") or "")
+        cap = payload.get("monthlySpendCapUsdc", payload.get("monthly_spend_cap_usdc"))
+        out = self.account_add(slug, keys, label_prefix=label,
+                               proxy=str(proxy or ""), proxy_fallback=fallback,
+                               probe_model=probe, monthly_spend_cap_usdc=cap)
+        return {"ok": True, **out, "slug": slug,
+                "proxyApplied": bool(str(proxy or "").strip()),
+                "proxyFallback": fallback,
+                "usedDefaultProxy": ("proxy" not in payload
+                                     and bool(defaults.get("proxy"))),
+                "usedDefaultFallback": ("proxyFallback" not in payload
+                                        and "proxy_fallback" not in payload)}
+
+    def external_set_proxy(self, payload: dict) -> dict:
+        """外部程序给已有账号设 / 改 / 清代理；支持单个或批量。"""
+        payload = payload if isinstance(payload, dict) else {}
+        ids = payload.get("ids") or payload.get("providerIds")
+        urls = payload.get("proxyUrls") or payload.get("proxies")
+        fallback = payload.get("fallback")
+        if isinstance(ids, (list, tuple)) and isinstance(urls, (list, tuple)):
+            clean_urls = [clean_proxy(u) for u in urls]
+            out = self.get_hub().set_provider_proxies_bulk(
+                [str(x) for x in ids], clean_urls,
+                fallback=None if fallback is None else bool(fallback))
+            self._acct["ts"] = 0.0
+            self.log.info(f"外部 API 批量设置代理：{len(ids)} 个账号")
+            self.bump()
+            return {"ok": True, **out}
+        pid = str(payload.get("id") or payload.get("providerId") or "")
+        if not pid:
+            raise RuntimeError("需要账号 id（或 ids + proxyUrls 批量设置）")
+        proxy = payload.get("proxyUrl", payload.get("proxy"))
+        clear = bool(payload.get("clear"))
+        if fallback is None and proxy is None and not clear:
+            raise RuntimeError("需要 proxyUrl / proxy，或 clear=true")
+        out = self.account_set_proxy(pid, str(proxy or ""),
+                                     fallback=None if fallback is None else bool(fallback),
+                                     clear=clear)
+        return {"ok": True, **out}
+
+    def external_recheck(self, payload: dict) -> dict:
+        payload = payload if isinstance(payload, dict) else {}
+        slug = str(payload.get("slug") or payload.get("upstreamSlug") or "")
+        target = str(payload.get("target") or "recoverable")
+        return {"ok": True, **self.recheck(slug, target)}
 
     def account_update(self, provider_id: str, label=None, enabled=None) -> dict:
         if not provider_id:
@@ -2407,6 +2618,40 @@ class Handler(BaseHTTPRequestHandler):
             got = (q.get("token") or [""])[0]
         return secrets.compare_digest(str(got), TOKEN)
 
+    def _external_authorized(self) -> bool:
+        """外部程序接口：只认 `X-API-Key`（或 `Authorization: Bearer`）里的外部 API Key。"""
+        got = self.headers.get("X-API-Key") or ""
+        if not got:
+            auth = self.headers.get("Authorization") or ""
+            if auth.lower().startswith("bearer "):
+                got = auth[7:].strip()
+        return CONSOLE.external_api.authorized(got)
+
+    def _external_get(self, path: str, q: dict):
+        if path == "/api/ext/status":
+            force = (q.get("force") or ["0"])[0] in ("1", "true", "yes")
+            return self._json(CONSOLE.external_status(force=force))
+        if path == "/api/ext/accounts":
+            force = (q.get("force") or ["0"])[0] in ("1", "true", "yes")
+            return self._json(CONSOLE.external_accounts(
+                (q.get("slug") or [""])[0],
+                (q.get("status") or [""])[0],
+                force=force))
+        if path == "/api/ext/pool":
+            force = (q.get("force") or ["0"])[0] in ("1", "true", "yes")
+            return self._json(CONSOLE.external_pool(
+                (q.get("slug") or [""])[0], force=force))
+        return self._err(404, f"未知接口 {path}")
+
+    def _external_post(self, path: str, body: dict):
+        if path == "/api/ext/accounts/add":
+            return self._json(CONSOLE.external_add_accounts(body))
+        if path == "/api/ext/accounts/proxy":
+            return self._json(CONSOLE.external_set_proxy(body))
+        if path == "/api/ext/recheck":
+            return self._json(CONSOLE.external_recheck(body))
+        return self._err(404, f"未知接口 {path}")
+
     def _guard(self, fn):
         try:
             return fn()
@@ -2425,10 +2670,16 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if not path.startswith("/api/"):
                 return self._static(path)
+            if path.startswith("/api/ext/"):
+                if not self._external_authorized():
+                    return self._err(401, "需要外部 API Key（请求头 X-API-Key）")
+                return self._guard(lambda: self._external_get(path, q))
             if not self._authorized(q):
                 return self._err(401, "需要访问 token")
             if path == "/api/status":
                 return self._json(CONSOLE.status())
+            if path == "/api/ext-config":
+                return self._json(CONSOLE.external_config())
             if path == "/api/job":
                 return self._json(CONSOLE.job)
             if path == "/api/schema":
@@ -2478,11 +2729,18 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
         q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        if path.startswith("/api/ext/"):
+            if not self._external_authorized():
+                return self._err(401, "需要外部 API Key（请求头 X-API-Key）")
+            body = self._body()
+            return self._guard(lambda: self._external_post(path, body))
         if not self._authorized(q):
             return self._err(401, "需要访问 token")
         body = self._body()
 
         def handle():
+            if path == "/api/ext-config":
+                return self._json(CONSOLE.external_config_update(body))
             if path == "/api/proxy-test":
                 return self._json(CONSOLE.proxy_test(body.get("proxy_url")))
             if path == "/api/run":
@@ -2514,9 +2772,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(CONSOLE.set_strategy_scope(body))
             # ---- 账号管理 ----
             if path == "/api/accounts/add":
-                return self._json(CONSOLE.account_add(str(body.get("slug") or ""),
-                                                      str(body.get("keys") or ""),
-                                                      str(body.get("labelPrefix") or "")))
+                return self._json(CONSOLE.account_add(
+                    str(body.get("slug") or ""),
+                    str(body.get("keys") or ""),
+                    str(body.get("labelPrefix") or ""),
+                    proxy=str(body.get("proxy") or ""),
+                    proxy_fallback=(None if body.get("proxyFallback") is None
+                                    else bool(body.get("proxyFallback"))),
+                    probe_model=str(body.get("probeModel") or ""),
+                    monthly_spend_cap_usdc=body.get("monthlySpendCapUsdc")))
+            if path == "/api/accounts/proxy":
+                return self._json(CONSOLE.external_set_proxy(body))
             if path == "/api/accounts/update":
                 return self._json(CONSOLE.account_update(
                     str(body.get("id") or ""),

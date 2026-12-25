@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
-import { api, type PoolMetric, type PoolSnapshot, type PoolTier, type ProviderAccount } from "@/lib/api"
+import { api, type ExternalApiConfig, type PoolMetric, type PoolSnapshot, type PoolTier, type ProviderAccount } from "@/lib/api"
 import { fmtThawAt, fmtTokens } from "@/lib/utils"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -36,6 +36,12 @@ export function AccountsDialog({
   const [rows, setRows] = useState<ProviderAccount[]>([])
   const [busy, setBusy] = useState(false)
   const [keys, setKeys] = useState("")
+  const [proxy, setProxy] = useState("")
+  const [proxyFallback, setProxyFallback] = useState(false)
+  const [ext, setExt] = useState<ExternalApiConfig | null>(null)
+  const [extBusy, setExtBusy] = useState(false)
+  const [extProxy, setExtProxy] = useState("")
+  const [extFallback, setExtFallback] = useState(false)
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [pool, setPool] = useState<PoolSnapshot | null>(null)
   const [poolBusy, setPoolBusy] = useState(false)
@@ -80,12 +86,24 @@ export function AccountsDialog({
     }
   }, [])
 
+  const loadExt = useCallback(async () => {
+    try {
+      const data = await api.externalConfig()
+      setExt(data)
+      setExtProxy(data.proxy || "")
+      setExtFallback(!!data.proxyFallback)
+    } catch {
+      /* 外部 API 设置读不到不影响账号管理 */
+    }
+  }, [])
+
   useEffect(() => {
     if (open) {
       void load()
       void loadPool()
+      void loadExt()
     }
-  }, [open, load, loadPool])
+  }, [open, load, loadPool, loadExt])
 
   // 监控中的少量账号，额度/健康状态要能看到在变
   useEffect(() => {
@@ -137,7 +155,12 @@ export function AccountsDialog({
     if (!keys.trim() || !addTo) return
     setBusy(true)
     try {
-      const out = await api.accountAdd({ slug: addTo, keys })
+      const out = await api.accountAdd({
+        slug: addTo,
+        keys,
+        proxy: proxy.trim(),
+        proxyFallback,
+      })
       toast.success(`已加到 ${addTo}：新增 ${out.created} 个，失败 ${out.failed} 个`)
       setKeys("")
       await load()
@@ -145,6 +168,42 @@ export function AccountsDialog({
       toast.error("新增失败", { description: (e as Error).message })
     } finally {
       setBusy(false)
+    }
+  }
+
+  const copyText = async (text: string, label: string) => {
+    if (!text) {
+      toast.error(`还没有${label}`)
+      return
+    }
+    try {
+      await navigator.clipboard.writeText(text)
+      toast.success(`已复制${label}`)
+    } catch {
+      toast.error("复制失败", { description: "浏览器不允许访问剪贴板，请手动选中复制" })
+    }
+  }
+
+  const saveExt = async (rotateKey = false) => {
+    setExtBusy(true)
+    try {
+      const data = await api.externalConfigSave({
+        proxy: extProxy,
+        proxyFallback: extFallback,
+        rotateKey,
+      })
+      setExt(data)
+      setExtProxy(data.proxy || "")
+      setExtFallback(!!data.proxyFallback)
+      toast.success(rotateKey ? "已生成新的 API Key" : "外部 API 设置已保存", {
+        description: rotateKey ? "旧 Key 已立刻失效" : undefined,
+      })
+    } catch (e) {
+      toast.error(rotateKey ? "生成 API Key 失败" : "保存外部 API 设置失败", {
+        description: (e as Error).message,
+      })
+    } finally {
+      setExtBusy(false)
     }
   }
 
@@ -522,6 +581,7 @@ export function AccountsDialog({
                 <TableHead>账号</TableHead>
                 {!slug && <TableHead>平台</TableHead>}
                 <TableHead>状态</TableHead>
+                <TableHead>代理</TableHead>
                 <TableHead>剩余</TableHead>
                 <TableHead>已用</TableHead>
                 <TableHead>启用</TableHead>
@@ -560,6 +620,23 @@ export function AccountsDialog({
                     )}
                   </TableCell>
                   <TableCell
+                    className="max-w-[190px] truncate text-xs"
+                    title={
+                      a.ownProxy
+                        ? `${a.ownProxy}${a.ownProxyFallback ? "；代理不可达时走 InferHub 网络" : "；代理不可达时请求失败"}`
+                        : "走 InferHub 自己的网络"
+                    }
+                  >
+                    {a.ownProxy ? (
+                      <span>
+                        {a.ownProxy}
+                        {a.ownProxyFallback ? " · 兜底" : ""}
+                      </span>
+                    ) : (
+                      <span className="text-muted-foreground">InferHub 网络</span>
+                    )}
+                  </TableCell>
+                  <TableCell
                     className="text-xs tabular-nums"
                     title={
                       a.remaining == null
@@ -582,7 +659,7 @@ export function AccountsDialog({
               ))}
               {rows.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={slug ? 6 : 7} className="py-6 text-center text-xs text-muted-foreground">
+                  <TableCell colSpan={slug ? 7 : 8} className="py-6 text-center text-xs text-muted-foreground">
                     没有账号
                   </TableCell>
                 </TableRow>
@@ -620,12 +697,130 @@ export function AccountsDialog({
             value={keys}
             onChange={(e) => setKeys(e.target.value)}
             rows={3}
-            placeholder="sk-xxx&#10;sk-yyy"
+            placeholder="sk-xxx&#10;sk-yyy&#10;也可以每行写 key|proxy 单独指定代理"
             className="w-full rounded-md border bg-background p-2 font-mono text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
           />
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              value={proxy}
+              onChange={(e) => setProxy(e.target.value)}
+              placeholder="整批默认代理（可选）：http://user:pass@host:port 或 socks5://..."
+              className="h-7 min-w-[280px] flex-1 rounded-sm border border-input bg-background px-2 font-mono text-[11px] outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              aria-label="新增账号的默认代理"
+            />
+            <label
+              className="flex items-center gap-1 text-[11px] text-muted-foreground"
+              title="Use InferHub's network if a proxy can't be reached later"
+            >
+              <input
+                type="checkbox"
+                checked={proxyFallback}
+                onChange={(e) => setProxyFallback(e.target.checked)}
+              />
+              代理不可达时走 InferHub 网络
+            </label>
+          </div>
+          <div className="text-[10px] text-muted-foreground">
+            代理会先被平台测试，测试失败的这个号不会加入；每行写成 <span className="font-mono">key|proxy</span> 可以单独指定（该行优先）。
+            兜底只在账号加入之后生效：代理不可达时改用 InferHub 自己的网络，并每 5 分钟重试代理。
+          </div>
           <Button size="sm" onClick={() => void add()} disabled={busy || !keys.trim() || !addTo}>
             新增账号
           </Button>
+        </div>
+
+        <div className="space-y-2 rounded-md border p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-medium">外部程序 API（用 API Key 添加 / 查询账号）</div>
+              <div className="text-[10px] text-muted-foreground">
+                其他程序带 <span className="font-mono">X-API-Key</span> 调下面的接口即可；不用面板访问 token，也不用 Basic Auth。
+              </div>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void saveExt(true)}
+              disabled={extBusy}
+            >
+              {ext?.hasKey ? "重新生成 API Key" : "生成 API Key"}
+            </Button>
+          </div>
+          {(() => {
+            const origin = typeof window !== "undefined" ? window.location.origin : ""
+            const base = `${origin}/api/ext`
+            const addUrl = `${base}/accounts/add`
+            const key = ext?.api_key || ""
+            return (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="w-20 text-[11px] text-muted-foreground">API 地址</span>
+                  <input
+                    readOnly
+                    value={addUrl}
+                    className="h-7 min-w-[260px] flex-1 rounded-sm border border-input bg-muted/40 px-2 font-mono text-[11px]"
+                    aria-label="外部 API 地址"
+                  />
+                  <Button size="sm" variant="secondary" onClick={() => void copyText(addUrl, " API 地址")}>
+                    复制
+                  </Button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="w-20 text-[11px] text-muted-foreground">API Key</span>
+                  <input
+                    readOnly
+                    value={key}
+                    placeholder="还没有生成，点右上角「生成 API Key」"
+                    className="h-7 min-w-[260px] flex-1 rounded-sm border border-input bg-muted/40 px-2 font-mono text-[11px]"
+                    aria-label="外部 API Key"
+                  />
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => void copyText(key, " API Key")}
+                    disabled={!key}
+                  >
+                    复制
+                  </Button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="w-20 text-[11px] text-muted-foreground">默认代理</span>
+                  <input
+                    value={extProxy}
+                    onChange={(e) => setExtProxy(e.target.value)}
+                    placeholder="http://user:pass@host:port 或 socks5://...（留空 = 不设默认代理）"
+                    className="h-7 min-w-[260px] flex-1 rounded-sm border border-input bg-background px-2 font-mono text-[11px]"
+                    aria-label="外部 API 默认代理"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="w-20 text-[11px] text-muted-foreground">代理兜底</span>
+                  <label
+                    className="flex items-center gap-1 text-[11px]"
+                    title="Use InferHub's network if a proxy can't be reached later"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={extFallback}
+                      onChange={(e) => setExtFallback(e.target.checked)}
+                    />
+                    代理不可达时走 InferHub 网络（Use InferHub's network if a proxy can't be reached later）
+                  </label>
+                  <Button size="sm" onClick={() => void saveExt(false)} disabled={extBusy}>
+                    保存默认设置
+                  </Button>
+                </div>
+                <div className="grid gap-1 text-[10px] text-muted-foreground sm:grid-cols-2">
+                  <div><span className="font-mono">POST {base}/accounts/add</span> — 添加单个 / 批量账号（keys 可传字符串或数组）</div>
+                  <div><span className="font-mono">GET {base}/accounts?status=onsale</span> — 当前在售账号与各自剩余积分</div>
+                  <div><span className="font-mono">GET {base}/pool</span> — 在售 / 冷却 / 失效 / 耗尽 计数与积分合计</div>
+                  <div><span className="font-mono">GET {base}/status</span> — 版本 + 账号池摘要</div>
+                  <div><span className="font-mono">POST {base}/accounts/proxy</span> — 给已有账号设 / 清代理</div>
+                  <div><span className="font-mono">POST {base}/recheck</span> — 让平台重新检查账号</div>
+                </div>
+              </div>
+            )
+          })()}
         </div>
       </DialogContent>
     </Dialog>

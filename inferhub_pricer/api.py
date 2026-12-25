@@ -234,12 +234,60 @@ class Hub:
                 out.update(data)
         return out
 
-    def add_providers(self, slug: str, keys: str, label_prefix: str = "") -> dict:
-        """批量加账号（POST /publisher/providers）：keys 是换行分隔的 key/token。"""
+    def add_providers(self, slug: str, keys: str, label_prefix: str = "",
+                      proxy: str = "", proxy_fallback: Optional[bool] = None,
+                      probe_model: str = "",
+                      monthly_spend_cap_usdc: Optional[float] = None) -> dict:
+        """批量加账号（POST /publisher/providers）：keys 是换行分隔的 key/token。
+
+        平台新支持：
+          · `proxy`：整批账号默认代理（http:// / socks5:// / host:port:user:password）；
+            keys 里某一行也可以写成 `credential|proxy` 单独指定（该行优先）。
+          · `proxyFallback`：代理不可达时是否改走 InferHub 自己的网络
+            （"Use InferHub's network if a proxy can't be reached later"）。
+        """
         body: Dict[str, Any] = {"upstreamSlug": slug, "keys": keys}
         if label_prefix:
             body["labelPrefix"] = label_prefix
+        proxy = str(proxy or "").strip()
+        if proxy:
+            body["proxy"] = proxy
+        if proxy_fallback is not None:
+            body["proxyFallback"] = bool(proxy_fallback)
+        if probe_model:
+            body["probeModel"] = str(probe_model)
+        if monthly_spend_cap_usdc is not None:
+            body["monthlySpendCapUsdc"] = float(monthly_spend_cap_usdc)
         return self.request("POST", "/publisher/providers", body=body) or {}
+
+    def set_provider_proxy(self, provider_id: str, proxy_url: str,
+                           fallback: Optional[bool] = None) -> dict:
+        """给单个账号设自己的代理（PUT /publisher/providers/{id}/proxy）。"""
+        body: Dict[str, Any] = {"proxyUrl": str(proxy_url or "").strip()}
+        if fallback is not None:
+            body["fallback"] = bool(fallback)
+        return self.request("PUT", f"/publisher/providers/{provider_id}/proxy",
+                            body=body) or {}
+
+    def update_provider_proxy_fallback(self, provider_id: str, fallback: bool) -> dict:
+        """只改"代理不可达时是否走 InferHub 网络"（PATCH .../{id}/proxy）。"""
+        return self.request("PATCH", f"/publisher/providers/{provider_id}/proxy",
+                            body={"fallback": bool(fallback)}) or {}
+
+    def clear_provider_proxy(self, provider_id: str) -> dict:
+        """取消账号自己的代理，回到 InferHub 网络（DELETE .../{id}/proxy）。"""
+        return self.request("DELETE", f"/publisher/providers/{provider_id}/proxy") or {}
+
+    def set_provider_proxies_bulk(self, provider_ids: List[str], proxy_urls: List[str],
+                                  fallback: Optional[bool] = None) -> dict:
+        """一批账号各配一个代理（POST /publisher/providers/proxy-bulk）。"""
+        body: Dict[str, Any] = {
+            "providerIds": [str(x) for x in (provider_ids or []) if str(x).strip()],
+            "proxyUrls": [str(x).strip() for x in (proxy_urls or []) if str(x).strip()],
+        }
+        if fallback is not None:
+            body["fallback"] = bool(fallback)
+        return self.request("POST", "/publisher/providers/proxy-bulk", body=body) or {}
 
     def update_provider(self, provider_id: str, label: Optional[str] = None,
                         enabled: Optional[bool] = None) -> dict:

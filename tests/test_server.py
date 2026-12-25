@@ -732,6 +732,35 @@ class TestAccountsAndRecheck(ServerTestBase):
         self.assertEqual(out["created"], 3)
         self.assertEqual(self.get("/api/accounts")["total"], 5)
 
+    def test_add_accounts_with_proxy_and_fallback(self):
+        proxy = "http://user:pass@127.0.0.1:8080"
+        out = self.post("/api/accounts/add", {
+            "slug": "cc", "keys": "k1\nk2", "proxy": proxy, "proxyFallback": True,
+        })
+        self.assertEqual(out["created"], 2)
+        self.assertEqual(self.hub.add_args["proxy"], proxy)
+        self.assertIs(self.hub.add_args["proxy_fallback"], True)
+        row = next(a for a in self.get("/api/accounts")["accounts"]
+                   if a["name"] == "acc")
+        self.assertEqual(row["ownProxy"], proxy)
+        self.assertTrue(row["ownProxyFallback"])
+
+    def test_add_accounts_rejects_multiline_proxy(self):
+        self.post("/api/accounts/add",
+                  {"slug": "cc", "keys": "k1", "proxy": "socks5://a\nb"}, expect=400)
+
+    def test_set_and_clear_account_proxy(self):
+        out = self.post("/api/accounts/proxy", {
+            "id": "a1", "proxyUrl": "socks5://u:p@127.0.0.1:1080", "fallback": True,
+        })
+        self.assertTrue(out["ok"])
+        self.assertEqual(self.hub.proxy_set,
+                         ("a1", "socks5://u:p@127.0.0.1:1080", True))
+        self.post("/api/accounts/proxy", {"id": "a1", "fallback": False})
+        self.assertEqual(self.hub.proxy_fallback_set, ("a1", False))
+        self.post("/api/accounts/proxy", {"id": "a1", "clear": True})
+        self.assertEqual(self.hub.proxy_cleared, "a1")
+
     def test_add_requires_input(self):
         self.post("/api/accounts/add", {"slug": "", "keys": ""}, expect=400)
 
@@ -1979,6 +2008,166 @@ class TestStrategyRulesApi(ServerTestBase):
         self.assertEqual(row["strategyLabel"], "最便宜档·同价·0.1pp")
         self.assertEqual(row["strategySource"], "global")
         self.assertEqual(row["strategyRule"], 1)
+
+
+class TestExternalApi(ServerTestBase):
+    """外部程序用 API Key 添加 / 查询账号（不走面板访问 token）。"""
+
+    ACCOUNTS = [
+        {"id": "e1", "displayName": "E1", "upstreamSlug": "cc", "enabled": True,
+         "apiKeyCheckStatus": "ok", "observedUsedPct": 0, "enabledModelCount": 2,
+         "ownProxy": "http://proxy.example:8080", "ownProxyAvailable": True,
+         "ownProxyFallback": True},
+        {"id": "e2", "displayName": "E2", "upstreamSlug": "cc", "enabled": True,
+         "apiKeyCheckStatus": "ok", "observedUsedPct": 0, "enabledModelCount": 2,
+         "drainedUntil": "2099-01-01T00:00:00Z"},
+    ]
+
+    def setUp(self):
+        self._saved = self.console.hub
+        self.hub = FakeHub(
+            market={}, pool={"upstreams": [{"upstreamSlug": "cc", "upstreamPrefix": "cc",
+                                            "total": 2, "routable": 1}]},
+            cards=[{"id": "c1", "slug": "cc", "prefix": "cc", "models": [
+                {"id": "cc-opus", "upstreamModelId": "opus", "pricePointsIn": [[2.0, 5]],
+                 "officialIn": "5.0", "officialOut": "25.0", "enabled": True}]}],
+            asks={"cc": {"upstreamSlug": "cc", "providerCount": 2, "asks": []}},
+            accounts=[dict(a) for a in self.ACCOUNTS])
+        self.hub.windows_data = {
+            "e1": [{"windowKind": "monthly", "limitTokens": 1000, "usedTokens": 400,
+                    "resetAt": "2099-01-01T00:00:00Z"}],
+        }
+        self.console.hub = self.hub
+        self.console.demo = True
+        # 每个用例独立一把新 key；清掉默认代理/兜底，避免互相影响
+        self.post("/api/ext-config", {"rotateKey": True, "proxy": "",
+                                      "proxyFallback": False})
+        self.key = self.get("/api/ext-config")["api_key"]
+
+    def tearDown(self):
+        self.console.hub = self._saved
+
+    def _ext(self, method, path, payload=None, key=None, expect=200):
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        req = urllib.request.Request(self.base + path, data=data, method=method)
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        if key is not None:
+            req.add_header("X-API-Key", key)
+        try:
+            with urllib.request.urlopen(req, timeout=90) as r:
+                body = r.read()
+                self.assertEqual(r.status, expect, body[:200])
+                return json.loads(body.decode("utf-8")) if body[:1] in (b"{", b"[") else body
+        except urllib.error.HTTPError as e:
+            raw = e.read()
+            code = e.code
+            e.close()
+            self.assertEqual(code, expect, raw[:300])
+            try:
+                return json.loads(raw.decode("utf-8"))
+            except Exception:  # noqa: BLE001
+                return {}
+
+    def test_external_endpoints_require_api_key(self):
+        self.assertEqual(self._ext("GET", "/api/ext/pool", expect=401)["error"][:4], "需要外部")
+        self._ext("GET", "/api/ext/accounts", key="wrong", expect=401)
+        self._ext("POST", "/api/ext/accounts/add",
+                  {"slug": "cc", "keys": "k1"}, key="wrong", expect=401)
+        self.assertEqual(self.hub.added if hasattr(self.hub, "added") else 0, 0)
+
+    def test_external_api_key_is_separate_from_console_token(self):
+        old = srv.TOKEN
+        srv.TOKEN = "console-secret"
+        try:
+            self.get("/api/ext-config", expect=401)
+            out = self._ext("GET", "/api/ext/status", key=self.key)
+            self.assertTrue(out["ok"])
+        finally:
+            srv.TOKEN = old
+
+    def test_generate_rotate_and_clear_key(self):
+        cfg = self.post("/api/ext-config", {"rotateKey": True})
+        new_key = cfg["api_key"]
+        self.assertTrue(new_key.startswith("iha_"))
+        self.assertNotEqual(new_key, self.key)
+        self._ext("GET", "/api/ext/status", key=self.key, expect=401)
+        self.assertTrue(self._ext("GET", "/api/ext/status", key=new_key)["ok"])
+        cleared = self.post("/api/ext-config", {"clearKey": True})
+        self.assertFalse(cleared["hasKey"])
+        self._ext("GET", "/api/ext/status", key=new_key, expect=401)
+        self.post("/api/ext-config", {"rotateKey": True})   # 后续用例还能用
+
+    def test_external_add_uses_default_proxy_and_fallback(self):
+        proxy = "http://user:pass@127.0.0.1:8080"
+        cfg = self.post("/api/ext-config", {"proxy": proxy, "proxyFallback": True})
+        self.assertEqual(cfg["proxy"], proxy)
+        self.assertTrue(cfg["proxyFallback"])
+        out = self._ext("POST", "/api/ext/accounts/add",
+                        {"slug": "cc", "keys": ["k1", "k2"]}, key=self.key)
+        self.assertEqual(out["created"], 2)
+        self.assertEqual(self.hub.add_args["proxy"], proxy)
+        self.assertIs(self.hub.add_args["proxy_fallback"], True)
+        self.assertTrue(out["proxyApplied"])
+        self.assertTrue(out["usedDefaultProxy"])
+        self.assertTrue(out["usedDefaultFallback"])
+
+    def test_external_add_single_and_override_defaults(self):
+        self.post("/api/ext-config", {"proxy": "socks5://u:p@127.0.0.1:1080",
+                                      "proxyFallback": True})
+        out = self._ext("POST", "/api/ext/accounts/add",
+                        {"slug": "cc", "keys": "k1", "proxy": "", "proxyFallback": False},
+                        key=self.key)
+        self.assertEqual(out["created"], 1)
+        self.assertEqual(self.hub.add_args["proxy"], "")
+        self.assertIs(self.hub.add_args["proxy_fallback"], False)
+        self.assertFalse(out["proxyApplied"])
+        # 也认 upstreamSlug / proxy_fallback 别名
+        out2 = self._ext("POST", "/api/ext/accounts/add",
+                         {"upstreamSlug": "cc", "keys": ["k2"], "proxy_fallback": True},
+                         key=self.key)
+        self.assertEqual(out2["created"], 1)
+        self.assertEqual(self.hub.add_args["proxy"], "socks5://u:p@127.0.0.1:1080")
+        self.assertIs(self.hub.add_args["proxy_fallback"], True)
+
+    def test_external_query_onsale_accounts_and_points(self):
+        out = self._ext("GET", "/api/ext/accounts?status=onsale", key=self.key)
+        self.assertEqual(out["total"], 2)
+        self.assertEqual(out["filtered"], 1)
+        row = out["accounts"][0]
+        self.assertEqual(row["id"], "e1")
+        self.assertTrue(row["onsale"])
+        self.assertEqual(row["remaining"], 600)
+        self.assertEqual(row["remainingPct"], 60.0)
+        self.assertEqual(row["ownProxy"], "http://proxy.example:8080")
+        self.assertTrue(row["ownProxyFallback"])
+        pool = self._ext("GET", "/api/ext/pool?slug=cc", key=self.key)
+        self.assertTrue(pool["ok"])
+        self.assertEqual(pool["slug"], "cc")
+        self.assertEqual(pool["total"], 2)
+        self.assertEqual(pool["onsale"], 1)
+        st = self._ext("GET", "/api/ext/status", key=self.key)
+        self.assertTrue(st["ok"])
+        self.assertEqual(st["accounts"]["total"], 2)
+
+    def test_external_proxy_management_and_recheck(self):
+        out = self._ext("POST", "/api/ext/accounts/proxy", {
+            "id": "e1", "proxyUrl": "socks5://u:p@127.0.0.1:1080", "fallback": True,
+        }, key=self.key)
+        self.assertTrue(out["ok"])
+        self.assertEqual(self.hub.proxy_set,
+                         ("e1", "socks5://u:p@127.0.0.1:1080", True))
+        bulk = self._ext("POST", "/api/ext/accounts/proxy", {
+            "ids": ["e1", "e2"],
+            "proxyUrls": ["http://a:1", "http://b:2"],
+            "fallback": False,
+        }, key=self.key)
+        self.assertTrue(bulk["ok"])
+        self.assertEqual(self.hub.proxy_bulk[0], ["e1", "e2"])
+        self.assertIs(self.hub.proxy_bulk[2], False)
+        r = self._ext("POST", "/api/ext/recheck", {"slug": "cc"}, key=self.key)
+        self.assertTrue(r["ok"])
+        self.assertEqual(self.hub.recheck_calls, 1)
 
 
 if __name__ == "__main__":

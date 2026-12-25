@@ -5,6 +5,7 @@
 | 文档 | 讲什么 | 什么时候读 |
 |---|---|---|
 | [quickstart.md](quickstart.md) | 装起来跑通：zip / 源码 / pip / Docker | 第一次用 |
+| [external-api.md](external-api.md) | 外部程序 API：API Key 添加 / 查询账号、默认代理与兜底 | 想让别的程序往账号池加号 / 查在售与积分 |
 | [core-logic.md](core-logic.md) | **决策链的唯一权威**：六道门、市场算法（扣自己 / 剔恶意）、状态表、不变量 | 改定价逻辑之前必读 |
 | [glossary.md](glossary.md) | 业务词表（一个词一个意思） | 看到不认识的词；改界面文案 |
 | [pricing-design.md](pricing-design.md) | 当初为什么这么设计（历史推演，**行为以 core-logic 为准**） | 想加"新策略"之前 |

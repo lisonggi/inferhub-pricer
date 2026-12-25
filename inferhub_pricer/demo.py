@@ -264,16 +264,65 @@ class DemoHub:
                      "resetAt": None, "observedAt": None}]
                 for k in wanted if k}
 
-    def add_providers(self, slug: str, keys: str, label_prefix: str = "") -> dict:
+    def add_providers(self, slug: str, keys: str, label_prefix: str = "",
+                      proxy: str = "", proxy_fallback: Optional[bool] = None,
+                      probe_model: str = "",
+                      monthly_spend_cap_usdc: Optional[float] = None) -> dict:
         self.calls += 1
-        n = len([x for x in (keys or "").splitlines() if x.strip()])
-        for i in range(n):
-            self._accounts.append({"id": f"demo-new-{len(self._accounts)}",
-                                   "displayName": f"{label_prefix or 'DEMO'} #{len(self._accounts)}",
-                                   "upstreamSlug": slug, "enabled": True,
-                                   "apiKeyCheckStatus": "ok", "observedUsedPct": 0,
-                                   "enabledModelCount": len(DEMO_MODELS)})
-        return {"created": n, "failed": 0, "results": []}
+        lines = [x for x in (keys or "").splitlines() if x.strip()]
+        proxy = str(proxy or "").strip()
+        for i in range(len(lines)):
+            self._accounts.append({
+                "id": f"demo-new-{len(self._accounts)}",
+                "displayName": f"{label_prefix or 'DEMO'} #{len(self._accounts)}",
+                "upstreamSlug": slug, "enabled": True,
+                "apiKeyCheckStatus": "ok", "observedUsedPct": 0,
+                "enabledModelCount": len(DEMO_MODELS),
+                "ownProxy": proxy or None,
+                "ownProxyAvailable": True,
+                "ownProxyFallback": bool(proxy_fallback) if proxy_fallback is not None else False,
+            })
+        return {"created": len(lines), "failed": 0, "results": []}
+
+    def set_provider_proxy(self, provider_id: str, proxy_url: str,
+                           fallback: Optional[bool] = None) -> dict:
+        self.calls += 1
+        for a in self._accounts:
+            if a["id"] == provider_id:
+                a["ownProxy"] = str(proxy_url or "").strip() or None
+                if fallback is not None:
+                    a["ownProxyFallback"] = bool(fallback)
+        return {"id": provider_id, "proxy": str(proxy_url or "").strip(),
+                "fallback": bool(fallback)}
+
+    def update_provider_proxy_fallback(self, provider_id: str, fallback: bool) -> dict:
+        self.calls += 1
+        for a in self._accounts:
+            if a["id"] == provider_id:
+                a["ownProxyFallback"] = bool(fallback)
+        return {"id": provider_id, "fallback": bool(fallback)}
+
+    def clear_provider_proxy(self, provider_id: str) -> dict:
+        self.calls += 1
+        for a in self._accounts:
+            if a["id"] == provider_id:
+                a["ownProxy"] = None
+        return {"ok": True}
+
+    def set_provider_proxies_bulk(self, provider_ids, proxy_urls,
+                                  fallback: Optional[bool] = None) -> dict:
+        self.calls += 1
+        ids = [str(x) for x in (provider_ids or [])]
+        urls = [str(x) for x in (proxy_urls or [])]
+        results = []
+        for pid, url in zip(ids, urls):
+            for a in self._accounts:
+                if a["id"] == pid:
+                    a["ownProxy"] = url or None
+                    if fallback is not None:
+                        a["ownProxyFallback"] = bool(fallback)
+            results.append({"id": pid, "ok": True, "proxy": url, "error": None})
+        return {"results": results, "unchanged": ids[len(urls):]}
 
     def update_provider(self, provider_id: str, label=None, enabled=None) -> dict:
         self.calls += 1

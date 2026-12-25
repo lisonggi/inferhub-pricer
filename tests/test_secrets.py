@@ -30,7 +30,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SKIP_DIRS = {".git", "node_modules", "dist", "build", "__pycache__", ".venv", "venv",
              ".pytest_cache", ".ruff_cache", "htmlcov", ".opencode-memory", "data",
              ".vite", ".idea", ".vscode"}
-SKIP_NAMES = {"config.json", "state.json", "package-lock.json", "pricer.tgz"}
+SKIP_NAMES = {"config.json", "state.json", "account_pool.json", "external_api.json",
+              "package-lock.json", "pricer.tgz"}
 SKIP_SUFFIX = (".log.jsonl", ".log.jsonl.1", ".bak", ".pyc", ".png", ".jpg", ".jpeg",
                ".gif", ".ico", ".woff", ".woff2", ".zip", ".gz", ".whl")
 MAX_BYTES = 800_000
