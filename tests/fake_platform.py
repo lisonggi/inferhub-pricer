@@ -62,6 +62,7 @@ class FakeHub:
         self.fail_pool: Optional[Exception] = None
         self.fail_asks: Optional[Exception] = None
         self.fail_model_enabled: Optional[Exception] = None
+        self.add_calls: List[dict] = []                 # 每次 add_providers 的参数（多代理拆批测试用）
 
     def _snap(self) -> dict:
         return self.source.snapshot() if self.source else {
@@ -154,15 +155,20 @@ class FakeHub:
                          "proxy": proxy, "proxy_fallback": proxy_fallback,
                          "probe_model": probe_model,
                          "monthly_spend_cap_usdc": monthly_spend_cap_usdc}
+        self.add_calls.append(dict(self.add_args))
         lines = [x for x in (keys or "").splitlines() if x.strip()]
         results = []
         for line in lines:
             pid = f"acc-{len(self.accounts_data)}"
+            inline = ""
+            if "|" in line:
+                line, inline = line.split("|", 1)
+                inline = inline.strip()
             self.accounts_data.append({
                 "id": pid, "displayName": label_prefix or "acc",
                 "upstreamSlug": slug, "enabled": True, "apiKeyCheckStatus": "ok",
                 "observedUsedPct": 0, "enabledModelCount": 1,
-                "ownProxy": proxy or None, "ownProxyAvailable": True,
+                "ownProxy": inline or proxy or None, "ownProxyAvailable": True,
                 "ownProxyFallback": (bool(proxy_fallback)
                                      if proxy_fallback is not None else False)})
             results.append({"index": len(results), "keyHint": line[:6], "ok": True,

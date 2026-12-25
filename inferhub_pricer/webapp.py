@@ -48,7 +48,7 @@ from .store import MANUAL_LOCK_SECONDS, ModelRecord, Store, make_manual
 from . import pause as pause_mod
 from . import pool as pool_mod
 from .engine import Engine
-from .external_api import ExternalApiStore, clean_proxy
+from .external_api import ExternalApiStore, clean_proxy, parse_proxy_list
 from .fsutil import atomic_write_json, read_json
 from .log import Log
 from .params import (effective_max_pct, effective_min_pct, global_combo, strategy_by_upstream,
@@ -61,8 +61,48 @@ PROJECT_ROOT = PACKAGE_DIR.parent          # 从源码运行时 = 仓库根目�
 # 配置 / 状态 / 日志放哪：默认当前工作目录，可用环境变量覆盖（Docker / 服务端部署）
 PAUSE_PROBE = 20              # 停售期间多久探一次市场（秒）：1~5 分钟的停售要靠它及时恢复
 ACCOUNTS_TTL = 10.0           # 账号池（providers 页 + 额度窗口）多久重读一次：实时 10 秒；一次约 4 条请求（2 页 + 2 批窗口）
+# 平台 OpenAPI 明说这些 upstream 不支持 keys 每行 `credential|proxy` 的行内代理，
+# 多个代理时只能按代理拆批、用请求级 proxy 字段下发。
+NO_INLINE_PROXY_SLUGS = frozenset({"azure", "bedrock", "devin", "grok-build", "kiro"})
+ADD_MAX_ACCOUNTS_PER_CALL = 100
+ADD_MAX_DISTINCT_PROXIES_PER_CALL = 50
+PROXY_BULK_MAX = 50
 
 DATA_DIR = Path(os.environ.get("INFERHUB_DATA_DIR") or Path.cwd())
+
+
+def _key_lines(keys) -> list:
+    """把批量 keys 文本拆成非空行（保留原顺序）。"""
+    return [ln.strip() for ln in str(keys or "").splitlines() if ln.strip()]
+
+
+def _assignable_key_count(slug: str, keys) -> int:
+    """这一批里会从代理池拿代理的 key 数。
+
+    支持行内代理的平台：已经写了 `key|proxy` 的行自带代理，不消耗代理池；
+    不支持行内代理的平台：所有行都按代理池分配。
+    """
+    lines = _key_lines(keys)
+    if slug in NO_INLINE_PROXY_SLUGS:
+        return len(lines)
+    return sum(1 for ln in lines if "|" not in ln)
+
+
+def _merge_add_results(merged: list, out: dict, assignments: list) -> tuple:
+    """把分批 add_providers 的结果合并，并把每行 index 映射回原始顺序。"""
+    created = int(out.get("created") or 0)
+    failed = int(out.get("failed") or 0)
+    rows = out.get("results") or []
+    for row in rows:
+        local = row.get("index")
+        if isinstance(local, int) and 0 <= local < len(assignments):
+            orig = assignments[local][0]
+        else:
+            orig = assignments[0][0] + int(local or 0) if assignments else int(local or 0)
+        item = dict(row)
+        item["index"] = orig
+        merged.append(item)
+    return created, failed
 
 
 def _resolve_web_dist() -> Path:
@@ -1009,24 +1049,102 @@ class Console:
     def account_add(self, slug: str, keys: str, label_prefix: str = "",
                     proxy: str = "", proxy_fallback: Optional[bool] = None,
                     probe_model: str = "",
-                    monthly_spend_cap_usdc: Optional[float] = None) -> dict:
+                    monthly_spend_cap_usdc: Optional[float] = None,
+                    proxies=None) -> dict:
         """批量加账号（换行分隔的 key / access token / refresh token）。
 
-        `proxy` 是整批账号的默认代理；平台也支持在 keys 某一行写成 `key|proxy`
-        单独指定（该行优先）。`proxy_fallback` = 代理不可达时是否走 InferHub 网络。
+        `proxy` 是单个代理（旧入口，不能含换行）；`proxies` 是代理池（数组或
+        多行字符串）。代理池有多个时按账号依次轮换分配：第 1 个 key 用第 1 个代理，
+        第 2 个用第 2 个，用完后回到第 1 个。keys 某行写成 `key|proxy` 时该行自带
+        代理优先（平台不支持行内代理的 upstream 除外，会按代理拆批下发）。
+        `proxy_fallback` = 代理不可达时是否走 InferHub 网络。
         """
         if not slug or not (keys or "").strip():
             raise RuntimeError("需要 upstreamSlug 和至少一行 key")
-        proxy = clean_proxy(proxy)
-        if not proxy and proxy_fallback is not None:
+        if proxies is not None:
+            pool = parse_proxy_list(proxies)
+        else:
+            one = clean_proxy(proxy)
+            pool = [one] if one else []
+        if not pool and proxy_fallback is not None:
             proxy_fallback = bool(proxy_fallback)
         self.require_platform(slug)
-        out = self.get_hub().add_providers(
-            slug, keys, label_prefix, proxy=proxy,
-            proxy_fallback=proxy_fallback, probe_model=probe_model,
-            monthly_spend_cap_usdc=monthly_spend_cap_usdc)
-        self.log.info(f"新增账号：成功 {out.get('created')} / 失败 {out.get('failed')}"
-                      + ("（已设默认代理）" if proxy else "")
+        hub = self.get_hub()
+        if len(pool) <= 1:
+            one_proxy = pool[0] if pool else ""
+            out = hub.add_providers(
+                slug, keys, label_prefix, proxy=one_proxy,
+                proxy_fallback=proxy_fallback, probe_model=probe_model,
+                monthly_spend_cap_usdc=monthly_spend_cap_usdc)
+            self.log.info(f"新增账号：成功 {out.get('created')} / 失败 {out.get('failed')}"
+                          + ("（已设默认代理）" if one_proxy else "")
+                          + ("（代理不可达时走 InferHub 网络）" if proxy_fallback else ""))
+            # 账号池缓存立刻失效，下一次查在售/积分就能看到新号
+            self._acct["ts"] = 0.0
+            self.bump()
+            return out
+
+        # ---- 多个代理：按账号轮换分配 ----
+        lines = _key_lines(keys)
+        inline_ok = slug not in NO_INLINE_PROXY_SLUGS
+        assignments = []          # (原始行号, key 行, 这个号用的代理, 是否自带行内代理)
+        pool_i = 0
+        for idx, line in enumerate(lines):
+            if inline_ok and "|" in line:
+                suffix = line.split("|", 1)[1].strip()
+                assignments.append((idx, line, suffix or line, True))
+            else:
+                pr = pool[pool_i % len(pool)]
+                pool_i += 1
+                assignments.append((idx, line, pr, False))
+
+        merged: list = []
+        created = 0
+        failed = 0
+        if inline_ok:
+            # 平台一次最多 50 个不同代理、且代理不同时最多 100 个账号 -> 超了拆批
+            chunks: list = []
+            cur: list = []
+            cur_proxies = set()
+            for a in assignments:
+                pr = a[2]
+                if cur and (len(cur) >= ADD_MAX_ACCOUNTS_PER_CALL
+                            or (pr not in cur_proxies
+                                and len(cur_proxies) >= ADD_MAX_DISTINCT_PROXIES_PER_CALL)):
+                    chunks.append(cur)
+                    cur = []
+                    cur_proxies = set()
+                cur.append(a)
+                cur_proxies.add(pr)
+            if cur:
+                chunks.append(cur)
+            for chunk in chunks:
+                chunk_lines = [a[1] if a[3] else f"{a[1]}|{a[2]}" for a in chunk]
+                out = hub.add_providers(
+                    slug, "\n".join(chunk_lines), label_prefix, proxy="",
+                    proxy_fallback=proxy_fallback, probe_model=probe_model,
+                    monthly_spend_cap_usdc=monthly_spend_cap_usdc)
+                c, f = _merge_add_results(merged, out, chunk)
+                created += c
+                failed += f
+        else:
+            # 不支持行内代理的 upstream：同一个代理的 key 合并成一批，用请求级 proxy
+            groups: dict = {}
+            for a in assignments:
+                groups.setdefault(a[2], []).append(a)
+            for pr, items in groups.items():
+                out = hub.add_providers(
+                    slug, "\n".join(a[1] for a in items), label_prefix, proxy=pr,
+                    proxy_fallback=proxy_fallback, probe_model=probe_model,
+                    monthly_spend_cap_usdc=monthly_spend_cap_usdc)
+                c, f = _merge_add_results(merged, out, items)
+                created += c
+                failed += f
+
+        merged.sort(key=lambda r: int(r.get("index") or 0))
+        out = {"created": created, "failed": failed, "results": merged}
+        self.log.info(f"新增账号：成功 {created} / 失败 {failed}"
+                      + f"（代理池 {len(pool)} 个，按账号轮换）"
                       + ("（代理不可达时走 InferHub 网络）" if proxy_fallback else ""))
         # 账号池缓存立刻失效，下一次查在售/积分就能看到新号
         self._acct["ts"] = 0.0
@@ -1080,7 +1198,7 @@ class Console:
         return snap
 
     def external_config_update(self, patch: dict) -> dict:
-        """控制台里改外部 API 设置：生成/重置 key、默认代理、默认兜底。"""
+        """控制台里改外部 API 设置：生成/重置 key、默认代理池、默认兜底。"""
         patch = patch if isinstance(patch, dict) else {}
         if patch.get("rotateKey"):
             self.external_api.rotate_key()
@@ -1089,12 +1207,15 @@ class Console:
             self.external_api.clear_key()
             self.log.warn("外部 API Key 已清除")
         proxy = patch.get("proxy") if "proxy" in patch else None
+        proxies = patch.get("proxies") if "proxies" in patch else None
         fallback = patch.get("proxyFallback") if "proxyFallback" in patch else None
-        if proxy is not None or fallback is not None:
-            self.external_api.update(proxy=proxy, proxy_fallback=fallback)
+        if proxy is not None or proxies is not None or fallback is not None:
+            self.external_api.update(proxy=proxy, proxies=proxies,
+                                     proxy_fallback=fallback)
+            defaults = self.external_api.defaults()
             self.log.info("外部 API 默认设置已更新："
-                          f"代理 {'已设' if self.external_api.defaults().get('proxy') else '空'}"
-                          f"，兜底 {'开' if self.external_api.defaults().get('proxyFallback') else '关'}")
+                          f"代理池 {len(defaults.get('proxies') or [])} 个"
+                          f"，兜底 {'开' if defaults.get('proxyFallback') else '关'}")
         self.bump()
         return self.external_config()
 
@@ -1146,7 +1267,12 @@ class Console:
         return {"ok": True, "slug": slug, **up}
 
     def external_add_accounts(self, payload: dict) -> dict:
-        """外部程序加账号：单个 / 批量都走这里，默认代理与兜底来自控制台设置。"""
+        """外部程序加账号：单个 / 批量都走这里，默认代理池与兜底来自控制台设置。
+
+        默认代理池按持久化游标轮换：这一批第 1 个号用上次停下的下一个代理，
+        下一批接着往后走；请求里传 `proxies`（数组/多行）可覆盖这一批，
+        传 `proxies: []` 或旧字段 `proxy: ""` 表示这一批不用代理。
+        """
         payload = payload if isinstance(payload, dict) else {}
         slug = str(payload.get("slug") or payload.get("upstreamSlug")
                    or payload.get("upstream_slug") or "")
@@ -1157,10 +1283,34 @@ class Console:
             keys = str(raw_keys or "")
         label = str(payload.get("labelPrefix") or payload.get("label_prefix") or "")
         defaults = self.external_api.defaults()
-        if "proxy" in payload:
-            proxy = payload.get("proxy")
+
+        explicit_pool = None
+        if "proxies" in payload:
+            explicit_pool = parse_proxy_list(payload.get("proxies"))
+        elif "proxy" in payload:
+            raw_proxy = payload.get("proxy")
+            if isinstance(raw_proxy, (list, tuple)):
+                explicit_pool = parse_proxy_list(raw_proxy)
+            else:
+                one = clean_proxy(raw_proxy)
+                explicit_pool = [one] if one else []
+
+        if explicit_pool is not None:
+            pool_size = len(explicit_pool)
+            assigned = list(explicit_pool)
+            used_default_proxy = False
         else:
-            proxy = defaults.get("proxy")
+            default_pool = list(defaults.get("proxies") or [])
+            pool_size = len(default_pool)
+            assign_count = _assignable_key_count(slug, keys)
+            if len(default_pool) > 1:
+                assigned = self.external_api.take_proxies(assign_count)
+            elif assign_count > 0:
+                assigned = list(default_pool)
+            else:
+                assigned = []
+            used_default_proxy = bool(assigned)
+
         if "proxyFallback" in payload:
             fallback = bool(payload.get("proxyFallback"))
         elif "proxy_fallback" in payload:
@@ -1170,42 +1320,116 @@ class Console:
         probe = str(payload.get("probeModel") or payload.get("probe_model") or "")
         cap = payload.get("monthlySpendCapUsdc", payload.get("monthly_spend_cap_usdc"))
         out = self.account_add(slug, keys, label_prefix=label,
-                               proxy=str(proxy or ""), proxy_fallback=fallback,
-                               probe_model=probe, monthly_spend_cap_usdc=cap)
+                               proxy="", proxy_fallback=fallback,
+                               probe_model=probe, monthly_spend_cap_usdc=cap,
+                               proxies=assigned)
         return {"ok": True, **out, "slug": slug,
-                "proxyApplied": bool(str(proxy or "").strip()),
+                "proxyApplied": bool(assigned),
+                "proxyPoolSize": pool_size,
                 "proxyFallback": fallback,
-                "usedDefaultProxy": ("proxy" not in payload
-                                     and bool(defaults.get("proxy"))),
+                "usedDefaultProxy": used_default_proxy,
                 "usedDefaultFallback": ("proxyFallback" not in payload
                                         and "proxy_fallback" not in payload)}
 
     def external_set_proxy(self, payload: dict) -> dict:
-        """外部程序给已有账号设 / 改 / 清代理；支持单个或批量。"""
+        """外部程序给已有账号设 / 改 / 清代理；支持单个或批量。
+
+        批量时 `proxyUrls` / `proxies` 是代理池：按账号顺序轮换分配（不足则循环），
+        超过平台每批 50 个账号的限制会自动拆批；不传代理池则用默认代理池并推进游标。
+        """
         payload = payload if isinstance(payload, dict) else {}
-        ids = payload.get("ids") or payload.get("providerIds")
-        urls = payload.get("proxyUrls") or payload.get("proxies")
+        ids_raw = payload.get("ids") or payload.get("providerIds")
         fallback = payload.get("fallback")
-        if isinstance(ids, (list, tuple)) and isinstance(urls, (list, tuple)):
-            clean_urls = [clean_proxy(u) for u in urls]
-            out = self.get_hub().set_provider_proxies_bulk(
-                [str(x) for x in ids], clean_urls,
-                fallback=None if fallback is None else bool(fallback))
+        fallback_val = None if fallback is None else bool(fallback)
+
+        if isinstance(ids_raw, (list, tuple)) and ids_raw:
+            ids = [str(x).strip() for x in ids_raw if str(x).strip()]
+            if not ids:
+                raise RuntimeError("ids 不能为空")
+            explicit_pool = None
+            if "proxies" in payload:
+                explicit_pool = parse_proxy_list(payload.get("proxies"))
+            elif "proxyUrls" in payload:
+                explicit_pool = parse_proxy_list(payload.get("proxyUrls"))
+            elif "proxy" in payload:
+                explicit_pool = parse_proxy_list(payload.get("proxy"))
+            if explicit_pool is not None:
+                if not explicit_pool:
+                    raise RuntimeError("代理池不能为空")
+                pool = explicit_pool
+                assigned = [pool[i % len(pool)] for i in range(len(ids))]
+                used_default_proxy = False
+            else:
+                defaults = self.external_api.defaults()
+                default_pool = list(defaults.get("proxies") or [])
+                if not default_pool:
+                    raise RuntimeError("需要代理池（或先在外部 API 设置默认代理池）")
+                pool = default_pool
+                assigned = (self.external_api.take_proxies(len(ids))
+                            if len(default_pool) > 1
+                            else [default_pool[0]] * len(ids))
+                used_default_proxy = True
+
+            results: list = []
+            unchanged: list = []
+            for start in range(0, len(ids), PROXY_BULK_MAX):
+                chunk_ids = ids[start:start + PROXY_BULK_MAX]
+                chunk_urls = assigned[start:start + PROXY_BULK_MAX]
+                out = self.get_hub().set_provider_proxies_bulk(
+                    chunk_ids, chunk_urls, fallback=fallback_val)
+                results.extend(out.get("results") or [])
+                unchanged.extend(out.get("unchanged") or [])
             self._acct["ts"] = 0.0
-            self.log.info(f"外部 API 批量设置代理：{len(ids)} 个账号")
+            self.log.info(f"外部 API 批量设置代理：{len(ids)} 个账号"
+                          f"（代理池 {len(pool)} 个，按账号轮换）")
             self.bump()
-            return {"ok": True, **out}
+            return {"ok": True, "results": results, "unchanged": unchanged,
+                    "usedDefaultProxy": used_default_proxy,
+                    "proxyPoolSize": len(pool)}
+
         pid = str(payload.get("id") or payload.get("providerId") or "")
         if not pid:
-            raise RuntimeError("需要账号 id（或 ids + proxyUrls 批量设置）")
-        proxy = payload.get("proxyUrl", payload.get("proxy"))
+            raise RuntimeError("需要账号 id（或 ids + 代理池批量设置）")
         clear = bool(payload.get("clear"))
-        if fallback is None and proxy is None and not clear:
-            raise RuntimeError("需要 proxyUrl / proxy，或 clear=true")
-        out = self.account_set_proxy(pid, str(proxy or ""),
-                                     fallback=None if fallback is None else bool(fallback),
-                                     clear=clear)
-        return {"ok": True, **out}
+        if clear:
+            out = self.account_set_proxy(pid, "", fallback=fallback_val, clear=True)
+            return {"ok": True, **out}
+
+        explicit = None
+        if "proxies" in payload:
+            plist = parse_proxy_list(payload.get("proxies"))
+            explicit = plist[0] if plist else ""
+        elif "proxyUrls" in payload:
+            plist = parse_proxy_list(payload.get("proxyUrls"))
+            explicit = plist[0] if plist else ""
+        elif "proxyUrl" in payload:
+            explicit = clean_proxy(payload.get("proxyUrl"))
+        elif "proxy" in payload:
+            explicit = clean_proxy(payload.get("proxy"))
+
+        if explicit is not None:
+            if explicit:
+                out = self.account_set_proxy(pid, explicit, fallback=fallback_val)
+                return {"ok": True, **out}
+            if fallback_val is not None:
+                out = self.account_set_proxy(pid, "", fallback=fallback_val)
+                return {"ok": True, **out}
+            out = self.account_set_proxy(pid, "", clear=True)
+            return {"ok": True, **out}
+
+        if fallback_val is not None:
+            out = self.account_set_proxy(pid, "", fallback=fallback_val)
+            return {"ok": True, **out}
+
+        defaults = self.external_api.defaults()
+        default_pool = list(defaults.get("proxies") or [])
+        if not default_pool:
+            raise RuntimeError("需要 proxyUrl / proxies，或 clear=true（或先设置默认代理池）")
+        assigned = (self.external_api.take_proxies(1)
+                    if len(default_pool) > 1 else [default_pool[0]])
+        out = self.account_set_proxy(pid, assigned[0])
+        return {"ok": True, **out, "usedDefaultProxy": True,
+                "proxyPoolSize": len(default_pool)}
 
     def external_recheck(self, payload: dict) -> dict:
         payload = payload if isinstance(payload, dict) else {}
@@ -2772,15 +2996,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(CONSOLE.set_strategy_scope(body))
             # ---- 账号管理 ----
             if path == "/api/accounts/add":
+                proxy_raw = body.get("proxy")
+                proxies_raw = body.get("proxies") if "proxies" in body else None
+                if proxies_raw is None and isinstance(proxy_raw, (list, tuple)):
+                    proxies_raw = proxy_raw
+                    proxy_raw = ""
                 return self._json(CONSOLE.account_add(
                     str(body.get("slug") or ""),
                     str(body.get("keys") or ""),
                     str(body.get("labelPrefix") or ""),
-                    proxy=str(body.get("proxy") or ""),
+                    proxy=(proxy_raw if isinstance(proxy_raw, str) else ""),
                     proxy_fallback=(None if body.get("proxyFallback") is None
                                     else bool(body.get("proxyFallback"))),
                     probe_model=str(body.get("probeModel") or ""),
-                    monthly_spend_cap_usdc=body.get("monthlySpendCapUsdc")))
+                    monthly_spend_cap_usdc=body.get("monthlySpendCapUsdc"),
+                    proxies=proxies_raw))
             if path == "/api/accounts/proxy":
                 return self._json(CONSOLE.external_set_proxy(body))
             if path == "/api/accounts/update":

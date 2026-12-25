@@ -749,6 +749,53 @@ class TestAccountsAndRecheck(ServerTestBase):
         self.post("/api/accounts/add",
                   {"slug": "cc", "keys": "k1", "proxy": "socks5://a\nb"}, expect=400)
 
+    def test_add_accounts_cycles_multiple_proxies_per_account(self):
+        p1 = "http://u1:p1@127.0.0.1:8081"
+        p2 = "http://u2:p2@127.0.0.1:8082"
+        out = self.post("/api/accounts/add", {
+            "slug": "cc", "keys": "k1\nk2\nk3", "proxies": [p1, p2],
+            "proxyFallback": True,
+        })
+        self.assertEqual(out["created"], 3)
+        self.assertEqual(len(self.hub.add_calls), 1, "支持行内代理的平台一次批量下发")
+        args = self.hub.add_calls[0]
+        self.assertEqual(args["keys"], f"k1|{p1}\nk2|{p2}\nk3|{p1}")
+        self.assertEqual(args["proxy"], "")
+        self.assertIs(args["proxy_fallback"], True)
+        rows = [a for a in self.get("/api/accounts")["accounts"] if a["name"] == "acc"]
+        self.assertEqual([r["ownProxy"] for r in rows], [p1, p2, p1])
+        self.assertTrue(all(r["ownProxyFallback"] for r in rows))
+
+    def test_add_accounts_keeps_explicit_line_proxy_and_skips_pool_for_it(self):
+        p1 = "http://u1:p1@127.0.0.1:8081"
+        p2 = "http://u2:p2@127.0.0.1:8082"
+        explicit = "http://u9:p9@127.0.0.1:8089"
+        out = self.post("/api/accounts/add", {
+            "slug": "cc", "keys": f"k1\nk2|{explicit}\nk3",
+            "proxies": [p1, p2],
+        })
+        self.assertEqual(out["created"], 3)
+        self.assertEqual(self.hub.add_calls[0]["keys"],
+                         f"k1|{p1}\nk2|{explicit}\nk3|{p2}")
+
+    def test_add_accounts_groups_by_proxy_for_upstream_without_inline_proxy(self):
+        self.hub.pool_data["upstreams"].append({
+            "upstreamSlug": "kiro", "upstreamPrefix": "kiro",
+            "total": 0, "routable": 0,
+        })
+        p1 = "http://u1:p1@127.0.0.1:8081"
+        p2 = "http://u2:p2@127.0.0.1:8082"
+        out = self.post("/api/accounts/add", {
+            "slug": "kiro", "keys": "k1\nk2\nk3", "proxies": [p1, p2],
+        })
+        self.assertEqual(out["created"], 3)
+        self.assertEqual(len(self.hub.add_calls), 2)
+        self.assertEqual(self.hub.add_calls[0]["proxy"], p1)
+        self.assertEqual(self.hub.add_calls[0]["keys"], "k1\nk3")
+        self.assertEqual(self.hub.add_calls[1]["proxy"], p2)
+        self.assertEqual(self.hub.add_calls[1]["keys"], "k2")
+        self.assertEqual([r["index"] for r in out["results"]], [0, 1, 2])
+
     def test_set_and_clear_account_proxy(self):
         out = self.post("/api/accounts/proxy", {
             "id": "a1", "proxyUrl": "socks5://u:p@127.0.0.1:1080", "fallback": True,
@@ -760,6 +807,17 @@ class TestAccountsAndRecheck(ServerTestBase):
         self.assertEqual(self.hub.proxy_fallback_set, ("a1", False))
         self.post("/api/accounts/proxy", {"id": "a1", "clear": True})
         self.assertEqual(self.hub.proxy_cleared, "a1")
+
+    def test_bulk_assign_proxy_pool_cycles_accounts(self):
+        p1 = "http://u1:p1@127.0.0.1:8081"
+        p2 = "http://u2:p2@127.0.0.1:8082"
+        out = self.post("/api/accounts/proxy", {
+            "ids": ["a1", "a2", "a3"], "proxies": [p1, p2], "fallback": True,
+        })
+        self.assertTrue(out["ok"])
+        self.assertEqual(self.hub.proxy_bulk[0], ["a1", "a2", "a3"])
+        self.assertEqual(self.hub.proxy_bulk[1], [p1, p2, p1])
+        self.assertIs(self.hub.proxy_bulk[2], True)
 
     def test_add_requires_input(self):
         self.post("/api/accounts/add", {"slug": "", "keys": ""}, expect=400)
@@ -2129,6 +2187,76 @@ class TestExternalApi(ServerTestBase):
         self.assertEqual(out2["created"], 1)
         self.assertEqual(self.hub.add_args["proxy"], "socks5://u:p@127.0.0.1:1080")
         self.assertIs(self.hub.add_args["proxy_fallback"], True)
+
+    def test_external_add_cycles_default_proxy_pool_across_calls(self):
+        p1 = "http://u1:p1@127.0.0.1:8081"
+        p2 = "http://u2:p2@127.0.0.1:8082"
+        p3 = "socks5://u3:p3@127.0.0.1:1083"
+        cfg = self.post("/api/ext-config", {
+            "proxies": [p1, p2, p3], "proxyFallback": True,
+        })
+        self.assertEqual(cfg["proxies"], [p1, p2, p3])
+        self.assertEqual(cfg["proxyCursor"], 0)
+
+        out1 = self._ext("POST", "/api/ext/accounts/add",
+                         {"slug": "cc", "keys": ["k1", "k2"]}, key=self.key)
+        self.assertEqual(out1["created"], 2)
+        self.assertTrue(out1["proxyApplied"])
+        self.assertEqual(out1["proxyPoolSize"], 3)
+        self.assertTrue(out1["usedDefaultProxy"])
+        self.assertEqual(len(self.hub.add_calls), 1)
+        self.assertEqual(self.hub.add_calls[0]["keys"], f"k1|{p1}\nk2|{p2}")
+        self.assertIs(self.hub.add_calls[0]["proxy_fallback"], True)
+        self.assertEqual(self.get("/api/ext-config")["proxyCursor"], 2)
+
+        # 下一批从上次停下的位置继续：先用 p3，再回到 p1
+        self.hub.add_calls.clear()
+        self._ext("POST", "/api/ext/accounts/add", {"slug": "cc", "keys": "k3"},
+                  key=self.key)
+        self.assertEqual(self.hub.add_calls[0]["proxy"], p3)
+        self.assertEqual(self.hub.add_calls[0]["keys"], "k3")
+        self.hub.add_calls.clear()
+        self._ext("POST", "/api/ext/accounts/add", {"slug": "cc", "keys": "k4"},
+                  key=self.key)
+        self.assertEqual(self.hub.add_calls[0]["proxy"], p1)
+        self.assertEqual(self.hub.add_calls[0]["keys"], "k4")
+        self.assertEqual(self.get("/api/ext-config")["proxyCursor"], 1)
+
+    def test_external_add_explicit_proxy_pool_overrides_default_without_moving_cursor(self):
+        p1 = "http://u1:p1@127.0.0.1:8081"
+        p2 = "http://u2:p2@127.0.0.1:8082"
+        self.post("/api/ext-config", {"proxies": [p1, p2]})
+        q1 = "http://q1:1@127.0.0.1:9001"
+        q2 = "http://q2:2@127.0.0.1:9002"
+        out = self._ext("POST", "/api/ext/accounts/add", {
+            "slug": "cc", "keys": ["k1", "k2", "k3"], "proxies": [q1, q2],
+        }, key=self.key)
+        self.assertEqual(out["created"], 3)
+        self.assertFalse(out["usedDefaultProxy"])
+        self.assertEqual(out["proxyPoolSize"], 2)
+        self.assertEqual(self.hub.add_calls[0]["keys"],
+                         f"k1|{q1}\nk2|{q2}\nk3|{q1}")
+        cfg = self.get("/api/ext-config")
+        self.assertEqual(cfg["proxyCursor"], 0, "显式代理池不推进默认游标")
+
+    def test_external_bulk_proxy_cycles_default_pool_and_persists_cursor(self):
+        p1 = "http://u1:p1@127.0.0.1:8081"
+        p2 = "http://u2:p2@127.0.0.1:8082"
+        self.post("/api/ext-config", {"proxies": [p1, p2]})
+        out = self._ext("POST", "/api/ext/accounts/proxy", {
+            "ids": ["e1", "e2", "e3"], "fallback": True,
+        }, key=self.key)
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["usedDefaultProxy"])
+        self.assertEqual(out["proxyPoolSize"], 2)
+        self.assertEqual(self.hub.proxy_bulk[0], ["e1", "e2", "e3"])
+        self.assertEqual(self.hub.proxy_bulk[1], [p1, p2, p1])
+        self.assertIs(self.hub.proxy_bulk[2], True)
+        self.assertEqual(self.get("/api/ext-config")["proxyCursor"], 1)
+        self.hub.proxy_bulk = None
+        self._ext("POST", "/api/ext/accounts/proxy", {"ids": ["e4"]}, key=self.key)
+        self.assertEqual(self.hub.proxy_bulk[1], [p2])
+        self.assertEqual(self.get("/api/ext-config")["proxyCursor"], 0)
 
     def test_external_query_onsale_accounts_and_points(self):
         out = self._ext("GET", "/api/ext/accounts?status=onsale", key=self.key)

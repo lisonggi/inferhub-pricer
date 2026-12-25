@@ -198,7 +198,10 @@ export const api = {
     slug: string
     keys: string
     labelPrefix?: string
+    /** 单个代理（旧入口，不能含换行） */
     proxy?: string
+    /** 代理池：多个代理按账号依次轮换分配 */
+    proxies?: string[]
     proxyFallback?: boolean
     probeModel?: string
     monthlySpendCapUsdc?: number
@@ -210,19 +213,26 @@ export const api = {
         body: JSON.stringify(p),
       }
     ),
-  /** 给已有账号设 / 改 / 清自己的代理与兜底开关（单账号） */
+  /** 给已有账号设 / 改 / 清代理：单账号，或 ids + proxies 按账号轮换分配代理池 */
   accountProxy: (p: {
-    id: string
+    id?: string
+    ids?: string[]
     proxy?: string
     proxyUrl?: string
+    proxies?: string[]
+    proxyUrls?: string[]
     fallback?: boolean
     clear?: boolean
   }) =>
-    req<{ ok?: boolean }>("/api/accounts/proxy", { method: "POST", body: JSON.stringify(p) }),
-  /** 外部程序添加 / 查询账号 API 的设置（API Key、默认代理、默认兜底） */
+    req<{ ok?: boolean; results?: unknown[]; unchanged?: string[] }>("/api/accounts/proxy", {
+      method: "POST",
+      body: JSON.stringify(p),
+    }),
+  /** 外部程序添加 / 查询账号 API 的设置（API Key、默认代理池、默认兜底） */
   externalConfig: () => req<ExternalApiConfig>("/api/ext-config"),
   externalConfigSave: (p: {
     proxy?: string
+    proxies?: string[]
     proxyFallback?: boolean
     rotateKey?: boolean
     clearKey?: boolean
@@ -321,8 +331,13 @@ export interface AccountList {
 export interface ExternalApiConfig {
   api_key: string
   hasKey: boolean
-  /** 外部程序加账号时默认使用的代理；空 = 默认不用代理 */
+  /** 旧版单代理字段（= proxies[0]）；保留给旧客户端 */
   proxy: string
+  /** 外部程序加账号时默认使用的代理池；空 = 默认不用代理 */
+  proxies: string[]
+  proxyCount?: number
+  /** 默认代理池下一次从第几个开始（持久化轮换游标） */
+  proxyCursor?: number
   /** 代理不可达时是否走 InferHub 自己的网络 */
   proxyFallback: boolean
   updatedAt: number

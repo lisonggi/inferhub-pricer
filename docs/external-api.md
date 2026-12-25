@@ -4,8 +4,10 @@
 
 - **API 地址**：`https://<你的控制台域名>/api/ext/accounts/add`（页面上一键复制）
 - **API Key**：点「生成 API Key」；重新生成后旧 Key 立刻失效
-- **默认代理**：`http://user:pass@host:port`、`socks5://user:pass@host:port`
-  或平台支持的 `host:port:user:password`；留空 = 外部添加时默认不用代理
+- **默认代理池**：每行一个代理（`http://user:pass@host:port`、
+  `socks5://user:pass@host:port` 或平台支持的 `host:port:user:password`）；
+  留空 = 外部添加时默认不用代理。多个代理会**按账号依次轮换**：下一批从上次停下的
+  位置继续（游标存在 `external_api.json`，重启后仍接着轮换）
 - **代理兜底**：`Use InferHub's network if a proxy can't be reached later`
   （代理不可达时改走 InferHub 自己的网络，平台会每 5 分钟重试代理）
 
@@ -34,15 +36,40 @@ curl -X POST "https://<你的控制台域名>/api/ext/accounts/add" \
 | `slug`（或 `upstreamSlug`） | 平台 slug，例如 `codebuddy-cn`、`opencode-go`；必须是当前账号池里存在的平台 |
 | `keys` | 字符串（换行分隔）或数组；单个账号就是只有一行 |
 | `labelPrefix` | 可选，账号名前缀 |
-| `proxy` | 可选；不传 = 用控制台设置的**默认代理**；传 `""` = 这次不用代理 |
+| `proxy` | 可选；单个代理（旧入口，不能含换行）；不传 = 用控制台设置的**默认代理池**；传 `""` = 这次不用代理 |
+| `proxies` | 可选；代理池（数组或多行字符串）。传了就覆盖默认代理池：这一批按账号依次轮换，从第 1 个代理开始（不推进默认游标）；传 `[]` = 这次不用代理 |
 | `proxyFallback`（或 `proxy_fallback`） | 可选；不传 = 用控制台默认兜底开关 |
 | `probeModel` | 可选，API-key 平台的探测模型 |
 | `monthlySpendCapUsdc` | 可选，仅 bedrock 用 |
 
-- `keys` 里某一行也可以写成 `credential|proxy` 单独指定该账号的代理（该行优先）。
+- **默认代理池轮换**：例如默认代理池是 `[A, B, C]`，第一次调用加 2 个号 →
+  第 1 个用 A、第 2 个用 B；下一次调用加 1 个号 → 用 C；再下一次 → 回到 A。
+  游标按实际分配出去的账号数推进（写了 `key|proxy` 的行不消耗代理池）。
+- `keys` 里某一行也可以写成 `credential|proxy` 单独指定该账号的代理（该行优先，
+  平台不支持行内代理的 `azure / bedrock / devin / grok-build / kiro` 除外）。
+- 支持行内代理的平台会把代理池按账号轮换写成 `key|proxy` 批量下发；超过平台限制
+  （一次最多 50 个不同代理、代理不同时最多 100 个账号）会自动拆批。
+  不支持行内代理的平台会按代理分组、用请求级 `proxy` 分批下发。
 - 平台会先测试代理；代理测试失败的账号不会加入。
 - 返回平台原始结果（`created` / `failed` / `results`）以及 `proxyApplied`、
-  `proxyFallback`、`usedDefaultProxy`、`usedDefaultFallback`。
+  `proxyPoolSize`、`proxyFallback`、`usedDefaultProxy`、`usedDefaultFallback`。
+
+### 代理池示例
+
+```bash
+# 在控制台「默认代理池」里保存了 [A, B, C] 后：
+curl -X POST "https://<域名>/api/ext/accounts/add" \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: <key>" \
+  -d '{"slug":"codebuddy-cn","keys":["k1","k2"]}'
+# -> k1 用 A，k2 用 B；下次调用从 C 开始
+
+# 这一批临时用另一组代理（不改变默认游标）
+curl -X POST "https://<域名>/api/ext/accounts/add" \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: <key>" \
+  -d '{"slug":"codebuddy-cn","keys":["k3","k4"],"proxies":["http://u1:p1@127.0.0.1:8081","socks5://u2:p2@127.0.0.1:1082"]}'
+```
 
 ## 查询在售账号与积分
 
@@ -70,7 +97,7 @@ curl "https://<域名>/api/ext/status" -H "X-API-Key: <key>"
 
 | 接口 | 作用 |
 |---|---|
-| `POST /api/ext/accounts/proxy` | 给已有账号设 / 改 / 清代理：`{id, proxyUrl, fallback}`、`{id, clear:true}`、`{id, fallback}`，或批量 `{ids:[...], proxyUrls:[...], fallback}` |
+| `POST /api/ext/accounts/proxy` | 给已有账号设 / 改 / 清代理：`{id, proxyUrl, fallback}`、`{id, clear:true}`、`{id, fallback}`；批量 `{ids:[...], proxies:[...], fallback}` 会按账号轮换代理池（`proxies` 不足时循环；超过 50 个账号自动拆批）；批量不传代理池则用默认代理池并推进游标。`proxyUrls` 也可作为 `proxies` 的别名 |
 | `POST /api/ext/recheck` | 让平台重新检查账号：`{slug?, target?}`（账号/额度更新后需要） |
 
 ## 安全建议

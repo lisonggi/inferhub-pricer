@@ -193,18 +193,22 @@
 
 **账号代理（平台侧）**
 平台给单个账号配的代理（`ownProxy` = `scheme://host:port`，不含账号密码），
-与上面「SOCKS5 代理」（本机访问平台用的代理）不是一回事。添加账号时可以给整批设默认代理
-（`proxy`），也可以在 keys 某一行写 `credential|proxy` 单独指定；平台会先测试代理，
-测试失败的账号不加入。账号表「代理」列显示每个号当前用的代理。
+与上面「SOCKS5 代理」（本机访问平台用的代理）不是一回事。添加账号时可以给整批设单个代理
+（`proxy`），也可以给**代理池**（`proxies`，每行一个）：多个代理按账号依次轮换分配
+（第 1 个号用第 1 个代理，用完后循环），平台支持时写成 `credential|proxy` 批量下发，
+不支持行内代理的 upstream 按代理分组下发；`keys` 某行写 `credential|proxy` 时该行自带
+代理优先。平台会先测试代理，测试失败的账号不加入。账号表「代理」列显示每个号当前用的代理。
+外部 API 的默认代理池带持久化游标：下一批从上次停下的位置继续轮换，重启后仍接着走。
 
 **代理兜底（Use InferHub's network if a proxy can't be reached later）**
 平台侧开关 `proxyFallback` / `ownProxyFallback`：账号自己的代理不可达时，是否改走
 InferHub 自己的网络（平台每 5 分钟重试代理）。只在账号加入之后生效；第一次验证永远走代理。
 
 **外部添加账号 API**
-控制台「账号管理」里的外部程序接口：复制 API 地址、生成 / 重置 API Key、设置默认代理
+控制台「账号管理」里的外部程序接口：复制 API 地址、生成 / 重置 API Key、设置默认代理池
 与默认兜底。其他程序带 `X-API-Key` 调 `/api/ext/*`：`POST /api/ext/accounts/add`
-添加单个 / 批量账号，`GET /api/ext/accounts?status=onsale` 查在售账号与各自积分，
+添加单个 / 批量账号（默认代理池按账号轮换、下一批接着上次游标），
+`GET /api/ext/accounts?status=onsale` 查在售账号与各自积分，
 `GET /api/ext/pool` 查在售 / 冷却 / 失效 / 耗尽计数与积分合计。Key 与默认设置存在
 服务器 `data/external_api.json`（不入库）；没生成 Key 时外部接口一律 401。
 

@@ -14,6 +14,14 @@ import {
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 
+/** 把多行文本框里的代理池拆成数组（去空行；后端再做格式校验/去重） */
+function proxyLines(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((x) => x.trim())
+    .filter(Boolean)
+}
+
 /**
  * 账号管理：增 / 删 / 查 / 改。
  *
@@ -38,6 +46,8 @@ export function AccountsDialog({
   const [keys, setKeys] = useState("")
   const [proxy, setProxy] = useState("")
   const [proxyFallback, setProxyFallback] = useState(false)
+  const [assignProxies, setAssignProxies] = useState("")
+  const [assignFallback, setAssignFallback] = useState(false)
   const [ext, setExt] = useState<ExternalApiConfig | null>(null)
   const [extBusy, setExtBusy] = useState(false)
   const [extProxy, setExtProxy] = useState("")
@@ -90,7 +100,8 @@ export function AccountsDialog({
     try {
       const data = await api.externalConfig()
       setExt(data)
-      setExtProxy(data.proxy || "")
+      const list = data.proxies?.length ? data.proxies : data.proxy ? [data.proxy] : []
+      setExtProxy(list.join("\n"))
       setExtFallback(!!data.proxyFallback)
     } catch {
       /* 外部 API 设置读不到不影响账号管理 */
@@ -158,7 +169,7 @@ export function AccountsDialog({
       const out = await api.accountAdd({
         slug: addTo,
         keys,
-        proxy: proxy.trim(),
+        proxies: proxyLines(proxy),
         proxyFallback,
       })
       toast.success(`已加到 ${addTo}：新增 ${out.created} 个，失败 ${out.failed} 个`)
@@ -166,6 +177,31 @@ export function AccountsDialog({
       await load()
     } catch (e) {
       toast.error("新增失败", { description: (e as Error).message })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const assignProxy = async () => {
+    if (picked.size === 0) return
+    setBusy(true)
+    try {
+      const pool = proxyLines(assignProxies)
+      const out = await api.accountProxy({
+        ids: [...picked],
+        ...(pool.length ? { proxies: pool } : {}),
+        fallback: assignFallback,
+      })
+      const unchanged = out.unchanged?.length ?? 0
+      toast.success(`已给 ${Math.max(0, picked.size - unchanged)} 个账号分配代理`, {
+        description: pool.length
+          ? `代理池 ${pool.length} 个，按账号轮换`
+          : "使用外部 API 默认代理池",
+      })
+      setAssignProxies("")
+      await load()
+    } catch (e) {
+      toast.error("分配代理失败", { description: (e as Error).message })
     } finally {
       setBusy(false)
     }
@@ -187,17 +223,21 @@ export function AccountsDialog({
   const saveExt = async (rotateKey = false) => {
     setExtBusy(true)
     try {
+      if (rotateKey) {
+        const data = await api.externalConfigSave({ rotateKey: true })
+        setExt(data)
+        toast.success("已生成新的 API Key", { description: "旧 Key 已立刻失效" })
+        return
+      }
       const data = await api.externalConfigSave({
-        proxy: extProxy,
+        proxies: proxyLines(extProxy),
         proxyFallback: extFallback,
-        rotateKey,
       })
       setExt(data)
-      setExtProxy(data.proxy || "")
+      const list = data.proxies?.length ? data.proxies : data.proxy ? [data.proxy] : []
+      setExtProxy(list.join("\n"))
       setExtFallback(!!data.proxyFallback)
-      toast.success(rotateKey ? "已生成新的 API Key" : "外部 API 设置已保存", {
-        description: rotateKey ? "旧 Key 已立刻失效" : undefined,
-      })
+      toast.success("外部 API 设置已保存")
     } catch (e) {
       toast.error(rotateKey ? "生成 API Key 失败" : "保存外部 API 设置失败", {
         description: (e as Error).message,
@@ -573,6 +613,38 @@ export function AccountsDialog({
           <span className="text-xs text-muted-foreground">共 {rows.length} 个</span>
         </div>
 
+        <div className="flex flex-wrap items-start gap-2 rounded-md border border-dashed p-2">
+          <textarea
+            value={assignProxies}
+            onChange={(e) => setAssignProxies(e.target.value)}
+            rows={2}
+            placeholder={"给选中账号轮换分配代理池（每行一个）；留空 = 用外部 API 默认代理池"}
+            className="min-h-[44px] min-w-[260px] flex-1 rounded-sm border border-input bg-background px-2 py-1 font-mono text-[11px] outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            aria-label="给选中账号分配的代理池（每行一个）"
+          />
+          <div className="flex flex-col items-start gap-1">
+            <label
+              className="flex items-center gap-1 text-[11px] text-muted-foreground"
+              title="Use InferHub's network if a proxy can't be reached later"
+            >
+              <input
+                type="checkbox"
+                checked={assignFallback}
+                onChange={(e) => setAssignFallback(e.target.checked)}
+              />
+              代理不可达时走 InferHub 网络
+            </label>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void assignProxy()}
+              disabled={busy || picked.size === 0}
+            >
+              给选中账号分配代理（{picked.size}）
+            </Button>
+          </div>
+        </div>
+
         <div className="min-h-[140px] max-h-[38vh] overflow-auto rounded-md border">
           <Table>
             <TableHeader>
@@ -700,16 +772,17 @@ export function AccountsDialog({
             placeholder="sk-xxx&#10;sk-yyy&#10;也可以每行写 key|proxy 单独指定代理"
             className="w-full rounded-md border bg-background p-2 font-mono text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
           />
-          <div className="flex flex-wrap items-center gap-2">
-            <input
+          <div className="flex flex-wrap items-start gap-2">
+            <textarea
               value={proxy}
               onChange={(e) => setProxy(e.target.value)}
-              placeholder="整批默认代理（可选）：http://user:pass@host:port 或 socks5://..."
-              className="h-7 min-w-[280px] flex-1 rounded-sm border border-input bg-background px-2 font-mono text-[11px] outline-none focus-visible:ring-1 focus-visible:ring-ring"
-              aria-label="新增账号的默认代理"
+              rows={2}
+              placeholder="代理池（可选，每行一个）：http://user:pass@host:port 或 socks5://...；多个代理按账号依次轮换"
+              className="min-h-[44px] min-w-[280px] flex-1 rounded-sm border border-input bg-background px-2 py-1 font-mono text-[11px] outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              aria-label="新增账号的代理池（每行一个）"
             />
             <label
-              className="flex items-center gap-1 text-[11px] text-muted-foreground"
+              className="flex items-center gap-1 pt-1 text-[11px] text-muted-foreground"
               title="Use InferHub's network if a proxy can't be reached later"
             >
               <input
@@ -721,7 +794,9 @@ export function AccountsDialog({
             </label>
           </div>
           <div className="text-[10px] text-muted-foreground">
-            代理会先被平台测试，测试失败的这个号不会加入；每行写成 <span className="font-mono">key|proxy</span> 可以单独指定（该行优先）。
+            代理池有多个时第 1 个号用第 1 个代理、第 2 个用第 2 个，用完后回到第 1 个循环；
+            每行写成 <span className="font-mono">key|proxy</span> 可以单独指定（该行优先）。
+            平台会先测试代理，测试失败的这个号不会加入；超过 50 个不同代理 / 100 个号会自动拆批。
             兜底只在账号加入之后生效：代理不可达时改用 InferHub 自己的网络，并每 5 分钟重试代理。
           </div>
           <Button size="sm" onClick={() => void add()} disabled={busy || !keys.trim() || !addTo}>
@@ -783,15 +858,19 @@ export function AccountsDialog({
                     复制
                   </Button>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="w-20 text-[11px] text-muted-foreground">默认代理</span>
-                  <input
+                <div className="flex flex-wrap items-start gap-2">
+                  <span className="w-20 pt-1 text-[11px] text-muted-foreground">默认代理池</span>
+                  <textarea
                     value={extProxy}
                     onChange={(e) => setExtProxy(e.target.value)}
-                    placeholder="http://user:pass@host:port 或 socks5://...（留空 = 不设默认代理）"
-                    className="h-7 min-w-[260px] flex-1 rounded-sm border border-input bg-background px-2 font-mono text-[11px]"
-                    aria-label="外部 API 默认代理"
+                    rows={2}
+                    placeholder="每行一个代理：http://user:pass@host:port 或 socks5://...（留空 = 不设默认代理）"
+                    className="min-h-[44px] min-w-[260px] flex-1 rounded-sm border border-input bg-background px-2 py-1 font-mono text-[11px]"
+                    aria-label="外部 API 默认代理池（每行一个）"
                   />
+                  <span className="pt-1 text-[10px] text-muted-foreground">
+                    {proxyLines(extProxy).length} 个
+                  </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="w-20 text-[11px] text-muted-foreground">代理兜底</span>
@@ -809,6 +888,9 @@ export function AccountsDialog({
                   <Button size="sm" onClick={() => void saveExt(false)} disabled={extBusy}>
                     保存默认设置
                   </Button>
+                </div>
+                <div className="text-[10px] text-muted-foreground">
+                  默认代理池按账号依次轮换：下一批从上次停下的位置继续，重启后仍接着轮换；请求里传 <span className="font-mono">proxies</span> 可覆盖这一批。
                 </div>
                 <div className="grid gap-1 text-[10px] text-muted-foreground sm:grid-cols-2">
                   <div><span className="font-mono">POST {base}/accounts/add</span> — 添加单个 / 批量账号（keys 可传字符串或数组）</div>

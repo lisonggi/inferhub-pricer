@@ -9,7 +9,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from inferhub_pricer.external_api import ExternalApiStore, clean_proxy  # noqa: E402
+from inferhub_pricer.external_api import (  # noqa: E402
+    ExternalApiStore,
+    clean_proxy,
+    parse_proxy_list,
+)
 
 
 class TestExternalApiStore(unittest.TestCase):
@@ -61,6 +65,64 @@ class TestExternalApiStore(unittest.TestCase):
         for bad in ("socks5://a\nb", "http://x\ty", "a" * 1025):
             with self.assertRaises(ValueError):
                 clean_proxy(bad)
+
+    def test_proxy_pool_cycles_and_persists_cursor(self):
+        store = ExternalApiStore(self.path)
+        pool = [
+            "http://u1:p1@127.0.0.1:8081",
+            "http://u2:p2@127.0.0.1:8082",
+            "socks5://u3:p3@127.0.0.1:1083",
+        ]
+        snap = store.update(proxies=pool, proxy_fallback=True)
+        self.assertEqual(snap["proxies"], pool)
+        self.assertEqual(snap["proxy"], pool[0])
+        self.assertEqual(snap["proxyCount"], 3)
+        self.assertEqual(store.take_proxies(2), pool[:2])
+        self.assertEqual(store.take_proxies(2), [pool[2], pool[0]])
+        self.assertEqual(store.snapshot()["proxyCursor"], 1)
+        back = ExternalApiStore(self.path)
+        self.assertEqual(back.snapshot()["proxyCursor"], 1)
+        self.assertEqual(back.take_proxies(1), [pool[1]], "重启后接着上次游标继续")
+        self.assertEqual(back.take_proxies(4), [pool[2], pool[0], pool[1], pool[2]])
+
+    def test_proxy_pool_accepts_multiline_dedupes_and_clears(self):
+        store = ExternalApiStore(self.path)
+        snap = store.update(proxies="http://a:1\n\nhttp://b:2\nhttp://a:1\n")
+        self.assertEqual(snap["proxies"], ["http://a:1", "http://b:2"])
+        self.assertEqual(snap["proxyCursor"], 0)
+        # 修改代理池会重置游标
+        store.take_proxies(1)
+        self.assertEqual(store.snapshot()["proxyCursor"], 1)
+        snap = store.update(proxies=["http://c:3", "http://d:4"])
+        self.assertEqual(snap["proxies"], ["http://c:3", "http://d:4"])
+        self.assertEqual(snap["proxyCursor"], 0)
+        snap = store.update(proxies=[])
+        self.assertEqual(snap["proxies"], [])
+        self.assertEqual(store.take_proxies(3), [])
+
+    def test_legacy_single_proxy_file_is_migrated_to_pool(self):
+        import json
+
+        self.path.write_text(json.dumps({
+            "api_key": "iha_old", "proxy": "socks5://u:p@127.0.0.1:1080",
+            "proxy_fallback": True, "updated_at": 123,
+        }), encoding="utf-8")
+        store = ExternalApiStore(self.path)
+        snap = store.snapshot()
+        self.assertEqual(snap["proxies"], ["socks5://u:p@127.0.0.1:1080"])
+        self.assertEqual(snap["proxy"], "socks5://u:p@127.0.0.1:1080")
+        self.assertTrue(snap["proxyFallback"])
+        self.assertEqual(store.take_proxies(2),
+                         ["socks5://u:p@127.0.0.1:1080"] * 2)
+
+    def test_parse_proxy_list(self):
+        self.assertEqual(parse_proxy_list(None), [])
+        self.assertEqual(parse_proxy_list("  http://a:1 \n\n socks5://b:2 "),
+                         ["http://a:1", "socks5://b:2"])
+        self.assertEqual(parse_proxy_list(["http://a:1", "http://a:1", ""]),
+                         ["http://a:1"])
+        with self.assertRaises(ValueError):
+            parse_proxy_list(["http://a:1", "bad\nproxy"])
 
     def test_demo_mode_never_writes_a_file(self):
         store = ExternalApiStore(self.path, persist=False)
