@@ -44,8 +44,9 @@ RECHECK_EVERY = 600.0       # 账号重探的检查间隔（真正是否重探�
 # （比如 42 而实际是 199）会把 157 个自己的号留在簿里 -> 主力档变成我自己。
 POOL_FRESH_SECONDS = 180.0
 # 账号级核对（逐在售账号读每个模型的 pctOff）：只在"扣掉的我比在售数少"时触发；
-# 同一份核对 60 秒内不重复查，5 分钟后过期（账号/模型配额一直在变）。
-CALIBRATE_EVERY = 60.0
+# 同一份 3 分钟内不重复查（在售号最多 20 个时也就是 ~7 次/分钟，给 100/分钟留足余量），
+# 5 分钟后过期（账号/模型配额一直在变）。
+CALIBRATE_EVERY = 180.0
 CALIBRATE_TTL = 300.0
 
 # 实时模式的策略：写去重（目标与上次写成功的价相同就不发）、统计量只在新成交时更新、
@@ -241,7 +242,7 @@ class PricingSession:
     def _maybe_calibrate(self, ups: dict, now: float) -> None:
         """某模型"扣掉的我比在售数少" -> 查一次在售账号 × 每个模型的 pctOff。
 
-        只在在售号不多时做（见 `feed.PROVIDER_CALIBRATE_MAX`），并且 60 秒最多一次；
+        只在在售号不多时做（见 `feed.PROVIDER_CALIBRATE_MAX`），并且 3 分钟最多一次；
         失败不影响这一拍（沿用旧核对 / 观察到的有效块）。
         """
         if self._my_tiers_at and now - self._my_tiers_at < CALIBRATE_EVERY:
@@ -261,10 +262,12 @@ class PricingSession:
         except Exception as e:                # noqa: BLE001
             self.log.warn(f"账号级核对失败（不影响定价）: {type(e).__name__}: {e}")
             return
-        if tiers:
+        if tiers and tiers != self._my_tiers:
             self._my_tiers = tiers
             self.log.info(f"账号级核对：{len(tiers)} 个模型，"
                           f"在售 {active} 个号（逐账号 pctOff）")
+        elif tiers:
+            self._my_tiers = tiers
 
     # -- 读 ----------------------------------------------------------------
     def _read_phase(self, workers: int) -> None:
