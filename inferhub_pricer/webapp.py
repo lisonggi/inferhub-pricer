@@ -1705,9 +1705,17 @@ class Console:
             model_key = row.get("model") or f"{slug}/{uuid}"
             with self.lock:
                 store = Store(self.state)
+                prev = store.model(model_key)
+                # 保留最近写过的价：平台按账号分批生效新价，簿里可能同时留着旧价和
+                # 中间价那一档；手动改价如果把 prev_pcts 清空，引擎就认不出那些自己。
+                recent = ((prev.pct_off, *prev.prev_pcts) if prev is not None else ())
+                keep = tuple(x for x in recent
+                             if x is not None and abs(float(x) - float(pct)) > 1e-9)[:4]
+                tier = prev.tier if (prev is not None and prev.pct_off == pct) else None
                 store.put_model(ModelRecord(model_key, pct_off=pct, price=None,
                                             since=now, reason="manual",
-                                            slug=slug, uuid=uuid))
+                                            slug=slug, uuid=uuid,
+                                            prev_pcts=keep, tier=tier))
                 store.put_manual(lock)
                 self.save_state()
             if mode == "permanent":

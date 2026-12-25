@@ -230,10 +230,21 @@ def build(row: dict, card_model: Optional[dict], market_row: Optional[dict],
     # 刚写完价的 90 秒里本来不缩小（簿慢一拍，怕把对手的同价聚集档当成我的），
     # 但**家数只比我这一整块少一点点**（账号池/簿刷新差几家）时必须缩小：
     # 2026-12-15 线上在售 359、簿里 358 —— 认不出我，主力档=我的价，"压价"每拍往下让 0.1。
+    #
+    # 2026-12-25 线上（deepseek-v4.1-flash，在售 11）：平台按账号分批生效新价，簿里现价
+    # 那一档只有 4 家（我的 4 个号），旧价/其他价没有能装下整块的一档。刚写完的 90 秒里
+    # 原逻辑不缩小 -> 4 家自己的号留在对手簿里成了主力档 -> 每拍追着自己往下让 0.1pp。
+    # 修正：只要**没有一档装得下我的整块**，现价这一档（>0 家）就整档当成我的扣掉；
+    # `published=False`（写价那一刻这一档没涨，是原来那批同价对手）仍然不动。
     if my_ask and 0 < at_mine < live_block:
         tolerance = max(1, int(math.ceil(live_block * MY_BLOCK_TOLERANCE_PCT)))
         nearly_mine = at_mine >= live_block - tolerance
-        if nearly_mine or (not settle and published is not False):
+        candidate_prices = [my_ask] + [
+            price_of(official, p) for p in also_mine if p is not None]
+        full_holder = any(
+            p and market_mod.count_at(book, p) >= live_block
+            for p in candidate_prices)
+        if nearly_mine or (not full_holder and published is not False):
             block = at_mine
 
     if not my_ask:

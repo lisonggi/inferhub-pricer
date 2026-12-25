@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT))
 
 import inferhub_pricer as ih
 from inferhub_pricer import webapp as srv
-from inferhub_pricer.store import Store
+from inferhub_pricer.store import ModelRecord, Store
 from tests.fake_platform import FakeHub, SimPlatform
 
 MARKET_JSON = {
@@ -556,6 +556,34 @@ class TestRun(ServerTestBase):
         self.assertTrue(out["applied"])
         self.assertEqual(self.plat.write_log[-1][2], 91.5)
         self.put("/api/config", {"dry_run": True})
+
+    def test_manual_ask_keeps_the_recent_price_history(self):
+        """手动改价不能把 prev_pcts 清空：平台按账号分批生效，簿里可能还留着旧价档。"""
+        self.put("/api/config", {"dry_run": True})
+        self.post("/api/run", {})
+        self.wait_job()
+        row = next(r for r in self.get("/api/snapshot")["rows"] if r["uuid"] == "cc-opus")
+        model = row["model"]
+        store = Store(self.console.state)
+        saved = store.model(model)
+        try:
+            store.put_model(ModelRecord(
+                model, pct_off=80.0, price=None, since=time.time(),
+                reason="undercut", slug="cc", uuid="cc-opus",
+                prev_pcts=(70.0, 60.0), tier=5))
+            self.put("/api/config", {"dry_run": False})
+            self.post("/api/ask", {"slug": "cc", "uuid": "cc-opus", "pctOff": 91.5,
+                                   "force": True})
+            rec = store.model(model)
+            self.assertEqual(rec.pct_off, 91.5)
+            self.assertEqual(rec.prev_pcts[0], 80.0)
+            self.assertIn(70.0, rec.prev_pcts)
+        finally:
+            if saved is None:
+                store.state.get("models", {}).pop(model, None)
+            else:
+                store.put_model(saved)
+            self.put("/api/config", {"dry_run": True})
 
     def test_manual_validity_can_be_permanent(self):
         """手动价的有效期由用户选：倒计时 / 到点 / 永久。"""

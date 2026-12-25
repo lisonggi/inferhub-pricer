@@ -448,6 +448,30 @@ class TestBookNotUpdated(unittest.TestCase):
         self.assertEqual(round(pct_of(OFFICIAL, f.ref_price), 1), 88.0,
                          "主力档还是便宜那一档，不能被抬到最贵")
 
+    def test_partial_own_tier_is_deducted_in_settle_when_no_tier_holds_my_block(self):
+        """2026-12-25 线上 deepseek-v4.1-flash：平台按账号分批生效新价。
+
+        在售 11、平台现价 90.3%、簿里 90.3%×4（我这一批刚生效的 4 个号）、
+        90.0%×9（对手）、89.9%×2369…；刚写过 90.1%（ask 行还没跟上，prev_tier_pct=90.1）。
+        没有任何一档装得下 11 家 -> 现价那 4 家必须整档算我的扣掉，不能当主力档。
+        """
+        off = 0.15
+        book = [[round(price_of(off, 90.3), 8), 4],
+                [round(price_of(off, 90.0), 8), 9],
+                [round(price_of(off, 89.9), 8), 2369],
+                [round(price_of(off, 85.0), 8), 67]]
+        row = {"officialInputPerMtok": str(off), "pctOff": "90.3",
+               "askInputPerMtok": str(round(price_of(off, 90.3), 8)), "enabled": True}
+        f = sensing.build(row, {"pricePointsIn": book}, {}, "cbcn/deepseek-v4.1-flash",
+                          my_live=11, my_total=117, also_mine=(90.1,),
+                          mine_age=5.0, sales={}, prev_tier=0, prev_tier_pct=90.1,
+                          ref_min_pct_of_mine=20.0)
+        self.assertEqual(f.removed, 4, "现价那 4 家是我自己的号，整档扣掉")
+        kept = {round(pct_of(off, p), 1): c for p, c in f.rival_book}
+        self.assertEqual(kept.get(90.3, 0), 0)
+        self.assertAlmostEqual(pct_of(off, f.ref_price), 90.0, places=1)
+        self.assertEqual(f.ref_units, 9)
+
     def test_a_stale_tier_reading_never_deducts_the_opponent_cluster(self):
         """稳定状态（不是刚写完）：写价那一刻的档位家数早被对手进出磨平了。
 
