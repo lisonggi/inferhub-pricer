@@ -49,6 +49,7 @@ from . import pause as pause_mod
 from . import pool as pool_mod
 from .engine import Engine
 from .external_api import ExternalApiStore, clean_proxy, parse_proxy_list
+from .external_docs import PUBLIC_DOC_PATHS, docs_html, openapi_document
 from .fsutil import atomic_write_json, read_json
 from .log import Log
 from .params import (effective_max_pct, effective_min_pct, global_combo, strategy_by_upstream,
@@ -1194,6 +1195,8 @@ class Console:
             "status": "/api/ext/status",
             "proxy": "/api/ext/accounts/proxy",
             "recheck": "/api/ext/recheck",
+            "docs": "/api/ext/docs",
+            "openapi": "/api/ext/openapi.json",
         }
         return snap
 
@@ -2852,6 +2855,11 @@ class Handler(BaseHTTPRequestHandler):
         return CONSOLE.external_api.authorized(got)
 
     def _external_get(self, path: str, q: dict):
+        if path in ("/api/ext/docs", "/api/ext/docs/"):
+            return self._send(200, docs_html().encode("utf-8"),
+                              "text/html; charset=utf-8")
+        if path == "/api/ext/openapi.json":
+            return self._json(openapi_document())
         if path == "/api/ext/status":
             force = (q.get("force") or ["0"])[0] in ("1", "true", "yes")
             return self._json(CONSOLE.external_status(force=force))
@@ -2894,6 +2902,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if not path.startswith("/api/"):
                 return self._static(path)
+            if path in PUBLIC_DOC_PATHS:
+                return self._guard(lambda: self._external_get(path, q))
             if path.startswith("/api/ext/"):
                 if not self._external_authorized():
                     return self._err(401, "需要外部 API Key（请求头 X-API-Key）")

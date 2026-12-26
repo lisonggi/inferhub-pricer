@@ -1,5 +1,16 @@
 # 外部程序 API：用 API Key 添加 / 查询账号
 
+## 在线文档（公开，无需认证）
+
+- HTML 文档：`https://<你的控制台域名>/api/ext/docs`
+- OpenAPI 3.1：`https://<你的控制台域名>/api/ext/openapi.json`
+
+这两个地址**不需要网关 Basic Auth，也不需要外部 API Key**，浏览器直接打开即可；
+控制台「账号管理 → 外部程序 API」里也能复制或一键打开「API 文档」地址。
+文档本身不含任何凭据，真正的业务接口仍然必须带 `X-API-Key`。
+
+## 认证与设置
+
 控制台「账号管理」里有一个「外部程序 API」区块：
 
 - **API 地址**：`https://<你的控制台域名>/api/ext/accounts/add`（页面上一键复制）

@@ -2,6 +2,22 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [7.10.0] - 2026-12-26
+
+### 新功能：公开 API 文档（无需认证访问）
+
+- 新增 `GET /api/ext/docs`：自包含 HTML API 文档（亮/暗主题跟随系统、复制 curl 示例、
+  自动显示当前控制台域名），覆盖认证、添加账号、查询在售与积分、代理池轮换、
+  批量代理、重新检查与错误说明。
+- 新增 `GET /api/ext/openapi.json`：OpenAPI 3.1 描述（版本与程序版本同步）。
+- 两个文档地址**不需要网关 Basic Auth，也不需要外部 API Key**；网关 `/api/ext/`
+  已关闭 Basic Auth，由后端只对业务接口校验 `X-API-Key`。
+- 控制台「账号管理 → 外部程序 API」新增「API 文档」地址（可复制、可一键打开），
+  `GET /api/ext-config` 的 `endpoints` 增加 `docs` / `openapi`。
+- 文档同步（`docs/external-api.md`、`docs/glossary.md`、`README.md`）；测试 787 -> 789。
+
+---
+
 ## [7.9.0] - 2026-12-26
 
 ### 新功能：代理池（多个代理按账号轮换，外部 API 跨调用循环）

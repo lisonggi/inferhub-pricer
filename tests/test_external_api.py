@@ -14,6 +14,7 @@ from inferhub_pricer.external_api import (  # noqa: E402
     clean_proxy,
     parse_proxy_list,
 )
+from inferhub_pricer.external_docs import docs_html, openapi_document  # noqa: E402
 
 
 class TestExternalApiStore(unittest.TestCase):
@@ -123,6 +124,25 @@ class TestExternalApiStore(unittest.TestCase):
                          ["http://a:1"])
         with self.assertRaises(ValueError):
             parse_proxy_list(["http://a:1", "bad\nproxy"])
+
+    def test_public_docs_and_openapi_cover_all_endpoints(self):
+        html = docs_html()
+        spec = openapi_document()
+        self.assertEqual(spec["openapi"], "3.1.0")
+        paths = (
+            "/api/ext/status",
+            "/api/ext/accounts",
+            "/api/ext/pool",
+            "/api/ext/accounts/add",
+            "/api/ext/accounts/proxy",
+            "/api/ext/recheck",
+        )
+        for path in paths:
+            self.assertIn(path, spec["paths"])
+            self.assertIn(path, html)
+        self.assertIn("X-API-Key", html)
+        self.assertIn("Authorization", html)
+        self.assertNotIn("{{VERSION}}", html)
 
     def test_demo_mode_never_writes_a_file(self):
         store = ExternalApiStore(self.path, persist=False)

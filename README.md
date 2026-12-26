@@ -128,7 +128,8 @@ Windows 用户可以直接下 [Releases](https://github.com/lisonggi/inferhub-pr
 **账号管理与外部 API**：新增账号支持平台代理池（多个代理按账号依次轮换，整批单个代理
 或每行 `key|proxy` 也可用）和「代理不可达时走 InferHub 网络」兜底；账号表显示每个号
 用的代理与兜底状态，也可给选中账号轮换分配代理池。「账号管理」里的「外部程序 API」可以
-复制 API 地址、生成 / 重置 API Key、设置默认代理池与兜底开关，其他程序带 `X-API-Key`
+复制 API 地址、复制 / 打开公开 API 文档（`/api/ext/docs`、`/api/ext/openapi.json`，
+无需任何认证）、生成 / 重置 API Key、设置默认代理池与兜底开关，其他程序带 `X-API-Key`
 调 `/api/ext/*` 即可添加单个/批量账号（默认代理池按持久化游标轮换）、
 查询当前在售账号与积分合计、给已有账号设代理、让平台重新检查。详见
 [`docs/external-api.md`](docs/external-api.md)。

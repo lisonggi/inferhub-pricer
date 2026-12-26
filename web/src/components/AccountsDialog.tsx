@@ -825,6 +825,7 @@ export function AccountsDialog({
             const origin = typeof window !== "undefined" ? window.location.origin : ""
             const base = `${origin}/api/ext`
             const addUrl = `${base}/accounts/add`
+            const docsUrl = `${origin}${ext?.endpoints?.docs || "/api/ext/docs"}`
             const key = ext?.api_key || ""
             return (
               <div className="space-y-2">
@@ -838,6 +839,25 @@ export function AccountsDialog({
                   />
                   <Button size="sm" variant="secondary" onClick={() => void copyText(addUrl, " API 地址")}>
                     复制
+                  </Button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="w-20 text-[11px] text-muted-foreground">API 文档</span>
+                  <input
+                    readOnly
+                    value={docsUrl}
+                    className="h-7 min-w-[260px] flex-1 rounded-sm border border-input bg-muted/40 px-2 font-mono text-[11px]"
+                    aria-label="外部 API 文档地址"
+                  />
+                  <Button size="sm" variant="secondary" onClick={() => void copyText(docsUrl, " API 文档地址")}>
+                    复制
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => window.open(docsUrl, "_blank", "noopener,noreferrer")}
+                  >
+                    打开
                   </Button>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -893,6 +913,8 @@ export function AccountsDialog({
                   默认代理池按账号依次轮换：下一批从上次停下的位置继续，重启后仍接着轮换；请求里传 <span className="font-mono">proxies</span> 可覆盖这一批。
                 </div>
                 <div className="grid gap-1 text-[10px] text-muted-foreground sm:grid-cols-2">
+                  <div><span className="font-mono">GET {base}/docs</span> — API 文档（公开，无需认证）</div>
+                  <div><span className="font-mono">GET {base}/openapi.json</span> — OpenAPI 3.1（公开，无需认证）</div>
                   <div><span className="font-mono">POST {base}/accounts/add</span> — 添加单个 / 批量账号（keys 可传字符串或数组）</div>
                   <div><span className="font-mono">GET {base}/accounts?status=onsale</span> — 当前在售账号与各自剩余积分</div>
                   <div><span className="font-mono">GET {base}/pool</span> — 在售 / 冷却 / 失效 / 耗尽 计数与积分合计</div>

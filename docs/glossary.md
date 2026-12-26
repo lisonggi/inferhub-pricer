@@ -205,8 +205,9 @@
 InferHub 自己的网络（平台每 5 分钟重试代理）。只在账号加入之后生效；第一次验证永远走代理。
 
 **外部添加账号 API**
-控制台「账号管理」里的外部程序接口：复制 API 地址、生成 / 重置 API Key、设置默认代理池
-与默认兜底。其他程序带 `X-API-Key` 调 `/api/ext/*`：`POST /api/ext/accounts/add`
+控制台「账号管理」里的外部程序接口：复制 API 地址、打开 / 复制公开的 API 文档
+（`/api/ext/docs` 与 `/api/ext/openapi.json`，无需任何认证）、生成 / 重置 API Key、
+设置默认代理池与默认兜底。其他程序带 `X-API-Key` 调 `/api/ext/*`：`POST /api/ext/accounts/add`
 添加单个 / 批量账号（默认代理池按账号轮换、下一批接着上次游标），
 `GET /api/ext/accounts?status=onsale` 查在售账号与各自积分，
 `GET /api/ext/pool` 查在售 / 冷却 / 失效 / 耗尽计数与积分合计。Key 与默认设置存在

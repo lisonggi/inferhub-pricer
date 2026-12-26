@@ -2144,6 +2144,30 @@ class TestExternalApi(ServerTestBase):
         finally:
             srv.TOKEN = old
 
+    def test_public_docs_need_no_auth_and_still_protect_business_endpoints(self):
+        old = srv.TOKEN
+        srv.TOKEN = "console-secret"
+        try:
+            # 不携带外部 API Key、也不带控制台 token
+            html = self._ext("GET", "/api/ext/docs", expect=200)
+            self.assertIn(b"X-API-Key", html)
+            self.assertIn(b"/api/ext/accounts/add", html)
+            self.assertIn(b"/api/ext/openapi.json", html)
+            self.assertIn(b"<html", html)
+            slash = self._ext("GET", "/api/ext/docs/", expect=200)
+            self.assertIn(b"<html", slash)
+            spec = self._ext("GET", "/api/ext/openapi.json", expect=200)
+            self.assertEqual(spec["openapi"], "3.1.0")
+            self.assertIn("/api/ext/accounts/proxy", spec["paths"])
+            # 业务接口仍然必须带 Key
+            self._ext("GET", "/api/ext/accounts", expect=401)
+            self._ext("POST", "/api/ext/accounts/add",
+                      {"slug": "cc", "keys": "k1"}, expect=401)
+            # 面板配置接口也仍然受控制台 token 保护
+            self.get("/api/ext-config", expect=401)
+        finally:
+            srv.TOKEN = old
+
     def test_generate_rotate_and_clear_key(self):
         cfg = self.post("/api/ext-config", {"rotateKey": True})
         new_key = cfg["api_key"]
