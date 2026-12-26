@@ -731,6 +731,18 @@ class TestAccountsAndRecheck(ServerTestBase):
         out = self.post("/api/accounts/add", {"slug": "cc", "keys": "k1\nk2\nk3"})
         self.assertEqual(out["created"], 3)
         self.assertEqual(self.get("/api/accounts")["total"], 5)
+        self.assertEqual(len(out["ids"]), 3)
+        self.assertEqual(out["ids"], [r["id"] for r in out["results"]])
+        self.assertTrue(all(r["providerId"] == r["id"] for r in out["results"]))
+        self.assertNotIn("id", out, "批量成功时顶层不猜单个 id")
+
+    def test_add_accounts_single_returns_top_level_id(self):
+        out = self.post("/api/accounts/add", {"slug": "cc", "keys": "k1"})
+        self.assertEqual(out["created"], 1)
+        self.assertEqual(len(out["ids"]), 1)
+        self.assertEqual(out["id"], out["ids"][0])
+        self.assertEqual(out["results"][0]["id"], out["id"])
+        self.assertEqual(out["results"][0]["providerId"], out["id"])
 
     def test_add_accounts_with_proxy_and_fallback(self):
         proxy = "http://user:pass@127.0.0.1:8080"
@@ -2301,6 +2313,97 @@ class TestExternalApi(ServerTestBase):
         st = self._ext("GET", "/api/ext/status", key=self.key)
         self.assertTrue(st["ok"])
         self.assertEqual(st["accounts"]["total"], 2)
+
+    def test_external_delete_single_and_batch(self):
+        out = self._ext("POST", "/api/ext/accounts/delete", {"ids": ["e1", "e2"]},
+                        key=self.key)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["requested"], 2)
+        self.assertEqual(out["deleted"], 2)
+        self.assertEqual(out["deletedIds"], ["e1", "e2"])
+        self.assertEqual(self.hub.accounts_data, [])
+        self._ext("POST", "/api/ext/accounts/delete", {"ids": []}, key=self.key, expect=400)
+
+    def test_external_add_returns_account_ids(self):
+        out = self._ext("POST", "/api/ext/accounts/add",
+                        {"slug": "cc", "keys": ["k1", "k2"]}, key=self.key)
+        self.assertEqual(out["created"], 2)
+        self.assertEqual(len(out["ids"]), 2)
+        self.assertNotIn("id", out)
+        for row, pid in zip(out["results"], out["ids"]):
+            self.assertEqual(row["id"], pid)
+            self.assertEqual(row["providerId"], pid)
+            self.assertIn(pid, [a["id"] for a in self.hub.accounts_data])
+        single = self._ext("POST", "/api/ext/accounts/add",
+                           {"slug": "cc", "keys": "k3"}, key=self.key)
+        self.assertEqual(single["created"], 1)
+        self.assertEqual(single["id"], single["ids"][0])
+        self.assertEqual(single["results"][0]["id"], single["id"])
+        self.assertIn(single["id"], [a["id"] for a in self.hub.accounts_data])
+
+    def test_external_replace_deletes_old_and_adds_new_with_ids(self):
+        proxy = "http://u1:p1@127.0.0.1:8081"
+        out = self._ext("POST", "/api/ext/accounts/replace", {
+            "slug": "cc", "ids": ["e2"], "keys": ["new-key"], "proxies": [proxy],
+        }, key=self.key)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["deleted"], 1)
+        self.assertEqual(out["deletedIds"], ["e2"])
+        self.assertEqual(out["created"], 1)
+        self.assertEqual(out["failed"], 0)
+        self.assertEqual(len(out["ids"]), 1)
+        self.assertEqual(out["id"], out["ids"][0])
+        self.assertEqual(out["results"][0]["id"], out["id"])
+        self.assertEqual(out["results"][0]["providerId"], out["id"])
+        remaining = {a["id"]: a for a in self.hub.accounts_data}
+        self.assertNotIn("e2", remaining)
+        self.assertIn(out["id"], remaining)
+        self.assertEqual(remaining[out["id"]]["ownProxy"], proxy)
+        # 也认 oldIds / newKeys 别名
+        out2 = self._ext("POST", "/api/ext/accounts/replace", {
+            "slug": "cc", "oldIds": ["e1"], "newKeys": ["new-key-2"],
+        }, key=self.key)
+        self.assertEqual(out2["deletedIds"], ["e1"])
+        self.assertEqual(len(out2["ids"]), 1)
+        self.assertNotIn("e1", [a["id"] for a in self.hub.accounts_data])
+        # 缺旧 id 或新凭据都报 400
+        self._ext("POST", "/api/ext/accounts/replace",
+                  {"slug": "cc", "keys": "k"}, key=self.key, expect=400)
+        self._ext("POST", "/api/ext/accounts/replace",
+                  {"slug": "cc", "ids": ["e1"]}, key=self.key, expect=400)
+
+    def test_external_delete_invalid(self):
+        self.hub.accounts_data.append({
+            "id": "e3", "displayName": "E3", "upstreamSlug": "cc", "enabled": True,
+            "apiKeyCheckStatus": "bad", "observedUsedPct": 0, "enabledModelCount": 2,
+        })
+        out = self._ext("POST", "/api/ext/accounts/delete-invalid", {"slug": "cc"},
+                        key=self.key)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["slug"], "cc")
+        self.assertEqual(out["deleted"], 1)
+        self.assertEqual([a["id"] for a in self.hub.accounts_data], ["e1", "e2"])
+        self._ext("POST", "/api/ext/accounts/delete-invalid", {}, key=self.key, expect=400)
+
+    def test_external_update_accounts_single_and_batch(self):
+        out = self._ext("POST", "/api/ext/accounts/update", {
+            "ids": ["e1", "e2"], "enabled": False, "label": "renamed",
+        }, key=self.key)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["requested"], 2)
+        self.assertEqual(out["updated"], 2)
+        by = {a["id"]: a for a in self.hub.accounts_data}
+        self.assertFalse(by["e1"]["enabled"])
+        self.assertEqual(by["e1"]["displayName"], "renamed")
+        self.assertEqual(by["e2"]["displayName"], "renamed")
+        # 单个 id + 只改 enabled
+        out2 = self._ext("POST", "/api/ext/accounts/update",
+                         {"id": "e1", "enabled": True}, key=self.key)
+        self.assertEqual(out2["updated"], 1)
+        self.assertTrue(next(a for a in self.hub.accounts_data
+                             if a["id"] == "e1")["enabled"])
+        self._ext("POST", "/api/ext/accounts/update",
+                  {"id": "e1"}, key=self.key, expect=400)
 
     def test_external_proxy_management_and_recheck(self):
         out = self._ext("POST", "/api/ext/accounts/proxy", {

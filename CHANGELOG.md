@@ -2,6 +2,56 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [7.13.0] - 2026-12-26
+
+### 新功能：添加 / 替换账号成功后明确返回账号 id
+
+- `Console.account_add` 统一规范化返回：成功行补 `id`（与平台字段 `providerId` 同值），
+  顶层新增 `ids`（成功账号 id 列表）；只成功 1 个时顶层还有 `id`。
+  `/api/accounts/add`、`/api/ext/accounts/add`、`/api/ext/accounts/replace` 都生效。
+- `replace` 同时返回旧账号 `deletedIds` 与新账号 `ids`（单个成功时还有 `id`）；
+  `delete` 返回 `deletedIds`。
+- 演示模式 `add_providers` 也返回逐行结果（含 providerId/id）并支持行内 `key|proxy`。
+- OpenAPI / HTML 文档 / `docs/external-api.md` 同步补充 id 字段说明；
+  测试 793 -> 795。
+
+---
+
+## [7.12.0] - 2026-12-26
+
+### 新功能：无效账号二次跑号后「删旧加新」替换接口
+
+- 新增 `POST /api/ext/accounts/replace`：外部自动化程序在条件合适时二次跑号拿到新凭据后，
+  一步完成「删除旧账号 + 添加新账号入池」；支持 `ids` / `oldIds` / `id` 与
+  `keys` / `newKeys`，代理池、兜底、labelPrefix 等字段与 `/accounts/add` 相同。
+  先删后加（平台可能拒绝同一账号重复入池）；若删成功但加失败，错误信息说明旧账号已删除。
+- 文档页新增「无效替换」章节与建议流程（先 `recheck`，仍无效再二次跑号并 `replace`），
+  OpenAPI 增加 `replaceAccounts` 操作与 `ReplaceResult` schema；
+  `/api/ext-config` 的 endpoints 增加 `replace`，控制台端点列表同步。
+- `docs/external-api.md`、`docs/glossary.md`、`README.md` 同步；测试 792 -> 793。
+
+---
+
+## [7.11.0] - 2026-12-26
+
+### 新功能：外部 API 支持删除 / 更新账号 + 完整 OpenAPI（方便另一个程序自动管理）
+
+目标：让另一个程序通过 API 管理添加与删除账号，在售账号不足时自动补号、
+清理失效/耗尽账号。
+
+- 新增外部接口：
+  - `POST /api/ext/accounts/delete`：按 `id` / `ids`（也认 `providerIds`）删除单个或批量账号；
+  - `POST /api/ext/accounts/delete-invalid`：按 `slug` 删除该平台下所有失效账号；
+  - `POST /api/ext/accounts/update`：按 `id` / `ids` 启用 / 停用（`enabled`）或改名（`label`）。
+- 删除 / 更新账号后立刻让账号池缓存失效，下一次查询能马上看到最新计数。
+- 重写 `/api/ext/openapi.json`：补齐请求/响应 schema、字段说明、`operationId`、
+  错误响应与示例；新增删除 / 更新 / 文档接口定义；文档页新增删除与更新章节、
+  自动补号参考流程（轮询 `onsale` → 不足时添加 → 清理失效）和 Python 示例。
+- 控制台端点列表同步补充删除 / 更新接口。
+- 文档与 CHANGELOG 同步；测试 789 -> 792。
+
+---
+
 ## [7.10.0] - 2026-12-26
 
 ### 新功能：公开 API 文档（无需认证访问）

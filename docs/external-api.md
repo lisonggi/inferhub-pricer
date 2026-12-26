@@ -64,6 +64,9 @@ curl -X POST "https://<你的控制台域名>/api/ext/accounts/add" \
 - 平台会先测试代理；代理测试失败的账号不会加入。
 - 返回平台原始结果（`created` / `failed` / `results`）以及 `proxyApplied`、
   `proxyPoolSize`、`proxyFallback`、`usedDefaultProxy`、`usedDefaultFallback`。
+- **新账号 id**：成功添加后顶层 `ids` 是成功账号 id 列表，`results` 里每个成功行也带
+  `id`（以及平台原始字段 `providerId`）；只成功添加 1 个账号时顶层还会直接给 `id`。
+  后续删除 / 替换 / 查询都用这个 id。
 
 ### 代理池示例
 
@@ -104,12 +107,59 @@ curl "https://<域名>/api/ext/status" -H "X-API-Key: <key>"
   `remaining / limit / pct`（含 `onsale / cooling / invalid / all` 分类），
   `slug=` 时返回该平台的细分（`byCat`、`thaws`、解冻时间）。
 
-## 其他运维接口
+## 其他运维 / 管理接口
 
 | 接口 | 作用 |
 |---|---|
+| `POST /api/ext/accounts/delete` | 按账号 id 删除单个 / 批量账号：`{id}` 或 `{ids:[...]}`（也认 `providerIds`）。返回 `requested` / `deleted` / `deletedIds` / `result`；删除不可撤销，先查询确认 id |
+| `POST /api/ext/accounts/delete-invalid` | 删除某个平台下所有失效账号：`{slug}`；返回 `deleted` |
+| `POST /api/ext/accounts/replace` | 账号无效、外部程序二次跑号拿到新凭据后，**删旧 + 加新**一步完成：`{slug, ids:[旧id], keys:[新凭据], proxies?, proxyFallback?, labelPrefix?}`（也认 `oldIds` / `newKeys`）。返回 `deleted` / `deletedIds` / `created` / `failed` / `ids` / `results`（新账号 id 在 `ids` 与 `results[].id`；单个成功时顶层还有 `id`）。顺序是先删后加；若删成功但加失败，错误信息会说明旧账号已删除 |
+| `POST /api/ext/accounts/update` | 启用 / 停用或改账号名：`{id, enabled, label}` 或 `{ids:[...], enabled, label}`；至少给 `enabled` 或 `label` 之一；返回 `updated` 与每个账号的 `results` |
 | `POST /api/ext/accounts/proxy` | 给已有账号设 / 改 / 清代理：`{id, proxyUrl, fallback}`、`{id, clear:true}`、`{id, fallback}`；批量 `{ids:[...], proxies:[...], fallback}` 会按账号轮换代理池（`proxies` 不足时循环；超过 50 个账号自动拆批）；批量不传代理池则用默认代理池并推进游标。`proxyUrls` 也可作为 `proxies` 的别名 |
 | `POST /api/ext/recheck` | 让平台重新检查账号：`{slug?, target?}`（账号/额度更新后需要） |
+
+## 让另一个程序自动补号 / 清理
+
+另一个程序可以用这套接口完整管理账号池（不在本进程里写死阈值）：
+
+1. `GET /api/ext/pool?slug=<平台>` 读 `onsale`（当前在售账号数）；
+   低于你的阈值就 `POST /api/ext/accounts/add` 补号（默认代理池自动轮换）。
+2. 账号无效：`GET /api/ext/accounts?slug=<平台>&status=invalid` 拿 id；是否重试、
+   间隔多久、最多几次由你的程序判断。可以先 `POST /api/ext/recheck` 让平台重新检查，
+   仍无效则外部程序**二次跑号**拿到新凭据，再 `POST /api/ext/accounts/replace`
+   （删旧 + 加新）；也可以直接 `POST /api/ext/accounts/delete-invalid` 批量清掉失效账号。
+3. token / 额度更新后调用 `POST /api/ext/recheck`，再继续下一轮。
+
+```python
+import json, urllib.request
+
+BASE = "https://<你的控制台域名>/api/ext"
+KEY = "<你的外部 API Key>"
+
+def call(method, path, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(BASE + path, data=data, method=method)
+    req.add_header("X-API-Key", KEY)
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.loads(r.read().decode())
+
+slug = "codebuddy-cn"
+pool = call("GET", f"/pool?slug={slug}")
+if pool["onsale"] < 3:                      # 在售不足，自动添加
+    call("POST", "/accounts/add", {"slug": slug, "keys": ["key1", "key2"]})
+bad = call("GET", f"/accounts?slug={slug}&status=invalid")
+for a in bad["accounts"]:                    # 条件合适时二次跑号并替换
+    new_key = run_account_again(a)           # 由你的程序实现：跑号拿新凭据
+    if new_key:
+        out = call("POST", "/accounts/replace",
+                   {"slug": slug, "ids": [a["id"]], "keys": [new_key]})
+        new_id = out["ids"][0]               # 新账号 id；后续删除/查询用它
+```
+
+完整机器可读定义见 `/api/ext/openapi.json`（OpenAPI 3.1，含每个接口的请求/响应 schema
+与 `operationId`，方便大模型或代码生成工具直接接入）。
 
 ## 安全建议
 

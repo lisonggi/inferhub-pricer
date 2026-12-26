@@ -77,6 +77,35 @@ def _key_lines(keys) -> list:
     return [ln.strip() for ln in str(keys or "").splitlines() if ln.strip()]
 
 
+def _id_list(value) -> list:
+    """把账号 id 输入（数组 / 单个字符串 / 逗号或换行分隔）规范成去重列表。"""
+    raw: list = []
+
+    def add(v) -> None:
+        if v is None:
+            return
+        if isinstance(v, (list, tuple)):
+            for item in v:
+                add(item)
+            return
+        text = str(v).strip()
+        if not text:
+            return
+        for part in text.replace("\n", ",").split(","):
+            one = part.strip()
+            if one:
+                raw.append(one)
+
+    add(value)
+    out: list = []
+    seen = set()
+    for item in raw:
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
+
 def _assignable_key_count(slug: str, keys) -> int:
     """这一批里会从代理池拿代理的 key 数。
 
@@ -87,6 +116,38 @@ def _assignable_key_count(slug: str, keys) -> int:
     if slug in NO_INLINE_PROXY_SLUGS:
         return len(lines)
     return sum(1 for ln in lines if "|" not in ln)
+
+
+def _normalize_add_result(out: dict) -> dict:
+    """给添加账号的返回补上明确的 id：每行 `id` / `providerId` + 顶层 `ids`。
+
+    平台原始返回里成功行是 `providerId`；调用方（尤其自动化程序）需要知道
+    新账号的 id 才能后续查询 / 删除 / 替换。单个成功时顶层再给一个 `id`。
+    """
+    if not isinstance(out, dict):
+        return out
+    rows = out.get("results") or []
+    norm: list = []
+    ids: list = []
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        item = dict(row)
+        pid = item.get("providerId") or item.get("id")
+        if pid:
+            pid = str(pid)
+            item["id"] = pid
+            item["providerId"] = pid
+            if item.get("ok") is not False and pid not in seen:
+                seen.add(pid)
+                ids.append(pid)
+        norm.append(item)
+    out["results"] = norm
+    out["ids"] = ids
+    if len(ids) == 1:
+        out["id"] = ids[0]
+    return out
 
 
 def _merge_add_results(merged: list, out: dict, assignments: list) -> tuple:
@@ -1077,6 +1138,7 @@ class Console:
                 slug, keys, label_prefix, proxy=one_proxy,
                 proxy_fallback=proxy_fallback, probe_model=probe_model,
                 monthly_spend_cap_usdc=monthly_spend_cap_usdc)
+            _normalize_add_result(out)
             self.log.info(f"新增账号：成功 {out.get('created')} / 失败 {out.get('failed')}"
                           + ("（已设默认代理）" if one_proxy else "")
                           + ("（代理不可达时走 InferHub 网络）" if proxy_fallback else ""))
@@ -1144,6 +1206,7 @@ class Console:
 
         merged.sort(key=lambda r: int(r.get("index") or 0))
         out = {"created": created, "failed": failed, "results": merged}
+        _normalize_add_result(out)
         self.log.info(f"新增账号：成功 {created} / 失败 {failed}"
                       + f"（代理池 {len(pool)} 个，按账号轮换）"
                       + ("（代理不可达时走 InferHub 网络）" if proxy_fallback else ""))
@@ -1194,6 +1257,10 @@ class Console:
             "pool": "/api/ext/pool",
             "status": "/api/ext/status",
             "proxy": "/api/ext/accounts/proxy",
+            "update": "/api/ext/accounts/update",
+            "delete": "/api/ext/accounts/delete",
+            "deleteInvalid": "/api/ext/accounts/delete-invalid",
+            "replace": "/api/ext/accounts/replace",
             "recheck": "/api/ext/recheck",
             "docs": "/api/ext/docs",
             "openapi": "/api/ext/openapi.json",
@@ -1434,6 +1501,146 @@ class Console:
         return {"ok": True, **out, "usedDefaultProxy": True,
                 "proxyPoolSize": len(default_pool)}
 
+    def external_delete_accounts(self, payload: dict) -> dict:
+        """外部程序删除账号：单个 `id` 或批量 `ids` / `providerIds`。"""
+        payload = payload if isinstance(payload, dict) else {}
+        raw = payload.get("ids")
+        if raw is None:
+            raw = payload.get("providerIds")
+        if raw is None:
+            raw = payload.get("id")
+        if raw is None:
+            raw = payload.get("providerId")
+        ids = _id_list(raw)
+        if not ids:
+            raise RuntimeError("需要账号 id（ids 数组或 id）")
+        out = self.account_delete(ids)
+        deleted = None
+        if isinstance(out, dict):
+            deleted = out.get("deleted")
+        if deleted is None:
+            deleted = len(ids)
+        return {"ok": True, "requested": len(ids), "deleted": deleted,
+                "deletedIds": ids, "result": out}
+
+    def external_delete_invalid(self, payload: dict) -> dict:
+        """外部程序删除某个平台下所有失效账号。"""
+        payload = payload if isinstance(payload, dict) else {}
+        slug = str(payload.get("slug") or payload.get("upstreamSlug")
+                   or payload.get("upstream_slug") or "")
+        if not slug:
+            raise RuntimeError("需要 slug")
+        out = self.account_delete_invalid(slug)
+        deleted = None
+        if isinstance(out, dict):
+            deleted = out.get("deleted")
+        return {"ok": True, "slug": slug, "deleted": deleted, "result": out}
+
+    def external_replace_accounts(self, payload: dict) -> dict:
+        """外部程序替换账号：先删旧账号，再用新凭据添加新账号入池。
+
+        用于「账号无效 → 外部程序二次跑号拿到新凭据 → 删旧重新添加」的流程。
+        注意顺序是先删后加（平台可能拒绝同一账号重复入池）；如果删成功但加失败，
+        旧账号已经删除，错误信息会说明。
+        """
+        payload = payload if isinstance(payload, dict) else {}
+        slug = str(payload.get("slug") or payload.get("upstreamSlug")
+                   or payload.get("upstream_slug") or "")
+        if not slug:
+            raise RuntimeError("需要 slug")
+        raw_ids = payload.get("ids")
+        if raw_ids is None:
+            raw_ids = payload.get("oldIds")
+        if raw_ids is None:
+            raw_ids = payload.get("old_ids")
+        if raw_ids is None:
+            raw_ids = payload.get("providerIds")
+        if raw_ids is None:
+            raw_ids = payload.get("id")
+        if raw_ids is None:
+            raw_ids = payload.get("providerId")
+        ids = _id_list(raw_ids)
+        if not ids:
+            raise RuntimeError("需要旧账号 id（ids / oldIds / id）")
+
+        if "keys" in payload:
+            keys = payload.get("keys")
+        elif "newKeys" in payload:
+            keys = payload.get("newKeys")
+        elif "new_keys" in payload:
+            keys = payload.get("new_keys")
+        else:
+            keys = None
+        if isinstance(keys, (list, tuple)):
+            has_keys = any(str(x).strip() for x in keys)
+        else:
+            has_keys = bool(str(keys or "").strip())
+        if not has_keys:
+            raise RuntimeError("需要新凭据（keys / newKeys）")
+
+        del_out = self.external_delete_accounts({"ids": ids})
+        add_payload = dict(payload)
+        add_payload["slug"] = slug
+        add_payload["keys"] = keys
+        try:
+            add_out = self.external_add_accounts(add_payload)
+        except Exception as e:  # noqa: BLE001
+            raise RuntimeError(
+                f"旧账号已删除 {del_out.get('deleted')} 个，但新账号添加失败：{e}") from e
+        self.log.info(f"外部 API 替换账号（{slug}）：删旧 {del_out.get('deleted')} 个，"
+                      f"加新 {add_out.get('created')} 个")
+        return {
+            "ok": True,
+            "slug": slug,
+            "deleted": del_out.get("deleted"),
+            "deletedIds": ids,
+            "created": add_out.get("created"),
+            "failed": add_out.get("failed"),
+            "id": add_out.get("id"),
+            "ids": add_out.get("ids") or [],
+            "results": add_out.get("results"),
+            "proxyApplied": add_out.get("proxyApplied"),
+            "proxyPoolSize": add_out.get("proxyPoolSize"),
+            "proxyFallback": add_out.get("proxyFallback"),
+            "usedDefaultProxy": add_out.get("usedDefaultProxy"),
+            "usedDefaultFallback": add_out.get("usedDefaultFallback"),
+        }
+
+    def external_update_accounts(self, payload: dict) -> dict:
+        """外部程序改账号：启用/停用（`enabled`）或改名字（`label`），支持单个/批量。"""
+        payload = payload if isinstance(payload, dict) else {}
+        raw = payload.get("ids")
+        if raw is None:
+            raw = payload.get("providerIds")
+        if raw is None:
+            raw = payload.get("id")
+        if raw is None:
+            raw = payload.get("providerId")
+        ids = _id_list(raw)
+        if not ids:
+            raise RuntimeError("需要账号 id（ids 数组或 id）")
+        label = payload.get("label")
+        if label is not None:
+            label = str(label)
+        enabled = payload.get("enabled")
+        if enabled is not None:
+            enabled = bool(enabled)
+        if label is None and enabled is None:
+            raise RuntimeError("需要 enabled 或 label")
+        results: list = []
+        updated = 0
+        for pid in ids:
+            try:
+                out = self.account_update(pid, label=label, enabled=enabled)
+                results.append({"id": pid, "ok": True, "result": out})
+                updated += 1
+            except Exception as e:  # noqa: BLE001
+                results.append({"id": pid, "ok": False, "error": str(e)})
+        if updated == 0:
+            raise RuntimeError(results[0].get("error") or "更新账号失败")
+        return {"ok": True, "requested": len(ids), "updated": updated,
+                "results": results}
+
     def external_recheck(self, payload: dict) -> dict:
         payload = payload if isinstance(payload, dict) else {}
         slug = str(payload.get("slug") or payload.get("upstreamSlug") or "")
@@ -1445,6 +1652,7 @@ class Console:
             raise RuntimeError("缺少账号 id")
         out = self.get_hub().update_provider(provider_id, label=label, enabled=enabled)
         self.log.info(f"更新账号 {provider_id}: {out}")
+        self._acct["ts"] = 0.0
         self.bump()
         return out
 
@@ -1465,6 +1673,7 @@ class Console:
         else:
             out = self.get_hub().delete_providers(ids)
         self.log.warn(f"已删除账号 {len(ids)} 个: {out}")
+        self._acct["ts"] = 0.0
         self.bump()
         return out
 
@@ -2878,6 +3087,14 @@ class Handler(BaseHTTPRequestHandler):
     def _external_post(self, path: str, body: dict):
         if path == "/api/ext/accounts/add":
             return self._json(CONSOLE.external_add_accounts(body))
+        if path == "/api/ext/accounts/delete":
+            return self._json(CONSOLE.external_delete_accounts(body))
+        if path == "/api/ext/accounts/delete-invalid":
+            return self._json(CONSOLE.external_delete_invalid(body))
+        if path == "/api/ext/accounts/replace":
+            return self._json(CONSOLE.external_replace_accounts(body))
+        if path == "/api/ext/accounts/update":
+            return self._json(CONSOLE.external_update_accounts(body))
         if path == "/api/ext/accounts/proxy":
             return self._json(CONSOLE.external_set_proxy(body))
         if path == "/api/ext/recheck":

@@ -134,15 +134,25 @@ class TestExternalApiStore(unittest.TestCase):
             "/api/ext/accounts",
             "/api/ext/pool",
             "/api/ext/accounts/add",
+            "/api/ext/accounts/delete",
+            "/api/ext/accounts/delete-invalid",
+            "/api/ext/accounts/replace",
+            "/api/ext/accounts/update",
             "/api/ext/accounts/proxy",
             "/api/ext/recheck",
         )
         for path in paths:
             self.assertIn(path, spec["paths"])
             self.assertIn(path, html)
+        for path, item in spec["paths"].items():
+            for method, op in item.items():
+                if method in ("get", "post"):
+                    self.assertTrue(op.get("operationId"), f"{method} {path} 缺 operationId")
         self.assertIn("X-API-Key", html)
         self.assertIn("Authorization", html)
         self.assertNotIn("{{VERSION}}", html)
+        self.assertIn("ids", spec["components"]["schemas"]["AddResult"]["properties"])
+        self.assertIn("ids", spec["components"]["schemas"]["ReplaceResult"]["properties"])
 
     def test_demo_mode_never_writes_a_file(self):
         store = ExternalApiStore(self.path, persist=False)

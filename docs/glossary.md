@@ -209,9 +209,13 @@ InferHub 自己的网络（平台每 5 分钟重试代理）。只在账号加�
 （`/api/ext/docs` 与 `/api/ext/openapi.json`，无需任何认证）、生成 / 重置 API Key、
 设置默认代理池与默认兜底。其他程序带 `X-API-Key` 调 `/api/ext/*`：`POST /api/ext/accounts/add`
 添加单个 / 批量账号（默认代理池按账号轮换、下一批接着上次游标），
+`POST /api/ext/accounts/delete` 删除单个 / 批量账号、`delete-invalid` 清失效账号、
+`replace` 在二次跑号后删旧加新、`update` 启用 / 停用或改名，
 `GET /api/ext/accounts?status=onsale` 查在售账号与各自积分，
-`GET /api/ext/pool` 查在售 / 冷却 / 失效 / 耗尽计数与积分合计。Key 与默认设置存在
-服务器 `data/external_api.json`（不入库）；没生成 Key 时外部接口一律 401。
+`GET /api/ext/pool` 查在售 / 冷却 / 失效 / 耗尽计数与积分合计。添加 / 替换成功后返回新账号 `ids`
+（`results[].id`；单个成功时顶层还有 `id`）。另一个程序可轮询 `pool`
+的 `onsale`，不足时自动添加、清理失效账号。Key 与默认设置存在服务器
+`data/external_api.json`（不入库）；没生成 Key 时业务接口一律 401。
 
 **SOCKS5 代理**
 参数页的 `proxy_url`（`socks5://用户名:密码@host:port` 或 `socks5h://…`）。

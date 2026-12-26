@@ -271,18 +271,28 @@ class DemoHub:
         self.calls += 1
         lines = [x for x in (keys or "").splitlines() if x.strip()]
         proxy = str(proxy or "").strip()
-        for i in range(len(lines)):
+        results = []
+        for line in lines:
+            pid = f"demo-new-{len(self._accounts)}"
+            key_hint = line[:6]
+            inline = ""
+            if "|" in line:
+                line, inline = line.split("|", 1)
+                inline = inline.strip()
+                key_hint = line[:6]
             self._accounts.append({
-                "id": f"demo-new-{len(self._accounts)}",
+                "id": pid,
                 "displayName": f"{label_prefix or 'DEMO'} #{len(self._accounts)}",
                 "upstreamSlug": slug, "enabled": True,
                 "apiKeyCheckStatus": "ok", "observedUsedPct": 0,
                 "enabledModelCount": len(DEMO_MODELS),
-                "ownProxy": proxy or None,
+                "ownProxy": inline or proxy or None,
                 "ownProxyAvailable": True,
                 "ownProxyFallback": bool(proxy_fallback) if proxy_fallback is not None else False,
             })
-        return {"created": len(lines), "failed": 0, "results": []}
+            results.append({"index": len(results), "keyHint": key_hint, "ok": True,
+                            "providerId": pid, "id": pid, "error": None})
+        return {"created": len(lines), "failed": 0, "results": results}
 
     def set_provider_proxy(self, provider_id: str, proxy_url: str,
                            fallback: Optional[bool] = None) -> dict:

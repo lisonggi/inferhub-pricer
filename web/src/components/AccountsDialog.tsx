@@ -919,6 +919,10 @@ export function AccountsDialog({
                   <div><span className="font-mono">GET {base}/accounts?status=onsale</span> — 当前在售账号与各自剩余积分</div>
                   <div><span className="font-mono">GET {base}/pool</span> — 在售 / 冷却 / 失效 / 耗尽 计数与积分合计</div>
                   <div><span className="font-mono">GET {base}/status</span> — 版本 + 账号池摘要</div>
+                  <div><span className="font-mono">POST {base}/accounts/delete</span> — 删除单个 / 批量账号</div>
+                  <div><span className="font-mono">POST {base}/accounts/delete-invalid</span> — 删除失效账号</div>
+                  <div><span className="font-mono">POST {base}/accounts/replace</span> — 删旧加新（二次跑号后替换）</div>
+                  <div><span className="font-mono">POST {base}/accounts/update</span> — 启用 / 停用或改名</div>
                   <div><span className="font-mono">POST {base}/accounts/proxy</span> — 给已有账号设 / 清代理</div>
                   <div><span className="font-mono">POST {base}/recheck</span> — 让平台重新检查账号</div>
                 </div>
