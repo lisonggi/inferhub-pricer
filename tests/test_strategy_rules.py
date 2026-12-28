@@ -52,6 +52,34 @@ class TestRuleValidation(unittest.TestCase):
                 rules.normalize_rules([bad])
             self.assertIn("第 1 条", str(ctx.exception))
 
+    def test_normalizes_count_rules(self):
+        raw = [
+            {"when": {"market": "count", "op": "gte", "value": 5.0},
+             "then": {"target": "high", "action": "raise", "unit": "pct"}},
+            {"when": {"market": "count", "op": "between", "min": 1, "max": 10},
+             "then": {"target": "low", "action": "cut", "unit": "tier"}},
+        ]
+        out = rules.normalize_rules(raw)
+        self.assertEqual(out[0]["when"], {"market": "count", "op": "gte", "value": 5})
+        self.assertEqual(out[1]["when"], {"market": "count", "op": "between",
+                                          "min": 1, "max": 10})
+        self.assertIsInstance(out[0]["when"]["value"], int)
+
+    def test_bad_count_rules_are_rejected(self):
+        bads = [
+            {"market": "count", "op": "gte", "value": -1},
+            {"market": "count", "op": "gte", "value": 1.5},
+            {"market": "count", "op": "gte", "value": "abc"},
+            {"market": "count", "op": "between", "min": 5, "max": 2},
+            {"market": "count", "op": "gt", "value": True},
+        ]
+        for when in bads:
+            with self.assertRaises(ValueError) as ctx:
+                rules.normalize_rules([{"when": when,
+                                        "then": {"target": "low", "action": "cut",
+                                                 "unit": "pct"}}])
+            self.assertIn("第 1 条", str(ctx.exception))
+
     def test_config_shape_and_whitelist(self):
         out = rules.normalize_config({
             "global": [],
@@ -94,6 +122,28 @@ class TestRuleMatching(unittest.TestCase):
     def test_missing_market_value_never_matches(self):
         self.assertFalse(rules.rule_matches(
             self._rule("high", "gte", value=50.0), {"low": 90.0, "ref": 88.0}))
+        self.assertFalse(rules.rule_matches(
+            self._rule("count", "gte", value=1), self.MARKET))
+
+    def test_count_dimension_all_operators_and_zero(self):
+        market = {**self.MARKET, "count": 7}
+        self.assertTrue(rules.rule_matches(self._rule("count", "gt", value=6), market))
+        self.assertFalse(rules.rule_matches(self._rule("count", "gt", value=7), market))
+        self.assertTrue(rules.rule_matches(self._rule("count", "gte", value=7), market))
+        self.assertTrue(rules.rule_matches(self._rule("count", "lt", value=8), market))
+        self.assertFalse(rules.rule_matches(self._rule("count", "lt", value=7), market))
+        self.assertTrue(rules.rule_matches(self._rule("count", "lte", value=7), market))
+        self.assertTrue(rules.rule_matches(self._rule("count", "eq", value=7), market))
+        self.assertTrue(rules.rule_matches(
+            self._rule("count", "between", min=7, max=7), market))
+        self.assertFalse(rules.rule_matches(
+            self._rule("count", "between", min=8, max=10), market))
+        self.assertTrue(rules.rule_matches(
+            self._rule("count", "eq", value=0), {"low": 90.0, "ref": 88.0,
+                                                 "high": 80.0, "count": 0}))
+        self.assertTrue(rules.rule_matches(
+            self._rule("count", "lt", value=1), {"low": 90.0, "ref": 88.0,
+                                                 "high": 80.0, "count": 0}))
 
     def test_first_match_wins(self):
         r1 = self._rule("low", "gte", value=85.0)
@@ -122,6 +172,17 @@ class TestConflicts(unittest.TestCase):
         items = [self._r("low", "lt", value=85.0), self._r("low", "gte", value=85.0),
                  self._r("ref", "gte", value=85.0)]
         self.assertEqual(rules.conflicts(items), [])
+
+    def test_count_conflicts_are_reported_and_price_does_not_mix(self):
+        items = [self._r("count", "gte", value=5), self._r("count", "between", min=1, max=8),
+                 self._r("count", "lt", value=1),
+                 self._r("low", "gte", value=50.0)]
+        warns = rules.conflicts(items)
+        self.assertEqual(len(warns), 1)
+        self.assertEqual((warns[0]["a"], warns[0]["b"]), (1, 2))
+        self.assertIn("第 1 条优先", warns[0]["text"])
+        self.assertEqual(rules.conflicts(
+            [self._r("count", "lt", value=5), self._r("count", "gte", value=5)]), [])
 
 
 class TestScopesAndDefaults(unittest.TestCase):
@@ -267,6 +328,31 @@ class TestDecisionIntegration(unittest.TestCase):
         self.assertEqual(res["ruleIndex"], 1)
         self.assertAlmostEqual(d.anchor_pct_off, 80.0, places=1)
 
+    def test_opponent_count_condition_uses_each_models_own_book(self):
+        cfg = {
+            "strategy_target": "ref", "strategy_action": "match", "strategy_unit": "pct",
+            "strategy_rules": {"global": [
+                {"when": {"market": "count", "op": "gte", "value": 8},
+                 "then": {"target": "high", "action": "raise", "unit": "pct"}},
+                {"when": {"market": "count", "op": "lt", "value": 8},
+                 "then": {"target": "low", "action": "cut", "unit": "pct"}},
+            ]},
+        }
+        # 我 1 个号在 2.0（80%）：6-1=5 个对手在 2.0，4 个在 3.0 -> 对手共 9 个
+        many = make_facts(official=10.0, my_pct=80.0, my_live=1,
+                          book=((2.0, 6), (3.0, 4)))
+        self.assertEqual(control.market_pcts(many)["count"], 9)
+        _, res_many = self._decide(cfg, many)
+        self.assertEqual(res_many["ruleIndex"], 1)
+        self.assertEqual(res_many["combo"]["strategy_target"], "high")
+        # 另一个模型：3-1=2 个对手在 2.0，2 个在 3.0 -> 对手共 4 个
+        few = make_facts(official=10.0, my_pct=80.0, my_live=1, model="cc/m2",
+                         book=((2.0, 3), (3.0, 2)))
+        self.assertEqual(control.market_pcts(few)["count"], 4)
+        _, res_few = self._decide(cfg, few)
+        self.assertEqual(res_few["ruleIndex"], 2)
+        self.assertEqual(res_few["combo"]["strategy_target"], "low")
+
 
 class TestPricingWiring(unittest.TestCase):
     """Pricing.evaluate 真的走条件策略，并把来源/第几条写进行里。"""
@@ -313,6 +399,17 @@ class TestPricingWiring(unittest.TestCase):
         self.assertEqual(r.strategy_label, "最便宜档·压价·相邻档")
         self.assertEqual(r.strategy_source, "model")
         self.assertIsNone(r.strategy_rule)
+
+    def test_count_rule_hits_in_pricing(self):
+        cfg = {"strategy_target": "ref", "strategy_action": "match", "strategy_unit": "pct",
+               "strategy_rules": {"global": [
+                   {"when": {"market": "count", "op": "gte", "value": 40},
+                    "then": {"target": "high", "action": "match", "unit": "pct"}},
+               ]}}
+        r = self._run(cfg)
+        self.assertEqual(r.strategy_label, "最贵档·同价·0.1pp")
+        self.assertEqual(r.strategy_source, "global")
+        self.assertEqual(r.strategy_rule, 1)
 
 
 if __name__ == "__main__":

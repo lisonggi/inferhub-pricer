@@ -339,12 +339,13 @@ def parse_combo(text: str) -> Tuple[str, str, str]:
 
 
 def market_pcts(facts) -> dict:
-    """三个对手档位的折扣 %（pctOff，数值越大越便宜；已剔掉我自己）。
+    """三个对手档位的折扣 % + 对手数量（都是剔掉我自己之后的口径）。
 
-    low  = 最便宜档（对手价格最低 / 折扣最大）
-    ref  = 主力档（市场里最有分量的档位）
-    high = 最贵档（对手价格最高 / 折扣最小）
-    缺读数时对应值是 None（条件不会命中）。
+    low   = 最便宜档（对手价格最低 / 折扣最大）
+    ref   = 主力档（市场里最有分量的档位）
+    high  = 最贵档（对手价格最高 / 折扣最小）
+    count = 对手数量（上了多少个号，按这个模型自己的对手簿算，已扣我、已剔恶意/陈旧）
+    缺读数时对应值是 None（条件不会命中）；count 为 0 表示这个模型没有对手。
     """
     official = float(getattr(facts, "official", 0.0) or 0.0)
     floor = getattr(facts, "floor", None)
@@ -363,7 +364,11 @@ def market_pcts(facts) -> dict:
         high = pct if high is None else min(high, pct)
     if high is None:
         high = low
-    return {"low": low, "ref": ref, "high": high}
+    try:
+        sellers = int(getattr(facts, "sellers", 0) or 0)
+    except (TypeError, ValueError):
+        sellers = 0
+    return {"low": low, "ref": ref, "high": high, "count": sellers}
 
 
 def anchor_pct(target: str, action: str, unit: str,

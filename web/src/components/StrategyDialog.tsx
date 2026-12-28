@@ -111,12 +111,27 @@ function parseNumber(text: string): number | null {
   return Math.round(n * 10) / 10
 }
 
+function parseCount(text: string): number | null {
+  const t = text.trim()
+  if (!t) return null
+  const n = Number(t)
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 0 || n > 10000000) return null
+  return n
+}
+
 function validateDraft(d: RuleDraft): { rule: StrategyRule | null; error: string } {
+  const isCount = d.market === "count"
+  const parse = isCount ? parseCount : parseNumber
   if (d.op === "between") {
-    const lo = parseNumber(d.min)
-    const hi = parseNumber(d.max)
+    const lo = parse(d.min)
+    const hi = parse(d.max)
     if (lo === null || hi === null) {
-      return { rule: null, error: "区间上下限都要填 50 ~ 99.9 之间的数字（折扣 %）" }
+      return {
+        rule: null,
+        error: isCount
+          ? "区间上下限都要填 0 以上的整数（个）"
+          : "区间上下限都要填 50 ~ 99.9 之间的数字（折扣 %）",
+      }
     }
     if (lo > hi) return { rule: null, error: "区间下限不能大于上限" }
     return {
@@ -128,9 +143,14 @@ function validateDraft(d: RuleDraft): { rule: StrategyRule | null; error: string
       error: "",
     }
   }
-  const value = parseNumber(d.value)
+  const value = parse(d.value)
   if (value === null) {
-    return { rule: null, error: "比较值要填 50 ~ 99.9 之间的数字（折扣 %）" }
+    return {
+      rule: null,
+      error: isCount
+        ? "比较值要填 0 以上的整数（个）"
+        : "比较值要填 50 ~ 99.9 之间的数字（折扣 %）",
+    }
   }
   return {
     rule: {
@@ -559,7 +579,7 @@ export function StrategyDialog({
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-medium">条件规则</span>
                 <span className="text-[10px] text-muted-foreground">
-                  条件看的是对手档位（已扣掉我自己）的折扣 %
+                  条件看对手档位折扣 % 或对手数量（上了多少个号；每个模型分别按自己的对手簿算，已扣掉我自己）
                 </span>
                 {scope !== "global" && (
                   <label className="ml-auto flex cursor-pointer items-center gap-1 text-[11px]">
@@ -600,6 +620,7 @@ export function StrategyDialog({
                 <div className="mt-2 space-y-2">
                   {drafts.map((d, i) => {
                     const err = parsed[i]?.error ?? ""
+                    const isCount = d.market === "count"
                     const preview: StrategyRule = {
                       when: d.op === "between"
                         ? { market: d.market, op: d.op, min: Number(d.min), max: Number(d.max) }
@@ -613,10 +634,17 @@ export function StrategyDialog({
                           <span className="font-medium">第 {i + 1} 条</span>
                           <span className="text-muted-foreground">当</span>
                           <select
-                            aria-label={`第 ${i + 1} 条的对手档位`}
+                            aria-label={`第 ${i + 1} 条的条件维度`}
                             className="h-6 rounded-sm border border-input bg-background px-1 text-[11px]"
                             value={d.market}
-                            onChange={(e) => patchDraft(d.id, { market: e.target.value as RuleMarket })}
+                            onChange={(e) => {
+                              const market = e.target.value as RuleMarket
+                              if (market === "count") {
+                                patchDraft(d.id, { market, value: "5", min: "1", max: "10" })
+                              } else {
+                                patchDraft(d.id, { market, value: "89.9", min: "85", max: "90" })
+                              }
+                            }}
                           >
                             {MARKET_OPTIONS.map((o) => (
                               <option key={o.value} value={o.value}>{o.label}</option>
@@ -636,10 +664,10 @@ export function StrategyDialog({
                             <>
                               <input
                                 type="number"
-                                step={0.1}
-                                min={50}
-                                max={99.9}
-                                aria-label={`第 ${i + 1} 条区间下限（折扣 %）`}
+                                step={isCount ? 1 : 0.1}
+                                min={isCount ? 0 : 50}
+                                max={isCount ? 10000000 : 99.9}
+                                aria-label={`第 ${i + 1} 条区间下限（${isCount ? "个数" : "折扣 %"}）`}
                                 className={num}
                                 value={d.min}
                                 onChange={(e) => patchDraft(d.id, { min: e.target.value })}
@@ -647,10 +675,10 @@ export function StrategyDialog({
                               <span className="text-muted-foreground">~</span>
                               <input
                                 type="number"
-                                step={0.1}
-                                min={50}
-                                max={99.9}
-                                aria-label={`第 ${i + 1} 条区间上限（折扣 %）`}
+                                step={isCount ? 1 : 0.1}
+                                min={isCount ? 0 : 50}
+                                max={isCount ? 10000000 : 99.9}
+                                aria-label={`第 ${i + 1} 条区间上限（${isCount ? "个数" : "折扣 %"}）`}
                                 className={num}
                                 value={d.max}
                                 onChange={(e) => patchDraft(d.id, { max: e.target.value })}
@@ -659,16 +687,16 @@ export function StrategyDialog({
                           ) : (
                             <input
                               type="number"
-                              step={0.1}
-                              min={50}
-                              max={99.9}
-                              aria-label={`第 ${i + 1} 条比较值（折扣 %）`}
+                              step={isCount ? 1 : 0.1}
+                              min={isCount ? 0 : 50}
+                              max={isCount ? 10000000 : 99.9}
+                              aria-label={`第 ${i + 1} 条比较值（${isCount ? "个数" : "折扣 %"}）`}
                               className={num}
                               value={d.value}
                               onChange={(e) => patchDraft(d.id, { value: e.target.value })}
                             />
                           )}
-                          <span className="text-muted-foreground">%</span>
+                          <span className="text-muted-foreground">{isCount ? "个" : "%"}</span>
                           <span className="ml-auto flex items-center gap-0.5">
                             <Button
                               size="sm"

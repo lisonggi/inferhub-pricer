@@ -2018,6 +2018,28 @@ class TestStrategyRulesApi(ServerTestBase):
         self.assertEqual(len(cfg["strategy_rules"]["global"]), 2)
         self.assertGreater(Store(self.console.state).strategy_rev(), rev0)
 
+    def test_save_count_rules_and_conflict_warning(self):
+        r = self.post("/api/strategies/save", {
+            "scope": "global",
+            "rules": [
+                {"when": {"market": "count", "op": "gte", "value": 5},
+                 "then": {"target": "high", "action": "raise", "unit": "pct"}},
+                {"when": {"market": "count", "op": "between", "min": 1, "max": 10},
+                 "then": {"target": "low", "action": "cut", "unit": "tier"}},
+            ],
+        })
+        self.assertTrue(r["ok"])
+        s = r["settings"]
+        self.assertEqual(s["global"]["rules"][0]["when"],
+                         {"market": "count", "op": "gte", "value": 5})
+        self.assertTrue(any("重叠" in c["text"] for c in s["global"]["conflicts"]))
+        bad = self.post("/api/strategies/save", {
+            "scope": "global",
+            "rules": [{"when": {"market": "count", "op": "gte", "value": 1.5},
+                       "then": {"target": "low", "action": "cut", "unit": "pct"}}],
+        }, expect=400)
+        self.assertIn("第 1 条", bad["error"])
+
     def test_save_upstream_and_model_overrides_then_inherit(self):
         self.post("/api/run-sync", {"live": False})
         model = self.get("/api/snapshot")["rows"][0]["model"]

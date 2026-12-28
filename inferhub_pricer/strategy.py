@@ -64,8 +64,9 @@ def resolve_for(cfg: Optional[dict], slug: str, model_key: str,
                 market: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """这个模型此刻该用哪个策略组合。
 
-    `market` = {"low": 最便宜档折扣%, "ref": 主力档折扣%, "high": 最贵档折扣%}
-    （已经扣掉我自己；数值越大越便宜）。缺读数的档位条件不命中。
+    `market` = {"low": 最便宜档折扣%, "ref": 主力档折扣%, "high": 最贵档折扣%,
+    "count": 对手数量（这个模型上了多少个号）}
+    （已经扣掉我自己；数值越大越便宜）。缺读数的维度条件不命中。
     """
     rules, rules_source, matched_key = _rules_scope(cfg, slug, model_key)
     default_combo, combo_source = _default_combo(cfg, slug, model_key)

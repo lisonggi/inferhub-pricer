@@ -3,14 +3,16 @@
 
 一条规则：
 
-    {"when": {"market": "low|ref|high", "op": "gt|gte|lt|lte|eq|between",
+    {"when": {"market": "low|ref|high|count", "op": "gt|gte|lt|lte|eq|between",
               "value": 89.9, "min": 85.0, "max": 90.0},
      "then": {"target": "high|ref|low", "action": "raise|match|cut",
               "unit": "pct|tier"}}
 
-口径（用户 2026-12-15 拍板）：
-  · 条件是**对手**（剔掉我自己之后的市场）的折扣 %（pctOff，数值越大越便宜）；
-  · 对手档位三选一：low 最便宜档 / ref 主力档 / high 最贵档；
+口径（用户 2026-12-15 拍板，2026-12-28 增加对手数量）：
+  · 条件是**对手**（剔掉我自己之后的市场）的折扣 %（pctOff，数值越大越便宜）
+    或**对手数量**（上了多少个号；按每个模型各自的对手簿算，单位：个）；
+  · 折扣档位三选一：low 最便宜档 / ref 主力档 / high 最贵档；
+    对手数量用 count（阈值是非负整数，单位个）；
   · 动作三选一：raise 抬价（更贵）/ match 同价 / cut 压价（更便宜）；
   · 幅度二选一：pct 固定 0.1pp / tier 相邻档；
   · 多规则按**列表顺序**判断，第一条命中生效（所以冲突有确定结果）；
@@ -26,10 +28,12 @@ import math
 from typing import Any, Dict, List, Optional, Tuple
 
 MARKET_KEYS: Tuple[str, ...] = ("low", "ref", "high")
+CONDITION_KEYS: Tuple[str, ...] = MARKET_KEYS + ("count",)
 MARKET_LABEL: Dict[str, str] = {
     "low": "最便宜档",
     "ref": "主力档",
     "high": "最贵档",
+    "count": "对手数量",
 }
 OPS: Tuple[str, ...] = ("gt", "gte", "lt", "lte", "eq", "between")
 OP_LABEL: Dict[str, str] = {
@@ -62,6 +66,7 @@ UNIT_LABEL: Dict[str, str] = {
 MIN_PCT = 50.0
 MAX_PCT = 99.9
 MAX_RULES_PER_SCOPE = 100
+MAX_COUNT = 10_000_000
 SCOPE_KEYS = ("global", "upstreams", "models", "model_default")
 
 
@@ -105,6 +110,21 @@ def _number(value: Any, what: str, index: int) -> float:
     return round(x, 1)
 
 
+def _count_number(value: Any, what: str, index: int) -> int:
+    """对手数量的阈值：非负整数（单位：个）。"""
+    if isinstance(value, bool):
+        raise ValueError(f"第 {index} 条规则：{what}必须是非负整数（个）")
+    try:
+        x = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"第 {index} 条规则：{what}必须是非负整数（个）") from None
+    if not math.isfinite(x) or x < 0 or x > MAX_COUNT:
+        raise ValueError(f"第 {index} 条规则的{what}必须在 0 ~ {MAX_COUNT} 之间（个）")
+    if abs(x - round(x)) > 1e-9:
+        raise ValueError(f"第 {index} 条规则的{what}必须是整数（个）")
+    return int(round(x))
+
+
 def normalize_rule(raw: Any, index: int = 1) -> Dict[str, Any]:
     """校验并规范化一条规则（不合法抛 ValueError，整条保存失败而不是悄悄跳过）。"""
     if not isinstance(raw, dict):
@@ -116,22 +136,23 @@ def normalize_rule(raw: Any, index: int = 1) -> Dict[str, Any]:
     if then is None:
         raise ValueError(f"第 {index} 条规则缺少 then（采用的策略组合）")
     market = str(when.get("market") or "").strip().lower()
-    if market not in MARKET_KEYS:
-        raise ValueError(f"第 {index} 条规则：对手档位只能是 low / ref / high"
-                         f"（最便宜档 / 主力档 / 最贵档）")
+    if market not in CONDITION_KEYS:
+        raise ValueError(f"第 {index} 条规则：条件维度只能是 low / ref / high / count"
+                         f"（最便宜档 / 主力档 / 最贵档 / 对手数量）")
     op = str(when.get("op") or "").strip().lower()
     if op not in OPS:
         raise ValueError(f"第 {index} 条规则：比较方式只能是 {' / '.join(OPS)}")
     out_when: Dict[str, Any] = {"market": market, "op": op}
+    parse_value = _count_number if market == "count" else _number
     if op == "between":
-        low = _number(when.get("min"), "区间下限", index)
-        high = _number(when.get("max"), "区间上限", index)
+        low = parse_value(when.get("min"), "区间下限", index)
+        high = parse_value(when.get("max"), "区间上限", index)
         if low > high:
             raise ValueError(f"第 {index} 条规则：区间下限不能大于上限")
         out_when["min"] = low
         out_when["max"] = high
     else:
-        out_when["value"] = _number(when.get("value"), "比较值", index)
+        out_when["value"] = parse_value(when.get("value"), "比较值", index)
     try:
         target, action, unit = parse_combo(then)
     except ValueError as e:
@@ -233,8 +254,10 @@ def lookup_key(table: Any, model_key: str) -> Optional[str]:
 
 
 def condition_range10(when: Dict[str, Any]) -> Optional[Tuple[int, int]]:
-    """条件在 0.1 折扣网格上覆盖的区间（十分位整数，闭区间）；空集返回 None。"""
+    """折扣条件在 0.1 网格上覆盖的区间（十分位整数，闭区间）；空集返回 None。"""
     if not isinstance(when, dict):
+        return None
+    if str(when.get("market") or "").strip().lower() == "count":
         return None
     op = str(when.get("op") or "").strip().lower()
 
@@ -271,14 +294,96 @@ def condition_range10(when: Dict[str, Any]) -> Optional[Tuple[int, int]]:
     return None
 
 
+def condition_range_count(when: Dict[str, Any]) -> Optional[Tuple[int, int]]:
+    """对手数量条件覆盖的整数区间（闭区间）；空集返回 None。"""
+    if not isinstance(when, dict):
+        return None
+    op = str(when.get("op") or "").strip().lower()
+
+    def count(x):
+        try:
+            n = int(round(float(x)))
+        except (TypeError, ValueError):
+            return None
+        return n if 0 <= n <= MAX_COUNT else None
+
+    def clamp(a: int, b: int) -> Optional[Tuple[int, int]]:
+        a, b = max(0, a), min(MAX_COUNT, b)
+        return (a, b) if a <= b else None
+
+    if op == "between":
+        lo, hi = count(when.get("min")), count(when.get("max"))
+        if lo is None or hi is None or lo > hi:
+            return None
+        return clamp(lo, hi)
+    value = count(when.get("value"))
+    if value is None:
+        return None
+    if op == "gt":
+        return clamp(value + 1, MAX_COUNT)
+    if op == "gte":
+        return clamp(value, MAX_COUNT)
+    if op == "lt":
+        return clamp(0, value - 1)
+    if op == "lte":
+        return clamp(0, value)
+    if op == "eq":
+        return clamp(value, value)
+    return None
+
+
+def _compare_int(actual: int, op: str, low: int, high: int) -> bool:
+    if op == "between":
+        return low <= actual <= high
+    if op == "gt":
+        return actual > low
+    if op == "gte":
+        return actual >= low
+    if op == "lt":
+        return actual < low
+    if op == "lte":
+        return actual <= low
+    if op == "eq":
+        return actual == low
+    return False
+
+
 def rule_matches(rule: Dict[str, Any], market: Optional[Dict[str, Any]]) -> bool:
-    """这个对手市场（{"low":折扣, "ref":折扣, "high":折扣}）是否满足这条规则。"""
+    """这个对手市场是否满足这条规则。
+
+    `market` = {"low": 折扣%, "ref": 折扣%, "high": 折扣%, "count": 对手数量}
+    （已扣掉我自己；count = 这个模型上了多少个号；缺读数的维度条件不命中）。
+    """
     if not isinstance(rule, dict) or not isinstance(market, dict):
         return False
     when = rule.get("when")
     if not isinstance(when, dict):
         return False
     key = str(when.get("market") or "").strip().lower()
+    op = str(when.get("op") or "").strip().lower()
+    if key == "count":
+        actual = market.get("count")
+        if actual is None:
+            actual = market.get("sellers")
+        if actual is None:
+            return False
+        try:
+            a = int(round(float(actual)))
+        except (TypeError, ValueError):
+            return False
+        if op == "between":
+            try:
+                lo = int(round(float(when.get("min"))))
+                hi = int(round(float(when.get("max"))))
+            except (TypeError, ValueError):
+                return False
+            return _compare_int(a, op, lo, hi)
+        try:
+            v = int(round(float(when.get("value"))))
+        except (TypeError, ValueError):
+            return False
+        return _compare_int(a, op, v, v)
+
     actual = market.get(key)
     if actual is None:
         return False
@@ -286,29 +391,18 @@ def rule_matches(rule: Dict[str, Any], market: Optional[Dict[str, Any]]) -> bool
         a = int(round(float(actual) * 10))
     except (TypeError, ValueError):
         return False
-    op = str(when.get("op") or "").strip().lower()
     if op == "between":
         try:
             lo = int(round(float(when.get("min")) * 10))
             hi = int(round(float(when.get("max")) * 10))
         except (TypeError, ValueError):
             return False
-        return lo <= a <= hi
+        return _compare_int(a, op, lo, hi)
     try:
         v = int(round(float(when.get("value")) * 10))
     except (TypeError, ValueError):
         return False
-    if op == "gt":
-        return a > v
-    if op == "gte":
-        return a >= v
-    if op == "lt":
-        return a < v
-    if op == "lte":
-        return a <= v
-    if op == "eq":
-        return a == v
-    return False
+    return _compare_int(a, op, v, v)
 
 
 def match_rules(rules: Any, market: Optional[Dict[str, Any]]) -> Tuple[Optional[int], Optional[Dict]]:
@@ -330,15 +424,19 @@ def conflicts(rules: Any) -> List[Dict[str, Any]]:
         when_i = (rules[i] or {}).get("when") if isinstance(rules[i], dict) else None
         if not isinstance(when_i, dict):
             continue
-        range_i = condition_range10(when_i)
-        market_i = when_i.get("market")
+        market_i = str(when_i.get("market") or "").strip().lower()
+        range_i = (condition_range_count(when_i) if market_i == "count"
+                   else condition_range10(when_i))
         if range_i is None:
             continue
         for j in range(i + 1, len(rules)):
             when_j = (rules[j] or {}).get("when") if isinstance(rules[j], dict) else None
-            if not isinstance(when_j, dict) or when_j.get("market") != market_i:
+            if not isinstance(when_j, dict):
                 continue
-            range_j = condition_range10(when_j)
+            if str(when_j.get("market") or "").strip().lower() != market_i:
+                continue
+            range_j = (condition_range_count(when_j) if market_i == "count"
+                       else condition_range10(when_j))
             if range_j is None:
                 continue
             if max(range_i[0], range_j[0]) <= min(range_i[1], range_j[1]):

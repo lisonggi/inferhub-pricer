@@ -155,13 +155,14 @@ export interface StrategyCombo {
 }
 
 /** 条件策略的一条规则：当某个对手档位满足条件时，采用一个策略组合。 */
-export type RuleMarket = "low" | "ref" | "high"
+export type RuleMarket = "low" | "ref" | "high" | "count"
 export type RuleOp = "gt" | "gte" | "lt" | "lte" | "eq" | "between"
 
 export interface StrategyRuleWhen {
+  /** low/ref/high = 对手档位折扣 %；count = 对手数量（上了多少个号，整数） */
   market: RuleMarket
   op: RuleOp
-  /** 单值比较（gt/gte/lt/lte/eq）时使用 */
+  /** 单值比较（gt/gte/lt/lte/eq）时使用；count 维度单位是个 */
   value?: number
   /** 区间（between，含端点）时使用 */
   min?: number

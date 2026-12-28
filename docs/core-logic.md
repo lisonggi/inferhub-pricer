@@ -438,12 +438,16 @@ if 锚点够远:
 除了固定默认组合，用户可以在 `cfg.strategy_rules` 里配若干条件规则：
 
 ```
-when: {market: low|ref|high, op: gt|gte|lt|lte|eq|between, value: 89.9, min: 85, max: 90}
+when: {market: low|ref|high|count, op: gt|gte|lt|lte|eq|between,
+       value: 89.9 / 5, min: 85 / 1, max: 90 / 10}
 then: {target: high|ref|low, action: raise|match|cut, unit: pct|tier}
 ```
 
-- `market` 取三个对手档位（已扣掉我自己）：`low` 最便宜档 / `ref` 主力档 / `high` 最贵档；
-- 阈值按 **pctOff 折扣 %**（50.0 ~ 99.9，数值越大越便宜，0.1 网格）比较；
+- `market` 取三个对手档位（已扣掉我自己）：`low` 最便宜档 / `ref` 主力档 / `high` 最贵档，
+  或者 `count` = **对手数量（上了多少个号）**；
+- 折扣阈值按 **pctOff 折扣 %**（50.0 ~ 99.9，数值越大越便宜，0.1 网格）比较；
+- `count` 按**每个模型自己的对手簿**算（已扣掉我、已剔恶意竞价/陈旧挂单），
+  阈值是**非负整数（个）**；不同模型各自比较自己的对手数量，不跨模型合计；
 - 规则按列表**从上到下**判断，**第一条命中生效**；同档位条件区间重叠时 `strategy_rules.conflicts()`
   给出提示（"第 a 条与第 b 条重叠；按顺序第 a 条优先"）；
 - **规则都没命中 / 没配规则 → 默认组合**（`strategy_target/action/unit`）。
@@ -458,8 +462,9 @@ then: {target: high|ref|low, action: raise|match|cut, unit: pct|tier}
 
 某一层写了规则 key（哪怕是空数组 `[]`）= **不继承上级规则**；写了默认组合 = 不继承上级默认组合。
 解析只有一份实现：`strategy.resolve_for(cfg, slug, model_key, market_pcts)`；
-`pricing.evaluate` 先用扣掉我之后的三个档位算 `control.market_pcts(facts)`，解析出组合再交给
-`control.decide`（控制层仍然不知道规则的存在，只认三个 `strategy_*` 参数）。
+`pricing.evaluate` 先用扣掉我之后的三个档位 + 对手数量算 `control.market_pcts(facts)`
+（`{low, ref, high, count}`），解析出组合再交给 `control.decide`
+（控制层仍然不知道规则的存在，只认三个 `strategy_*` 参数）。
 决策行带 `strategySource`（model / upstream / global）和 `strategyRule`（命中的第几条，1 开始；空 = 默认组合）。
 
 **每个平台可以各设各的组合**（`cfg.upstream_strategy = {slug: "基准:动作:幅度"}`）：
