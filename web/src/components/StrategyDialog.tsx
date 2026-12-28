@@ -22,6 +22,7 @@ import { api } from "@/lib/api"
 import {
   ACTION_OPTIONS,
   MARKET_OPTIONS,
+  METRIC_OPTIONS,
   OP_OPTIONS,
   TARGET_OPTIONS,
   UNIT_OPTIONS,
@@ -32,6 +33,7 @@ import {
 } from "@/lib/strategy"
 import type {
   RuleMarket,
+  RuleMetric,
   RuleOp,
   StrategyAction,
   StrategyCombo,
@@ -46,6 +48,7 @@ type Scope = "global" | "upstream" | "model"
 interface RuleDraft {
   id: string
   market: RuleMarket
+  metric: RuleMetric
   op: RuleOp
   value: string
   min: string
@@ -79,6 +82,7 @@ function draftOf(rule: StrategyRule): RuleDraft {
   return {
     id: rule.id || newId(),
     market: rule.when.market,
+    metric: rule.when.metric === "count" ? "count" : "pct",
     op: rule.when.op,
     value: rule.when.value !== undefined ? String(rule.when.value) : "",
     min: rule.when.min !== undefined ? String(rule.when.min) : "",
@@ -93,6 +97,7 @@ function emptyDraft(): RuleDraft {
   return {
     id: newId(),
     market: "low",
+    metric: "pct",
     op: "gte",
     value: "89.9",
     min: "85",
@@ -120,7 +125,7 @@ function parseCount(text: string): number | null {
 }
 
 function validateDraft(d: RuleDraft): { rule: StrategyRule | null; error: string } {
-  const isCount = d.market === "count"
+  const isCount = d.metric === "count"
   const parse = isCount ? parseCount : parseNumber
   if (d.op === "between") {
     const lo = parse(d.min)
@@ -137,7 +142,13 @@ function validateDraft(d: RuleDraft): { rule: StrategyRule | null; error: string
     return {
       rule: {
         id: d.id,
-        when: { market: d.market, op: d.op, min: lo, max: hi },
+        when: {
+          market: d.market,
+          ...(isCount ? { metric: "count" as const } : {}),
+          op: d.op,
+          min: lo,
+          max: hi,
+        },
         then: { target: d.target, action: d.action, unit: d.unit },
       },
       error: "",
@@ -155,7 +166,12 @@ function validateDraft(d: RuleDraft): { rule: StrategyRule | null; error: string
   return {
     rule: {
       id: d.id,
-      when: { market: d.market, op: d.op, value },
+      when: {
+        market: d.market,
+        ...(isCount ? { metric: "count" as const } : {}),
+        op: d.op,
+        value,
+      },
       then: { target: d.target, action: d.action, unit: d.unit },
     },
     error: "",
@@ -579,7 +595,7 @@ export function StrategyDialog({
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-medium">条件规则</span>
                 <span className="text-[10px] text-muted-foreground">
-                  条件看对手档位折扣 % 或对手数量（上了多少个号；每个模型分别按自己的对手簿算，已扣掉我自己）
+                  条件看对手某个档位（已扣掉我自己）的折扣 % 或该档位上了多少个号（每个模型分别按自己的对手簿算）
                 </span>
                 {scope !== "global" && (
                   <label className="ml-auto flex cursor-pointer items-center gap-1 text-[11px]">
@@ -620,11 +636,18 @@ export function StrategyDialog({
                 <div className="mt-2 space-y-2">
                   {drafts.map((d, i) => {
                     const err = parsed[i]?.error ?? ""
-                    const isCount = d.market === "count"
+                    const isCount = d.metric === "count"
                     const preview: StrategyRule = {
-                      when: d.op === "between"
-                        ? { market: d.market, op: d.op, min: Number(d.min), max: Number(d.max) }
-                        : { market: d.market, op: d.op, value: Number(d.value) },
+                      when: isCount
+                        ? (d.op === "between"
+                            ? { market: d.market, metric: "count", op: d.op,
+                                min: Number(d.min), max: Number(d.max) }
+                            : { market: d.market, metric: "count", op: d.op,
+                                value: Number(d.value) })
+                        : (d.op === "between"
+                            ? { market: d.market, op: d.op,
+                                min: Number(d.min), max: Number(d.max) }
+                            : { market: d.market, op: d.op, value: Number(d.value) }),
                       then: { target: d.target, action: d.action, unit: d.unit },
                     }
                     const num = "h-6 w-20 rounded-sm border border-input bg-background px-1 text-right text-[11px] tabular-nums"
@@ -634,19 +657,41 @@ export function StrategyDialog({
                           <span className="font-medium">第 {i + 1} 条</span>
                           <span className="text-muted-foreground">当</span>
                           <select
-                            aria-label={`第 ${i + 1} 条的条件维度`}
+                            aria-label={`第 ${i + 1} 条的对手档位`}
                             className="h-6 rounded-sm border border-input bg-background px-1 text-[11px]"
                             value={d.market}
                             onChange={(e) => {
                               const market = e.target.value as RuleMarket
-                              if (market === "count") {
-                                patchDraft(d.id, { market, value: "5", min: "1", max: "10" })
+                              const followTarget = d.target === d.market
+                              const patch: Partial<RuleDraft> = followTarget
+                                ? { market, target: market }
+                                : { market }
+                              if (d.metric === "count") {
+                                patchDraft(d.id, { ...patch, value: "10", min: "1", max: "10" })
                               } else {
-                                patchDraft(d.id, { market, value: "89.9", min: "85", max: "90" })
+                                patchDraft(d.id, { ...patch, value: "89.9", min: "85", max: "90" })
                               }
                             }}
                           >
                             {MARKET_OPTIONS.map((o) => (
+                              <option key={o.value} value={o.value}>{o.label}</option>
+                            ))}
+                          </select>
+                          <span className="text-muted-foreground">的</span>
+                          <select
+                            aria-label={`第 ${i + 1} 条的判断维度`}
+                            className="h-6 rounded-sm border border-input bg-background px-1 text-[11px]"
+                            value={d.metric}
+                            onChange={(e) => {
+                              const metric = e.target.value as RuleMetric
+                              if (metric === "count") {
+                                patchDraft(d.id, { metric, value: "10", min: "1", max: "10" })
+                              } else {
+                                patchDraft(d.id, { metric, value: "89.9", min: "85", max: "90" })
+                              }
+                            }}
+                          >
+                            {METRIC_OPTIONS.map((o) => (
                               <option key={o.value} value={o.value}>{o.label}</option>
                             ))}
                           </select>

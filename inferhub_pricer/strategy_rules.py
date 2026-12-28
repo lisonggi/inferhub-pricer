@@ -3,16 +3,17 @@
 
 一条规则：
 
-    {"when": {"market": "low|ref|high|count", "op": "gt|gte|lt|lte|eq|between",
+    {"when": {"market": "low|ref|high", "metric": "pct|count", "op": "gt|gte|lt|lte|eq|between",
               "value": 89.9, "min": 85.0, "max": 90.0},
      "then": {"target": "high|ref|low", "action": "raise|match|cut",
               "unit": "pct|tier"}}
 
-口径（用户 2026-12-15 拍板，2026-12-28 增加对手数量）：
-  · 条件是**对手**（剔掉我自己之后的市场）的折扣 %（pctOff，数值越大越便宜）
-    或**对手数量**（上了多少个号；按每个模型各自的对手簿算，单位：个）；
-  · 折扣档位三选一：low 最便宜档 / ref 主力档 / high 最贵档；
-    对手数量用 count（阈值是非负整数，单位个）；
+口径（用户 2026-12-15 拍板，2026-12-28 增加档位对手数量）：
+  · 条件是**对手**（剔掉我自己之后的市场）的某个档位（low 最便宜档 / ref 主力档 / high 最贵档）；
+  · `metric` 二选一：
+      - pct（默认）= 该档位的折扣 %（pctOff，数值越大越便宜）；
+      - count = **该档位上了多少个号**（对手在该档位的卖家数，按每个模型自己的对手簿算）；
+  · 对手数量阈值是非负整数（个）；每个模型分别判断自己的档位人数；
   · 动作三选一：raise 抬价（更贵）/ match 同价 / cut 压价（更便宜）；
   · 幅度二选一：pct 固定 0.1pp / tier 相邻档；
   · 多规则按**列表顺序**判断，第一条命中生效（所以冲突有确定结果）；
@@ -28,11 +29,14 @@ import math
 from typing import Any, Dict, List, Optional, Tuple
 
 MARKET_KEYS: Tuple[str, ...] = ("low", "ref", "high")
-CONDITION_KEYS: Tuple[str, ...] = MARKET_KEYS + ("count",)
 MARKET_LABEL: Dict[str, str] = {
     "low": "最便宜档",
     "ref": "主力档",
     "high": "最贵档",
+}
+METRIC_KEYS: Tuple[str, ...] = ("pct", "count")
+METRIC_LABEL: Dict[str, str] = {
+    "pct": "折扣",
     "count": "对手数量",
 }
 OPS: Tuple[str, ...] = ("gt", "gte", "lt", "lte", "eq", "between")
@@ -136,14 +140,23 @@ def normalize_rule(raw: Any, index: int = 1) -> Dict[str, Any]:
     if then is None:
         raise ValueError(f"第 {index} 条规则缺少 then（采用的策略组合）")
     market = str(when.get("market") or "").strip().lower()
-    if market not in CONDITION_KEYS:
-        raise ValueError(f"第 {index} 条规则：条件维度只能是 low / ref / high / count"
-                         f"（最便宜档 / 主力档 / 最贵档 / 对手数量）")
+    metric = str(when.get("metric") or "").strip().lower()
+    if market == "count" and not metric:
+        # v7.14.0 的旧写法：没有档位、按全簿总数。迁移到主力档的数量条件，避免整份规则失效。
+        market, metric = "ref", "count"
+    if market not in MARKET_KEYS:
+        raise ValueError(f"第 {index} 条规则：对手档位只能是 low / ref / high"
+                         f"（最便宜档 / 主力档 / 最贵档）")
+    metric = metric or "pct"
+    if metric not in METRIC_KEYS:
+        raise ValueError(f"第 {index} 条规则：判断维度只能是 pct / count（折扣 / 对手数量）")
     op = str(when.get("op") or "").strip().lower()
     if op not in OPS:
         raise ValueError(f"第 {index} 条规则：比较方式只能是 {' / '.join(OPS)}")
     out_when: Dict[str, Any] = {"market": market, "op": op}
-    parse_value = _count_number if market == "count" else _number
+    if metric != "pct":
+        out_when["metric"] = metric
+    parse_value = _count_number if metric == "count" else _number
     if op == "between":
         low = parse_value(when.get("min"), "区间下限", index)
         high = parse_value(when.get("max"), "区间上限", index)
@@ -257,7 +270,7 @@ def condition_range10(when: Dict[str, Any]) -> Optional[Tuple[int, int]]:
     """折扣条件在 0.1 网格上覆盖的区间（十分位整数，闭区间）；空集返回 None。"""
     if not isinstance(when, dict):
         return None
-    if str(when.get("market") or "").strip().lower() == "count":
+    if str(when.get("metric") or "").strip().lower() == "count":
         return None
     op = str(when.get("op") or "").strip().lower()
 
@@ -351,8 +364,10 @@ def _compare_int(actual: int, op: str, low: int, high: int) -> bool:
 def rule_matches(rule: Dict[str, Any], market: Optional[Dict[str, Any]]) -> bool:
     """这个对手市场是否满足这条规则。
 
-    `market` = {"low": 折扣%, "ref": 折扣%, "high": 折扣%, "count": 对手数量}
-    （已扣掉我自己；count = 这个模型上了多少个号；缺读数的维度条件不命中）。
+    `market` = {"low": 折扣%, "ref": 折扣%, "high": 折扣%,
+               "low_count": 最便宜档对手数, "ref_count": 主力档对手数,
+               "high_count": 最贵档对手数}
+    （已扣掉我自己；每个模型各自的对手簿；缺读数的维度条件不命中）。
     """
     if not isinstance(rule, dict) or not isinstance(market, dict):
         return False
@@ -360,11 +375,10 @@ def rule_matches(rule: Dict[str, Any], market: Optional[Dict[str, Any]]) -> bool
     if not isinstance(when, dict):
         return False
     key = str(when.get("market") or "").strip().lower()
+    metric = str(when.get("metric") or "pct").strip().lower()
     op = str(when.get("op") or "").strip().lower()
-    if key == "count":
-        actual = market.get("count")
-        if actual is None:
-            actual = market.get("sellers")
+    if metric == "count":
+        actual = market.get(f"{key}_count")
         if actual is None:
             return False
         try:
@@ -425,7 +439,8 @@ def conflicts(rules: Any) -> List[Dict[str, Any]]:
         if not isinstance(when_i, dict):
             continue
         market_i = str(when_i.get("market") or "").strip().lower()
-        range_i = (condition_range_count(when_i) if market_i == "count"
+        metric_i = str(when_i.get("metric") or "pct").strip().lower()
+        range_i = (condition_range_count(when_i) if metric_i == "count"
                    else condition_range10(when_i))
         if range_i is None:
             continue
@@ -435,7 +450,9 @@ def conflicts(rules: Any) -> List[Dict[str, Any]]:
                 continue
             if str(when_j.get("market") or "").strip().lower() != market_i:
                 continue
-            range_j = (condition_range_count(when_j) if market_i == "count"
+            if str(when_j.get("metric") or "pct").strip().lower() != metric_i:
+                continue
+            range_j = (condition_range_count(when_j) if metric_i == "count"
                        else condition_range10(when_j))
             if range_j is None:
                 continue

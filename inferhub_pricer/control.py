@@ -339,13 +339,12 @@ def parse_combo(text: str) -> Tuple[str, str, str]:
 
 
 def market_pcts(facts) -> dict:
-    """三个对手档位的折扣 % + 对手数量（都是剔掉我自己之后的口径）。
+    """三个对手档位的折扣 % 与各档对手数量（都是剔掉我自己之后的口径）。
 
-    low   = 最便宜档（对手价格最低 / 折扣最大）
-    ref   = 主力档（市场里最有分量的档位）
-    high  = 最贵档（对手价格最高 / 折扣最小）
-    count = 对手数量（上了多少个号，按这个模型自己的对手簿算，已扣我、已剔恶意/陈旧）
-    缺读数时对应值是 None（条件不会命中）；count 为 0 表示这个模型没有对手。
+    low / ref / high = 最便宜档 / 主力档 / 最贵档的折扣 %（数值越大越便宜）；
+    low_count / ref_count / high_count = 该档位上有多少个对手号
+    （按这个模型自己的对手簿算，已扣我、已剔恶意/陈旧；每个模型分别算）。
+    缺读数时对应值是 None（条件不会命中）；没有对手时人数为 0。
     """
     official = float(getattr(facts, "official", 0.0) or 0.0)
     floor = getattr(facts, "floor", None)
@@ -355,20 +354,27 @@ def market_pcts(facts) -> dict:
     if ref is None:
         ref = low
     high = None
+    high_count = 0
     for price, count in (getattr(facts, "clean_book", None) or ()):
         if not price or not count:
             continue
         pct = pct_of(official, price)
         if pct is None:
             continue
-        high = pct if high is None else min(high, pct)
+        if high is None or pct < high:
+            high = pct
+            high_count = int(count)
     if high is None:
         high = low
+        high_count = int(getattr(facts, "floor_units", 0) or 0) if low is not None else 0
     try:
-        sellers = int(getattr(facts, "sellers", 0) or 0)
+        low_count = int(getattr(facts, "floor_units", 0) or 0) if low is not None else 0
+        ref_count = int(getattr(facts, "ref_units", 0) or 0) if ref is not None else 0
     except (TypeError, ValueError):
-        sellers = 0
-    return {"low": low, "ref": ref, "high": high, "count": sellers}
+        low_count = ref_count = 0
+    return {"low": low, "ref": ref, "high": high,
+            "low_count": low_count, "ref_count": ref_count,
+            "high_count": high_count}
 
 
 def anchor_pct(target: str, action: str, unit: str,

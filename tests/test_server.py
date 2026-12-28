@@ -2022,20 +2022,22 @@ class TestStrategyRulesApi(ServerTestBase):
         r = self.post("/api/strategies/save", {
             "scope": "global",
             "rules": [
-                {"when": {"market": "count", "op": "gte", "value": 5},
-                 "then": {"target": "high", "action": "raise", "unit": "pct"}},
-                {"when": {"market": "count", "op": "between", "min": 1, "max": 10},
-                 "then": {"target": "low", "action": "cut", "unit": "tier"}},
+                {"when": {"market": "ref", "metric": "count", "op": "gte", "value": 5},
+                 "then": {"target": "ref", "action": "cut", "unit": "pct"}},
+                {"when": {"market": "ref", "metric": "count", "op": "between",
+                          "min": 1, "max": 10},
+                 "then": {"target": "ref", "action": "match", "unit": "tier"}},
             ],
         })
         self.assertTrue(r["ok"])
         s = r["settings"]
         self.assertEqual(s["global"]["rules"][0]["when"],
-                         {"market": "count", "op": "gte", "value": 5})
+                         {"market": "ref", "metric": "count", "op": "gte", "value": 5})
         self.assertTrue(any("重叠" in c["text"] for c in s["global"]["conflicts"]))
         bad = self.post("/api/strategies/save", {
             "scope": "global",
-            "rules": [{"when": {"market": "count", "op": "gte", "value": 1.5},
+            "rules": [{"when": {"market": "ref", "metric": "count", "op": "gte",
+                                "value": 1.5},
                        "then": {"target": "low", "action": "cut", "unit": "pct"}}],
         }, expect=400)
         self.assertIn("第 1 条", bad["error"])

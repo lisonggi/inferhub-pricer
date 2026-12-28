@@ -10,6 +10,7 @@
 import type {
   RuleConflict,
   RuleMarket,
+  RuleMetric,
   RuleOp,
   StrategyAction,
   StrategyCombo,
@@ -57,15 +58,27 @@ export const MARKET_LABEL: Record<RuleMarket, string> = {
   low: "最便宜档",
   ref: "主力档",
   high: "最贵档",
-  count: "对手数量",
 }
 
 export const MARKET_OPTIONS: { value: RuleMarket; label: string }[] = [
   { value: "low", label: "最便宜档（价格最低，折扣最大）" },
   { value: "ref", label: "主力档（卖家最多）" },
   { value: "high", label: "最贵档（价格最高，折扣最小）" },
-  { value: "count", label: "对手数量（上了多少个号）" },
 ]
+
+export const METRIC_LABEL: Record<RuleMetric, string> = {
+  pct: "折扣",
+  count: "对手数量",
+}
+
+export const METRIC_OPTIONS: { value: RuleMetric; label: string }[] = [
+  { value: "pct", label: "折扣 %" },
+  { value: "count", label: "对手数量（这个档位上了多少个号）" },
+]
+
+export function metricOf(when: StrategyRuleWhen): RuleMetric {
+  return when.metric === "count" ? "count" : "pct"
+}
 
 /** 对手数量阈值的上限（与后端 MAX_COUNT 一致） */
 export const RULE_COUNT_MAX = 10000000
@@ -166,16 +179,17 @@ export function conditionRangeCount(when: StrategyRuleWhen): [number, number] | 
   }
 }
 
-/** 同后端的冲突提示：同维度、条件区间有重叠的规则对（按顺序前面优先）。 */
+/** 同后端的冲突提示：同档位、同判断维度、条件区间有重叠的规则对（按顺序前面优先）。 */
 export function findConflicts(rules: StrategyRule[]): RuleConflict[] {
   const out: RuleConflict[] = []
   const rangeOf = (when: StrategyRuleWhen): [number, number] | null =>
-    when.market === "count" ? conditionRangeCount(when) : conditionRange10(when)
+    metricOf(when) === "count" ? conditionRangeCount(when) : conditionRange10(when)
   for (let i = 0; i < rules.length; i++) {
     const ri = rangeOf(rules[i].when)
     if (!ri) continue
     for (let j = i + 1; j < rules.length; j++) {
       if (rules[j].when.market !== rules[i].when.market) continue
+      if (metricOf(rules[j].when) !== metricOf(rules[i].when)) continue
       const rj = rangeOf(rules[j].when)
       if (!rj) continue
       if (Math.max(ri[0], rj[0]) <= Math.min(ri[1], rj[1])) {
@@ -192,13 +206,15 @@ export function findConflicts(rules: StrategyRule[]): RuleConflict[] {
 
 export function describeCondition(when: StrategyRuleWhen): string {
   const market = MARKET_LABEL[when.market] ?? when.market
-  const count = when.market === "count"
-  if (when.op === "between") {
-    return count
-      ? `${market} 在 ${when.min ?? "?"} ~ ${when.max ?? "?"} 个`
-      : `${market} 在 ${when.min ?? "?"}% ~ ${when.max ?? "?"}%`
+  const count = metricOf(when) === "count"
+  if (count) {
+    if (when.op === "between") {
+      return `${market} 对手数量在 ${when.min ?? "?"} ~ ${when.max ?? "?"} 个`
+    }
+    return `${market} 对手数量 ${OP_LABEL[when.op] ?? when.op} ${when.value ?? "?"} 个`
   }
-  return count
-    ? `${market} ${OP_LABEL[when.op] ?? when.op} ${when.value ?? "?"} 个`
-    : `${market} ${OP_LABEL[when.op] ?? when.op} ${when.value ?? "?"}%`
+  if (when.op === "between") {
+    return `${market} 在 ${when.min ?? "?"}% ~ ${when.max ?? "?"}%`
+  }
+  return `${market} ${OP_LABEL[when.op] ?? when.op} ${when.value ?? "?"}%`
 }

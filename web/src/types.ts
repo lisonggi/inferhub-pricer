@@ -155,12 +155,15 @@ export interface StrategyCombo {
 }
 
 /** 条件策略的一条规则：当某个对手档位满足条件时，采用一个策略组合。 */
-export type RuleMarket = "low" | "ref" | "high" | "count"
+export type RuleMarket = "low" | "ref" | "high"
+export type RuleMetric = "pct" | "count"
 export type RuleOp = "gt" | "gte" | "lt" | "lte" | "eq" | "between"
 
 export interface StrategyRuleWhen {
-  /** low/ref/high = 对手档位折扣 %；count = 对手数量（上了多少个号，整数） */
+  /** low/ref/high = 对手档位（最便宜档 / 主力档 / 最贵档） */
   market: RuleMarket
+  /** pct（默认）= 该档位的折扣 %；count = 该档位上了多少个号（整数） */
+  metric?: RuleMetric
   op: RuleOp
   /** 单值比较（gt/gte/lt/lte/eq）时使用；count 维度单位是个 */
   value?: number
